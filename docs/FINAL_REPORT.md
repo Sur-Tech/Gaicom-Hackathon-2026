@@ -18,7 +18,7 @@
 | S1 | Upselling | **Implemented** (garlic-knots or 2-liter suggestion in the cart) |
 | S2 | Owner analytics from real stored data | **In Progress** (data and query exist; no screen) |
 | S3 | Promotional SMS (mocked, consent and opt-out) | **In Progress** (opt-in consent captured; sending and STOP not built) |
-| — | Push branch to GitHub | **Blocked**: git credentials on this machine are rejected (see below) |
+| — | Push branch to GitHub | **Implemented** (`origin/red-stormz-build`) |
 
 ## 1. What the audit found
 
@@ -126,13 +126,6 @@ See the README's [Known limitations](../README.md#known-limitations). The main o
 - sample menu; pay at the counter;
 - one shared kitchen PIN;
 - phone sessions are kept in memory.
-
-**Push is blocked:** `git push` fails with "Invalid username or token. Password authentication is not supported." One of these fixes it:
-
-- install the GitHub CLI and run `gh auth login`; or
-- update the macOS Keychain entry for github.com with a personal access token that has `repo` scope.
-
-Then run `git push -u origin red-stormz-build`.
 
 ## 10. Running the demo
 
