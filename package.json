@@ -1,0 +1,49 @@
+{
+  "name": "stormdesk",
+  "version": "0.1.0",
+  "description": "AI front desk + intelligent kitchen scheduling for small pizza restaurants (Gaicom Hackathon 2026, team Red Stormz)",
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c red,blue \"tsx watch --env-file-if-exists=.env server/index.ts\" \"vite\"",
+    "build": "vite build",
+    "start": "NODE_ENV=production tsx --env-file-if-exists=.env server/index.ts",
+    "demo": "npm run build && npm run seed:demo && npm start",
+    "seed:demo": "tsx --env-file-if-exists=.env server/seedDemo.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Sur-Tech/Gaicom-Hackathon-2026.git"
+  },
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/Sur-Tech/Gaicom-Hackathon-2026/issues"
+  },
+  "homepage": "https://github.com/Sur-Tech/Gaicom-Hackathon-2026#readme",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "@fastify/cookie": "^11.1.5",
+    "@fastify/static": "^11.0.0",
+    "fastify": "^5.12.8",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^10.1.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  }
+}
