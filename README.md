@@ -1,3 +1,261 @@
-# Gaicom-Hackathon-2026
-The library for the development of our business management product
-An Organizational Device That Helps in All Areas of Local Business Operation
+# StormDesk — AI front desk and intelligent kitchen for small pizza shops
+
+*Gaicom Hackathon 2026 · Team Red Stormz*
+
+> An organizational device that helps in all areas of local business operation.
+
+StormDesk answers the phone with an AI receptionist, takes website orders, and runs **both** through one scheduling engine that plans the make line around the restaurant's actual cooks and oven. Every customer, whether they called or ordered online, gets a ready time the kitchen can actually hit, and the kitchen screen tells staff what to start next.
+
+The example customer is **Turano's Pizza Kitchen**. The menu and prices in this demo are **sample data**, not Turano's real menu. A banner on every page says so.
+
+---
+
+## Contents
+
+- [What it does](#what-it-does)
+- [Technology stack](#technology-stack)
+- [Architecture](#architecture)
+- [Installation](#installation)
+- [Environment variables](#environment-variables)
+- [Database setup](#database-setup)
+- [Development commands](#development-commands)
+- [Running the website](#running-the-website)
+- [Running the kitchen screen](#running-the-kitchen-screen)
+- [Testing the phone simulator](#testing-the-phone-simulator)
+- [Configuring real Twilio integration](#configuring-real-twilio-integration)
+- [How scheduling works](#how-scheduling-works)
+- [Automated tests](#automated-tests)
+- [Known limitations](#known-limitations)
+- [Completed vs. mocked](#completed-vs-mocked)
+
+Also see [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) (three-minute judging demo) and [`docs/FINAL_REPORT.md`](docs/FINAL_REPORT.md) (final report and status checklist).
+
+---
+
+## What it does
+
+| Module | What you get |
+|---|---|
+| **A. Unified order queue** | One SQLite database for every order, whatever the source. Duplicate-safe (idempotency keys), concurrency-safe (immediate transactions and version checks), with a full event history for each order. |
+| **B. Website ordering** | Menu, pizza builder (size, crust, toppings, notes), cart, a live ready-time estimate as you build, checkout, and a live order-tracking page. |
+| **C. Scheduling engine** | Not first-in-first-out. It plans prep stations and oven slots, puts the most urgent promise first, batches identical pizzas, never overfills the oven, and lets a new order cut in only if that won't make anyone else late. |
+| **D. Shared wait-time quotes** | One backend function (`OrderService.quote`) answers the website, the phone agent and the kitchen header, so they always agree. |
+| **E. Kitchen display** | PIN-protected live board: recommended start order, START NEXT, batching hints, oven and prep timeline, one-tap status updates, cook and oven-slot controls, and a pickup shelf. |
+| **F. AI phone receptionist** | Claude-powered agent that takes the order, prices it on the server, quotes the shared wait time, reads it back, and places it only after a clear "yes". Browser voice simulator (speech-to-text and text-to-speech). |
+| Stretch | Upsell suggestion in the cart. SMS promo consent captured at checkout (opt-in only, with STOP wording). The data needed for owner analytics is stored. See [limitations](#known-limitations). |
+
+## Technology stack
+
+- **Runtime:** Node.js 22.5+ (tested on 24); TypeScript everywhere (ESM).
+- **Backend:** Fastify 5, `@fastify/static`, `@fastify/cookie`, zod 4 validation.
+- **Database:** SQLite through Node's built-in `node:sqlite`, in WAL mode. No database server to install.
+- **Real-time updates:** Server-Sent Events, for the kitchen board and customer order pages.
+- **AI:** Anthropic Claude (`claude-opus-5-5` by default) through `@anthropic-ai/sdk`, using a tool-calling loop.
+- **Frontend:** React 19, React Router 7, Vite 8; plain CSS, with no UI framework.
+- **Voice (simulator):** the browser's Web Speech API, for recognition and speech output.
+- **Tests:** Vitest 5.
+
+## Architecture
+
+```
+ Browser: website ─┐        Browser: phone simulator ─┐        Kitchen tablet ─┐
+   /order, /order/:id      /phone (Web Speech)          /kitchen (PIN)
+        │  REST + SSE              │  REST                    │  REST + SSE
+        ▼                          ▼                          ▼
+ ┌────────────────────────── Fastify API (server/app.ts) ───────────────────────────┐
+ │ validation (zod) · rate limits · security headers · kitchen session cookie       │
+ │                                                                                  │
+ │  PhoneAgent (server/phone/agent.ts)                                              │
+ │    Claude tool loop → update_order · get_wait_time · place_order · end_call      │
+ │                    │                                                             │
+ │                    ▼                                                             │
+ │  OrderService (server/orders.ts)  ◄── one service for every order source         │
+ │    priceCart (shared/pricing.ts) — server-side prices only                       │
+ │    quote / createOrder / transition / recompute / getBoard                       │
+ │                    │                                                             │
+ │                    ▼                                                             │
+ │  Scheduler (shared/scheduler.ts) — pure, deterministic, unit-tested              │
+ │    computeSchedule (plan everything) · quoteNewOrder (fast-track or queue)        │
+ └────────────────────┬─────────────────────────────────────────────────────────────┘
+                      ▼
+            SQLite (server/db.ts): orders, order_items, order_events,
+            customers, sms_messages, menu_items, settings
+```
+
+- `shared/` is used by both server and browser: menu, pricing, scheduler, types.
+- Every status change re-plans the whole kitchen (`recompute`). A 15-second timer does the same, because the passing of time changes the plan.
+- Changes are pushed to the kitchen board and to each customer's order page over SSE.
+
+## Installation
+
+```bash
+git clone https://github.com/Sur-Tech/Gaicom-Hackathon-2026.git
+cd Gaicom-Hackathon-2026
+git checkout red-stormz-build
+npm install
+cp .env.example .env      # then fill in the values (see below)
+```
+
+Requires Node.js **22.5 or newer**, for the built-in `node:sqlite`.
+
+## Environment variables
+
+All are documented in [`.env.example`](.env.example). Never commit `.env`.
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | For the phone agent | Claude API key. Without it, everything else works and the phone page says the receptionist isn't configured. |
+| `ANTHROPIC_MODEL` | No | Overrides the model (default `claude-opus-5-5`). |
+| `KITCHEN_PIN` | Yes | Staff PIN that unlocks `/kitchen`. |
+| `SESSION_SECRET` | Yes | Signs kitchen session cookies (`openssl rand -hex 32`). |
+| `PORT` | No | API port, default `3001`. |
+| `HOST` | No | Listening interface, default `127.0.0.1`. Use `0.0.0.0` so a tablet on the same Wi-Fi can open the kitchen screen. |
+| `DATABASE_FILE` | No | SQLite file, default `data/stormdesk.db`. |
+| `RESTAURANT_TZ` | No | Time zone for spoken clock times, default `America/New_York`. |
+| `COOKIE_SECURE` | No | `true` when served over HTTPS. |
+
+## Database setup
+
+There's nothing to install. On first start the server creates the SQLite file (default `data/stormdesk.db`), creates the schema, and loads the sample menu. `data/` is git-ignored.
+
+**Demo data:** `npm run seed:demo` loads two weeks of realistic order history plus a kitchen in mid-rush. It runs every order through the real order service, so prices, quotes and status histories are genuine. **It only seeds an empty database.** If the target already has orders, it changes nothing and exits.
+
+```bash
+DATABASE_FILE=data/demo.db npm run seed:demo
+```
+
+## Development commands
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | API on :3001 with reload, plus Vite on :5173 (proxies `/api`). Open http://localhost:5173 |
+| `npm run build` | Builds the frontend into `dist/` |
+| `npm start` | Production mode: one process on :3001 serves the API and the built site |
+| `npm run demo` | Build, seed `data/demo.db` (only if empty), then start on :3001 |
+| `npm run demo:reset` | Deletes `data/demo.db` so the next `npm run demo` seeds a fresh "right now" rush |
+| `npm test` | Runs all automated tests |
+| `npm run typecheck` | TypeScript check |
+
+## Running the website
+
+```bash
+npm run dev            # http://localhost:5173
+# or
+npm run build && npm start   # http://localhost:3001
+```
+
+1. Go to **Order online** and pick a pizza. Choose size, crust and extra toppings, then add it to the cart.
+2. The cart shows server-computed totals and a **live estimated ready time** that refreshes as the kitchen changes.
+3. Check out with a name (and optionally a phone number and SMS opt-in). You'll land on the order page, which updates live as the kitchen works.
+
+## Running the kitchen screen
+
+Open **`/kitchen`** and enter the `KITCHEN_PIN`. The board shows:
+
+- **Make line:** active orders in the scheduler's recommended order, with START NEXT, batching hints ("Batch with #N"), "Running late" flags and item notes. Each ticket shows start, oven, plan-ready and promised times.
+- **One-tap buttons:** Start → Into oven → Ready → Picked up, plus Cancel. Stale taps from a second tablet are rejected safely, and double taps do nothing.
+- **Header:** live clock, the wait time a new order would be quoted, queue size, learned pace, and **cooks / oven slots** controls (changing them re-plans immediately).
+- **Line plan:** a 45-minute timeline of each cook and each oven slot, plus the pickup shelf and recently finished orders.
+
+To use it on a tablet, set `HOST=0.0.0.0` and open `http://<laptop-ip>:3001/kitchen` (production mode).
+
+## Testing the phone simulator
+
+1. Put your key in `.env`: `ANTHROPIC_API_KEY=...`, then restart the server.
+2. Open **`/phone`** in Chrome or Edge (best Web Speech support) and press **Call**. Allow microphone access.
+3. Talk naturally: *"Hi, can I get a large pepperoni with mushrooms… name's Dev."* The agent asks about anything missing (size, crust), reads the order back with the total, and gives the shared wait time. It places the order only after a clear "yes".
+4. The **Captured by the receptionist** panel shows the draft and then the placed order, with links to the customer's tracking page and to the kitchen.
+5. No microphone? Type into the text box. It goes through the same path.
+
+Safety rails:
+
+- Prices come only from the server.
+- `place_order` requires the latest draft version, a name, and a clear confirmation in the caller's latest words. The draft must also not have changed in that same turn.
+- Placing an order is idempotent per call.
+- A model error never claims an order that wasn't placed.
+
+## Configuring real Twilio integration
+
+**Not implemented in this build.** We used the browser simulator, as the spec allows. The phone agent is transport-independent: `PhoneAgent.startCall()` / `turn(callId, text)` / `hangup()` take text in and give text out. To connect a real phone number:
+
+1. **Twilio account:** buy a voice-capable number (paid service).
+2. **Public HTTPS URL** for the server (a deployed host or a tunnel), with `COOKIE_SECURE=true`.
+3. **Voice webhook:** point the number's "A call comes in" webhook to a new route, e.g. `POST /api/twilio/voice`. That route should return TwiML using `<Connect><ConversationRelay url="wss://…/api/twilio/relay" welcomeGreeting="…"/></Connect>`. ConversationRelay handles speech-to-text and text-to-speech.
+4. **WebSocket route** `/api/twilio/relay`: on `setup`, call `phone.startCall(callerNumber)`; on each `prompt` message, call `phone.turn(callId, voicePrompt)` and send the reply back as a `text` message; on close, call `phone.hangup()`.
+5. **Verify webhook signatures** with `X-Twilio-Signature` and your `TWILIO_AUTH_TOKEN`. Add `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` to `.env`, and never commit them.
+
+## How scheduling works
+
+All of this is in `shared/scheduler.ts`. It is pure, deterministic and has no I/O.
+
+**Kitchen model.** *N* cooks (prep stations) and *M* oven slots, each holding one pizza or tray. Each menu item has prep minutes (by size, crust and topping count) and bake minutes (by size and crust).
+
+**Planning (`computeSchedule`).** On every change the whole kitchen is re-planned:
+
+1. **Baking orders** keep their oven slots until their remaining bake time is done. An overrun gets a small floor rather than "done already".
+2. **Preparing orders** keep their cook for the remaining prep time. A cook who is finished but waiting for the oven isn't counted as still prepping.
+3. **Queued orders** are sorted by **latest start time** (promise minus standalone work), so the order that's closest to missing its promise goes first, not simply the oldest. Each goes to the earliest free cook, and its items are booked into oven slots as time intervals, so the oven is never overfilled.
+4. **Batching:** identical pizzas within a short window of each other are made together; extra copies cost only 0.6 of the prep time.
+5. **Pace learning:** recent orders compare actual prep time with planned prep time. The median ratio (clamped to 0.75–1.5×) scales future prep, so estimates follow the real kitchen.
+
+**Quoting (`quoteNewOrder`).**
+
+- The engine tries the new order **fast-tracked** (urgent), and keeps that only if no existing order becomes later than its promise. Otherwise it **queues** the order behind everyone.
+- A small buffer is added.
+- When the backlog is large, the quote is marked "busy" and also gives a range.
+- With 0 cooks or 0 oven slots, it refuses to quote rather than lie.
+
+**Promise stability.** The original promise (`promised_at`) is never changed; it's kept for accountability. The customer-facing time (`quoted_at`) is revised only when the plan moves **3+ minutes later**, or 10+ minutes earlier for an order that hasn't started. Each revision is logged and shown to the customer ("running a little behind").
+
+## Automated tests
+
+```bash
+npm test
+```
+
+**39 tests, all passing:**
+
+- `tests/scheduler.test.ts` (16): all the spec's scheduling cases, which are:
+  - an empty kitchen;
+  - single and multiple orders;
+  - oven capacity;
+  - workers;
+  - a large order not blocking small ones unfairly;
+  - in-progress orders being locked;
+  - overruns;
+  - batching;
+  - zero capacity;
+  - determinism.
+
+  Also a **minute-by-minute kitchen simulation** proving no order starves, plus the busy range.
+- `tests/backend.test.ts` (22):
+  - service lifecycle, validation, idempotency, stale versions, ETA revisions, pace;
+  - phone tool guards and pricing;
+  - HTTP: 10 concurrent orders plus duplicate retries, rate limiting, ignoring client-sent prices, order-token access, kitchen auth (including a forged cookie).
+- `tests/acceptance.test.ts` (1): **the spec's 13-step end-to-end scenario** over the real HTTP API with one database: website order → phone call → both on one board → plan order → estimates → phone and web each report their estimate → kitchen overrun re-plans the other order → start and complete → queue updates. The only stand-in is the language model, which is scripted to call the agent's real tools.
+
+## Known limitations
+
+- **Phone:** only the browser simulator; Twilio is documented but not built. A live Claude call needs `ANTHROPIC_API_KEY`, and the automated tests use a scripted model.
+- **Pickup only, pay at the counter.** There is no online payment and no delivery.
+- **Sample menu:** not Turano's real menu or prices.
+- **SMS promotions:** consent (opt-in time and source) and the `sms_messages` table exist, but no sending: no Twilio SMS, no campaign screen, no STOP handler yet.
+- **Owner analytics:** two weeks of seeded history and the query (`OrderService.ordersBetween`) exist, but no analytics screen.
+- **Single process and SQLite:** right for one restaurant, not multiple locations. Phone sessions are kept in memory, so a restart drops in-progress calls (placed orders are safe in the database).
+- **Kitchen auth** is one shared PIN, not per-employee accounts.
+- **Web Speech recognition** quality depends on the browser; it is best in Chrome or Edge.
+
+## Completed vs. mocked
+
+| Feature | Status |
+|---|---|
+| Unified order database and queue, idempotency, concurrency safety | **Real** |
+| Website ordering and live order tracking | **Real** |
+| Scheduling engine, shared quotes, ETA revisions, pace learning | **Real** |
+| Kitchen display with live updates and status controls | **Real** |
+| AI phone agent (Claude tool loop, guards, order placement) | **Real**; needs an API key to run live |
+| Phone line | **Mocked**: browser voice simulator instead of a phone number |
+| Payments | Not in scope (pay at the counter) |
+| SMS promotions | **Consent capture only**; sending not built |
+| Owner analytics | **Data only**; no screen |
+| Menu and prices | **Sample data** |
