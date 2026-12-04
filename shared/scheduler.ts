@@ -100,7 +100,7 @@ export interface Schedule {
 
 const EPS = 1e-6;
 
-function prepMinutes(units: WorkUnit[], cfg: SchedConfig, carrySigs?: Set<string>): { minutes: number; shared: boolean } {
+export function prepMinutes(units: WorkUnit[], cfg: SchedConfig, carrySigs?: Set<string>): { minutes: number; shared: boolean } {
   const seen = new Set(carrySigs ?? []);
   let total = 0;
   let shared = false;
