@@ -6,11 +6,12 @@
     "dev": "concurrently -k -n api,web -c red,blue \"tsx watch --env-file-if-exists=.env server/index.ts\" \"vite\"",
     "build": "vite build",
     "start": "NODE_ENV=production tsx --env-file-if-exists=.env server/index.ts",
-    "demo": "npm run build && npm run seed:demo && npm start",
+    "demo": "npm run build && DATABASE_FILE=data/demo.db npm run seed:demo && DATABASE_FILE=data/demo.db npm start",
     "seed:demo": "tsx --env-file-if-exists=.env server/seedDemo.ts",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit -p ."
+    "typecheck": "tsc --noEmit -p .",
+    "demo:reset": "rm -f data/demo.db data/demo.db-wal data/demo.db-shm"
   },
   "repository": {
     "type": "git",

@@ -135,17 +135,19 @@ for (let d = DAYS; d >= 1; d--) {
 }
 
 // "Right now": a kitchen in the middle of a rush.
-const live: [number, OrderStatus][] = [
-  [-26, "ready"], // waiting on the pickup shelf
-  [-19, "baking"],
-  [-14, "baking"],
-  [-9, "preparing"],
-  [-6, "scheduled"],
-  [-3, "scheduled"],
-  [-1, "scheduled"],
+// [minutes ago created, final status, minutes ago each step happened (preparing, baking, ready)]
+// Step timings are on pace with the plan so the board opens healthy.
+const live: [number, OrderStatus, number[]][] = [
+  [-26, "ready", [-24, -20.5, -9]], // waiting on the pickup shelf
+  [-19, "baking", [-17, -13.5]],
+  [-14, "baking", [-12, -8.5]],
+  [-6, "preparing", [-2]],
+  [-4, "scheduled", []],
+  [-2, "scheduled", []],
+  [-1, "scheduled", []],
 ];
 // For live orders, keep every step in the past.
-for (const [ago, status] of live) {
+for (const [ago, status, stepTimes] of live) {
   const createdAt = realNow + ago * MIN;
   const cart = randomCart();
   const name = pick(NAMES);
@@ -154,13 +156,12 @@ for (const [ago, status] of live) {
   events.push({
     at: createdAt,
     run: () => {
-      ref.id = service.createOrder({ source: ago === -3 ? "phone" : rand() < 0.4 ? "phone" : "web", customerName: name, phone: phoneNumber(), lines: cart, idempotencyKey: key }).order.id;
+      ref.id = service.createOrder({ source: ago === -2 ? "phone" : rand() < 0.4 ? "phone" : "web", customerName: name, phone: phoneNumber(), lines: cart, idempotencyKey: key }).order.id;
     },
   });
-  const path: OrderStatus[] = status === "ready" ? ["preparing", "baking", "ready"] : status === "baking" ? ["preparing", "baking"] : status === "preparing" ? ["preparing"] : [];
-  const span = -ago - 0.5;
-  path.forEach((to, i) => {
-    events.push({ at: createdAt + ((i + 1) / (path.length + 1)) * span * MIN, run: () => { if (ref.id) service.transition(ref.id, to, { actor: "kitchen" }); } });
+  const path: OrderStatus[] = ["preparing", "baking", "ready"];
+  stepTimes.forEach((t, i) => {
+    events.push({ at: realNow + t * MIN, run: () => { if (ref.id) service.transition(ref.id, path[i], { actor: "kitchen" }); } });
   });
 }
 
