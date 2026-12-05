@@ -29,14 +29,21 @@ const STEPS = [
   { title: "Work with your AI", text: "Ask the assistant, upload documents, answer customers, track tasks." },
 ];
 
-// The people Amicable is for. Photos: Unsplash License, see public/img/CREDITS.md.
+// The people Amicable is for, and the moment it helps them.
 const PEOPLE = [
-  { img: "/img/cape.jpg", label: "Salons", line: "Bookings and reminders while you're with a client." },
-  { img: "/img/oven.jpg", label: "Kitchens", line: "Honest ready times, even in the dinner rush." },
-  { img: "/img/shopkeeper.jpg", label: "Shops", line: "Questions answered while you restock." },
-  { img: "/img/barber.jpg", label: "Barbers", line: "Calls picked up when your hands are busy." },
+  { icon: "Scissors", label: "Salons", line: "Bookings and reminders while you're with a client." },
+  { icon: "ChefHat", label: "Kitchens", line: "Honest ready times, even in the dinner rush." },
+  { icon: "Store", label: "Shops", line: "Questions answered while you restock." },
+  { icon: "HardHat", label: "Contractors", line: "Quotes and invoices sorted from the truck." },
 ];
-const INDUSTRY_PHOTO: Record<string, string> = { restaurant: "/img/oven.jpg", beauty: "/img/cape.jpg", retail: "/img/shopkeeper.jpg" };
+
+// An illustrative conversation for the hero (example only, not a real customer).
+const CONVO = [
+  { from: "them", text: "Hi! Anything free Saturday morning for a cut and colour?" },
+  { from: "ai", text: "We do: 10:30 with Dana. Want me to book it for you?" },
+  { from: "them", text: "Yes please, thank you!" },
+  { from: "ai", text: "You're booked. I'll send a reminder on Friday. See you then!" },
+];
 
 // Seeded demo businesses, shown only when they exist on this server.
 const DEMO_SLUGS = ["amicable", "harbor-point-realty"];
@@ -61,8 +68,6 @@ export default function LandingPage() {
   const demos = useDemoBusinesses();
   useDocumentTitle("Amicable — AI assistant for small businesses");
   const cta = signedIn ? { to: "/app", label: "Open my workspace" } : { to: "/signup", label: "Create your workspace" };
-  const pictured = BUSINESS_CATEGORIES.filter((c) => INDUSTRY_PHOTO[c.id]);
-  const others = BUSINESS_CATEGORIES.filter((c) => !INDUSTRY_PHOTO[c.id]);
   return (
     <div className="landing glass">
       <div className="gl-bg" aria-hidden="true"><span className="orb orb-a" /><span className="orb orb-b" /><span className="orb orb-c" /></div>
@@ -103,13 +108,23 @@ export default function LandingPage() {
               <a className="b b-lg b-glass" href={demos.length ? "#demo" : "#how"}>{demos.length ? "Try the live demo" : "See how it works"}</a>
             </div>
             <div className="gl-proof">
-              <span className="gl-faces" aria-hidden="true">{PEOPLE.map((p) => <img key={p.img} src={p.img} alt="" />)}</span>
+              <span className="gl-faces" aria-hidden="true">{PEOPLE.map((p) => <span key={p.label}><Icon name={p.icon} size={16} /></span>)}</span>
               <p className="lp-count"><b>{built} working tools</b> today · made for the people behind the counter.</p>
             </div>
           </div>
-          <div className="gl-hero-art gl-rise-2">
-            <img className="gl-hero-photo" src="/img/barista.jpg" alt="A café owner smiling as she serves a customer at the counter" />
-            <div className="lp-glance" aria-hidden="true">
+          <div className="gl-hero-art gl-rise-2" aria-hidden="true">
+            <div className="gl-convo">
+              <div className="gl-convo-head">
+                <span className="gl-av"><Icon name="Bot" size={18} /></span>
+                <div><b>AI receptionist</b><span>Website chat · example</span></div>
+                <span className="lp-live">Online</span>
+              </div>
+              {CONVO.map((m, i) => (
+                <p className={`gl-msg ${m.from}`} key={i} style={{ animationDelay: `${0.5 + i * 0.45}s` }}>{m.text}</p>
+              ))}
+              <span className="gl-typing" style={{ animationDelay: `${0.5 + CONVO.length * 0.45}s` }}><i /><i /><i /></span>
+            </div>
+            <div className="lp-glance">
               <div className="lp-glance-head"><b>Today at a glance</b><span className="lp-live">Live</span></div>
               {GLANCE.slice(0, 3).map((g) => (
                 <div className="lp-glance-row" key={g.text}>
@@ -119,7 +134,6 @@ export default function LandingPage() {
                 </div>
               ))}
             </div>
-            <div className="gl-chip" aria-hidden="true"><Icon name={GLANCE[4].icon} size={15} /> {GLANCE[4].text}</div>
           </div>
         </div>
       </section>
@@ -127,10 +141,11 @@ export default function LandingPage() {
       <section className="gl-people" aria-label="Who Amicable is for">
         <div className="lp-wrap gl-people-row">
           {PEOPLE.map((p) => (
-            <figure className="gl-person" key={p.label}>
-              <img src={p.img} alt="" loading="lazy" />
-              <figcaption><b>{p.label}</b><span>{p.line}</span></figcaption>
-            </figure>
+            <div className="gl-person" key={p.label}>
+              <span className="ic"><Icon name={p.icon} size={20} /></span>
+              <b>{p.label}</b>
+              <span>{p.line}</span>
+            </div>
           ))}
         </div>
       </section>
@@ -180,19 +195,8 @@ export default function LandingPage() {
       <section className="lp-section" id="industries">
         <div className="lp-wrap lp-section-inner">
           <div><span className="eyebrow">Industries</span><h2>Built for <em>your kind</em> of business</h2></div>
-          <div className="gl-ind-photos">
-            {pictured.map((c) => (
-              <article className="gl-ind" key={c.id}>
-                <img src={INDUSTRY_PHOTO[c.id]} alt="" loading="lazy" />
-                <div className="gl-ind-cap">
-                  <span className="ic"><Icon name={c.icon} size={18} /></span>
-                  <div><h3>{c.label}</h3><p>{c.description}</p></div>
-                </div>
-              </article>
-            ))}
-          </div>
           <div className="lp-grid lp-grid-3">
-            {others.map((c) => (
+            {BUSINESS_CATEGORIES.map((c) => (
               <div className="lp-ind" key={c.id}>
                 <span className="ic"><Icon name={c.icon} size={19} /></span>
                 <div><h3>{c.label}</h3><p>{c.description}</p></div>
@@ -243,7 +247,6 @@ export default function LandingPage() {
       <section className="lp-section">
         <div className="lp-wrap">
           <div className="lp-band">
-            <img src="/img/baristas.jpg" alt="" loading="lazy" />
             <div className="lp-band-glass">
               <div>
                 <h2>Ready to meet your <em>AI front office?</em></h2>
@@ -258,7 +261,7 @@ export default function LandingPage() {
       <footer className="lp-foot">
         <div className="lp-wrap">
           <BrandRow height={24} />
-          <span>Gaicom Hackathon 2026 · Team Red Stormz · Photos from Unsplash</span>
+          <span>Gaicom Hackathon 2026 · Team Red Stormz · Made for the people behind the counter</span>
         </div>
       </footer>
     </div>
