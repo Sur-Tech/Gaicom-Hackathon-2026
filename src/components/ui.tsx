@@ -6,6 +6,7 @@ import {
   Lock, LogOut, Mail, Megaphone, MessageCircle, Package, Phone, Pizza, Plus, Receipt, Scissors, Search, Send, Settings, ShoppingBag, Sparkles,
   Store, Sun, Trash2, TrendingUp, Upload, Users, UtensilsCrossed, Wallet, Workflow, Wrench, X, ArrowLeft, ArrowRight, ChevronLeft, MapPin, Pencil, PhoneCall, Printer, User, UserMinus, type LucideIcon,
 } from "lucide-react";
+import { useDialog } from "./useDialog";
 
 const ICONS: Record<string, LucideIcon> = {
   AlertTriangle, ArrowDown, ArrowUp, BarChart3, Bell, Bot, Briefcase, Building2, CalendarDays, Car, Check, CheckSquare, ChefHat, ChevronRight,
@@ -95,12 +96,7 @@ export function AiOffNote({ available }: { available: boolean }) {
 
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    document.addEventListener("keydown", onKey);
-    ref.current?.querySelector<HTMLElement>("input, textarea, select")?.focus();
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useDialog(ref, onClose);
   return (
     <div className="ui-modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`ui-modal ${wide ? "wide" : ""}`} role="dialog" aria-modal="true" aria-label={title} ref={ref}>

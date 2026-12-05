@@ -5,7 +5,7 @@ import { isClearConfirmation } from "../server/ai/customerAgent";
 import { CustomerAgent } from "../server/ai/customerAgent";
 import { MIN } from "../shared/scheduler";
 import type { CartLineInput } from "../shared/pricing";
-import { makeEnv, restaurant, T0, type Env } from "./helpers";
+import { makeEnv, restaurant, scriptedClient, T0, text, type Env } from "./helpers";
 
 const largePep: CartLineInput = { itemId: "pepperoni", size: "large", quantity: 1 };
 let keyN = 0;
@@ -223,6 +223,59 @@ describe("phone receptionist tools (server-enforced rules, no model needed)", ()
 
   it("reports clearly when AI isn't configured", () => {
     expect(() => agent.start(ctx.bid, "phone", null)).toThrow(/GROQ_API_KEY/);
+  });
+});
+
+describe("public AI agent capacity (one visitor or business can't use up every slot)", () => {
+  let env: Env;
+  let bid: string;
+  let agent: CustomerAgent;
+  beforeEach(async () => {
+    env = await makeEnv({ client: scriptedClient(() => text("Hi there!")).client });
+    bid = (await restaurant(env.s)).business.id;
+    agent = new CustomerAgent(env.s);
+  });
+
+  it("limits open conversations per visitor, and ended ones stop counting", () => {
+    const opened = [1, 2, 3].map(() => agent.start(bid, "chat", null, "203.0.113.7"));
+    expect(() => agent.start(bid, "chat", null, "203.0.113.7")).toThrow(/already have conversations open/);
+    expect(() => agent.start(bid, "chat", null, "198.51.100.1")).not.toThrow(); // other visitors unaffected
+    agent.end(opened[0].sessionId, bid);
+    expect(() => agent.start(bid, "chat", null, "203.0.113.7")).not.toThrow();
+  });
+
+  it("frees conversations that were opened but never used after five minutes", () => {
+    for (let i = 0; i < 3; i++) agent.start(bid, "chat", null, "203.0.113.7");
+    env.advance(4 * MIN);
+    expect(() => agent.start(bid, "chat", null, "203.0.113.7")).toThrow(/already have conversations open/);
+    env.advance(2 * MIN);
+    expect(() => agent.start(bid, "chat", null, "203.0.113.7")).not.toThrow();
+  });
+
+  it("caps open conversations per business so other businesses keep working", async () => {
+    for (let i = 0; i < 60; i++) agent.start(bid, "chat", null, `10.0.${Math.floor(i / 3)}.${i % 3}`);
+    expect(() => agent.start(bid, "chat", null, "10.9.9.9")).toThrow(/very busy/);
+    const other = (await restaurant(env.s, "Second Slice")).business.id;
+    expect(() => agent.start(other, "chat", null, "10.9.9.9")).not.toThrow();
+  });
+
+  it("caps how many AI turns one business's public agents take in ten minutes", async () => {
+    const sessions = Array.from({ length: 11 }, (_, i) => agent.start(bid, "chat", null, `10.1.${i}.1`));
+    let served = 0;
+    let refused = 0;
+    for (const sess of sessions) {
+      for (let t = 0; t < 60 && served + refused < 601; t++) {
+        try {
+          await agent.turn(sess.sessionId, bid, "What are your hours?");
+          served++;
+        } catch (err) {
+          expect(String(err)).toMatch(/very busy/);
+          refused++;
+        }
+      }
+    }
+    expect(served).toBe(600);
+    expect(refused).toBe(1);
   });
 });
 

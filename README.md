@@ -6,7 +6,7 @@
 
 Amicable answers the phone with an AI receptionist, takes website orders, and runs **both** through one scheduling engine that plans the make line around the restaurant's actual cooks and oven. Every customer, whether they called or ordered online, gets a ready time the kitchen can actually hit, and the kitchen screen tells staff what to start next.
 
-The example customer is **Turano's Pizza Kitchen**. The menu and prices in this demo are **sample data**, not Turano's real menu. A banner on every page says so.
+The example customer is **Turano's Pizza Kitchen**. In the app, the demo restaurant is called **Amicable**, and its menu, prices, customers and orders are **sample data**, not Turano's real menu. A banner on its pages says so.
 
 ---
 
@@ -112,6 +112,7 @@ All are documented in [`.env.example`](.env.example). Never commit `.env`.
 | `UPLOADS_DIR` | No | Folder for uploaded documents, default `data/uploads`. |
 | `COOKIE_SECURE` | No | `true` when served over HTTPS (marks the sign-in cookie Secure). |
 | `DEMO_PASSWORD` | No | Password for the seeded demo accounts, default `demo-pass-2026`. |
+| `TRUST_PROXY` | Behind a proxy | Set when the app runs behind a reverse proxy or hosting load balancer: `1` (one proxy in front) or the proxy addresses, e.g. `10.0.0.0/8`. Without it every visitor looks like the proxy, so one person can trip the rate limits for everyone. Leave it empty when visitors connect directly, or anyone could fake their address. |
 
 ## Database setup
 
@@ -145,7 +146,7 @@ npm run dev            # http://localhost:5173
 npm run build && npm start   # http://localhost:3001
 ```
 
-1. Go to **Order online** and pick a pizza. Choose size, crust and extra toppings, then add it to the cart.
+1. Open the restaurant's public page (for the demo, `/b/amicable`), go to **Order online** and pick a pizza. Choose size, crust and extra toppings, then add it to the cart.
 2. The cart shows server-computed totals and a **live estimated ready time** that refreshes as the kitchen changes.
 3. Check out with a name (and optionally a phone number and SMS opt-in). You'll land on the order page, which updates live as the kitchen works.
 
@@ -163,7 +164,7 @@ To use it on a tablet, set `HOST=0.0.0.0` and open `http://<laptop-ip>:3001/app/
 ## Testing the phone simulator
 
 1. Put your key in `.env`: `GROQ_API_KEY=...`, then restart the server.
-2. Open **`/phone`** in Chrome or Edge (best Web Speech support) and press **Call**. Allow microphone access.
+2. Open **`/b/<business-slug>/call`** (for the demo restaurant, `/b/amicable/call`) in Chrome or Edge (best Web Speech support) and press **Call**. Allow microphone access.
 3. Talk naturally: *"Hi, can I get a large pepperoni with mushrooms… name's Dev."* The agent asks about anything missing (size, crust), reads the order back with the total, and gives the shared wait time. It places the order only after a clear "yes".
 4. The **Captured by the receptionist** panel shows the draft and then the placed order, with links to the customer's tracking page and to the kitchen.
 5. No microphone? Type into the text box. It goes through the same path.
@@ -174,6 +175,7 @@ Safety rails:
 - `place_order` requires the latest draft version, a name, and a clear confirmation in the caller's latest words. The draft must also not have changed in that same turn.
 - Placing an order is idempotent per call.
 - A model error never claims an order that wasn't placed.
+- Abuse limits: each visitor can have 3 conversations open at once and each business 60. Conversations opened but never used close after 5 minutes. Each business's public agents can take about 600 AI turns per 10 minutes, which caps AI spend however many addresses are calling.
 
 ## Configuring real Twilio integration
 
@@ -214,7 +216,7 @@ All of this is in `shared/scheduler.ts`. It is pure, deterministic and has no I/
 npm test
 ```
 
-**39 tests, all passing:**
+**77 tests, all passing:**
 
 - `tests/scheduler.test.ts` (16): all the spec's scheduling cases, which are:
   - an empty kitchen;
@@ -229,11 +231,14 @@ npm test
   - determinism.
 
   Also a **minute-by-minute kitchen simulation** proving no order starves, plus the busy range.
-- `tests/backend.test.ts` (22):
+- `tests/backend.test.ts` (26):
   - service lifecycle, validation, idempotency, stale versions, ETA revisions, pace;
   - phone tool guards and pricing;
-  - HTTP: 10 concurrent orders plus duplicate retries, rate limiting, ignoring client-sent prices, order-token access, kitchen auth (including a forged cookie).
-- `tests/acceptance.test.ts` (1): **the spec's 13-step end-to-end scenario** over the real HTTP API with one database: website order → phone call → both on one board → plan order → estimates → phone and web each report their estimate → kitchen overrun re-plans the other order → start and complete → queue updates. The only stand-in is the language model, which is scripted to call the agent's real tools.
+  - public AI agent limits: conversations per visitor and per business, freeing unused ones, the per-business turn budget;
+  - HTTP: 10 concurrent orders plus duplicate retries, rate limiting, ignoring client-sent prices, order-token access.
+- `tests/platform.test.ts` (24): accounts, sign-in limits and proxy handling, onboarding, tenant isolation and roles, cross-site request blocking, workspace tools (invoices, appointments, uploads), and AI features with a scripted model.
+- `tests/groq.test.ts` (7): translating to and from Groq's API, retries, and tool-call handling.
+- `tests/acceptance.test.ts` (4): end-to-end scenarios over the real HTTP API with one database, including **the spec's 13-step restaurant scenario**: website order → phone call → both on one board → plan order → estimates → phone and web each report their estimate → kitchen overrun re-plans the other order → start and complete → queue updates. The only stand-in is the language model, which is scripted to call the agent's real tools.
 
 ## Known limitations
 

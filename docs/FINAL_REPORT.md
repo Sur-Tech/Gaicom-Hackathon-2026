@@ -2,6 +2,8 @@
 
 *Status as of Friday, December 4, 2026 (demo-ready deadline). Branch: `red-stormz-build`.*
 
+> **Historical snapshot.** This report describes the first, single-restaurant build. Since then the app became a multi-business platform: AI runs on Groq (`GROQ_API_KEY`), staff sign in with their own accounts instead of a kitchen PIN, and each business has its own public pages under `/b/<slug>`. For current setup, see the [README](../README.md) and the [demo script](DEMO_SCRIPT.md); section 10 below has been updated to match.
+
 ## Status checklist
 
 | # | Item | Status |
@@ -131,11 +133,11 @@ See the README's [Known limitations](../README.md#known-limitations). The main o
 
 ```bash
 npm install
-cp .env.example .env         # set ANTHROPIC_API_KEY, KITCHEN_PIN, SESSION_SECRET
+cp .env.example .env         # set GROQ_API_KEY
 npm run demo:reset && npm run demo
-# Website  http://localhost:3001/order
-# Phone    http://localhost:3001/phone
-# Kitchen  http://localhost:3001/kitchen   (PIN from .env)
+# Website  http://localhost:3001/b/amicable/order
+# Phone    http://localhost:3001/b/amicable/call
+# Kitchen  http://localhost:3001/app/kitchen   (sign in: owner@amicable.example / demo-pass-2026)
 ```
 
 ## 11. Three-minute demo script

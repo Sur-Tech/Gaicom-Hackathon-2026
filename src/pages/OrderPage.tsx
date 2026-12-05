@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError } from "../api";
+import { useDialog } from "../components/useDialog";
 import { clock, money, newKey } from "../format";
 import type { Crust, Menu, MenuItem, PizzaItem, Size } from "../../shared/menu";
 import { priceCart, type CartLineInput } from "../../shared/pricing";
@@ -39,15 +40,12 @@ function PizzaBuilder({ menu, item, initial, onClose, onSave }: {
   const line: CartLine = { key: initial?.key ?? newKey(), itemId: item.id, size, crust, extraToppings: extras, quantity: qty, notes: notes || null };
   const priced = priceCart(menu, [line]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialog(dialogRef, onClose);
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="card modal" role="dialog" aria-modal="true" aria-labelledby="builder-title" onClick={(e) => e.stopPropagation()}>
+      <div className="card modal" role="dialog" aria-modal="true" aria-labelledby="builder-title" onClick={(e) => e.stopPropagation()} ref={dialogRef}>
         <header>
           <div>
             <h2 id="builder-title">{item.name}</h2>

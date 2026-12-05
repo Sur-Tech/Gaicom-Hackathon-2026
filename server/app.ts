@@ -28,6 +28,28 @@ export interface AppDeps {
   logger?: boolean;
   /** Website orders allowed per IP per 10 minutes. */
   ordersPer10Min?: number;
+  /**
+   * Behind a reverse proxy, which proxies to believe about the visitor's real address
+   * (X-Forwarded-For): a hop count or a list of proxy addresses/CIDRs. Without it every
+   * visitor looks like the proxy, so all per-address rate limits are shared by everyone.
+   */
+  trustProxy?: number | string[] | false;
+}
+
+/** Parse TRUST_PROXY: "1" (hops), "10.0.0.0/8,127.0.0.1" (proxy addresses), or empty for none. */
+export function parseTrustProxy(value: string | undefined): number | string[] | false {
+  const v = (value ?? "").trim().toLowerCase();
+  if (!v || v === "false" || v === "0") return false;
+  // "true" would trust a forwarded header that any client can forge; treat it as one proxy hop.
+  if (v === "true") return 1;
+  if (/^\d+$/.test(v)) return Number(v);
+  return v.split(",").map((x) => x.trim()).filter(Boolean);
+}
+
+/** Fastify's form of the setting: a hop count becomes "trust the nearest N addresses". */
+function trustProxyOption(t: AppDeps["trustProxy"]): false | string[] | ((address: string, hop: number) => boolean) {
+  if (typeof t === "number") return t > 0 ? (_address, hop) => hop < t : false;
+  return t ?? false;
 }
 
 export interface BuiltApp {
@@ -42,7 +64,7 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
   const s = deps.services;
   const agent = new CustomerAgent(s);
   const assistant = new Assistant(s);
-  const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 512 * 1024, trustProxy: false });
+  const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 512 * 1024, trustProxy: trustProxyOption(deps.trustProxy) });
   await app.register(cookie);
   await app.register(multipart, { limits: { fileSize: MAX_UPLOAD_BYTES, files: 1, fields: 5, fieldSize: 1000 } });
 

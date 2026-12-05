@@ -321,3 +321,10 @@ button.list-item { width: 100%; border: 0; background: none; text-align: left; c
 .chat-bubble-btn { position: fixed; right: 18px; bottom: 18px; z-index: 30; box-shadow: var(--sh-lg); border-radius: 999px !important; }
 .chat-panel { position: fixed; right: 18px; bottom: 76px; width: min(380px, calc(100vw - 24px)); z-index: 30; }
 .chat-panel .chat { height: min(70vh, 560px); box-shadow: var(--sh-lg); }
+
+/* People who ask their system for less motion get instant changes instead of slides and pulses.
+   Loading spinners keep turning (slowly) so it's still clear something is happening. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  .spin { animation-duration: 2.5s !important; animation-iteration-count: infinite !important; }
+}

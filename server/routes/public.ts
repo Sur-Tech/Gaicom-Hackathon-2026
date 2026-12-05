@@ -26,6 +26,28 @@ export function publicRoutes(app: FastifyInstance, s: Services, agent: CustomerA
   const startLimit = limiter(20, 10 * 60_000);
   const turnLimit = limiter(60, 60_000);
 
+  // Live order-status streams stay open, so count them: a few per visitor, a ceiling overall.
+  const MAX_STREAMS_PER_IP = 6;
+  const MAX_STREAMS_TOTAL = 2000;
+  const openStreams = new Map<string, number>();
+  let streamsTotal = 0;
+  const claimStream = (ip: string): (() => void) => {
+    const mine = openStreams.get(ip) ?? 0;
+    if (mine >= MAX_STREAMS_PER_IP) throw new HttpError(429, "Too many order pages are open. Close some and try again.");
+    if (streamsTotal >= MAX_STREAMS_TOTAL) throw new HttpError(503, "We're very busy right now. Refresh in a moment.");
+    openStreams.set(ip, mine + 1);
+    streamsTotal++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      streamsTotal--;
+      const left = (openStreams.get(ip) ?? 1) - 1;
+      if (left > 0) openStreams.set(ip, left);
+      else openStreams.delete(ip);
+    };
+  };
+
   const biz = (req: FastifyRequest): BusinessProfile => {
     const b = s.platform.getBySlug(String((req.params as { slug?: string }).slug ?? "").slice(0, 60));
     if (!b) throw new HttpError(404, "We couldn't find that business.");
@@ -62,7 +84,7 @@ export function publicRoutes(app: FastifyInstance, s: Services, agent: CustomerA
       const digits = body.callerNumber.replace(/\D/g, "");
       if (digits.length >= 10 && digits.length <= 15) caller = body.callerNumber;
     }
-    return agent.start(b.id, body.channel, caller);
+    return agent.start(b.id, body.channel, caller, req.ip);
   });
 
   app.post<S<{ sid: string }>>("/api/public/:slug/agent/:sid/turn", async (req) => {
@@ -121,7 +143,11 @@ export function publicRoutes(app: FastifyInstance, s: Services, agent: CustomerA
         send("order", next);
       }
     };
-    const send = openStream(req, reply, () => s.events.off("orders", onChange));
+    const release = claimStream(req.ip);
+    const send = openStream(req, reply, () => {
+      s.events.off("orders", onChange);
+      release();
+    });
     s.events.on("orders", onChange);
     send("order", first);
   });

@@ -49,13 +49,13 @@ export interface Env {
   now: () => number;
 }
 
-export async function makeEnv(opts: { client?: ModelClient | null; ordersPer10Min?: number } = {}): Promise<Env> {
+export async function makeEnv(opts: { client?: ModelClient | null; ordersPer10Min?: number; trustProxy?: number | string[] | false } = {}): Promise<Env> {
   let now = T0;
   const db = openDb(":memory:");
   const uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), "stormdesk-test-"));
   const ai = new AI({ client: opts.client ?? null, db });
   const s = new Services({ db, ai, uploadsDir, clock: () => now });
-  const { app } = await buildApp({ services: s, ordersPer10Min: opts.ordersPer10Min ?? 1000 });
+  const { app } = await buildApp({ services: s, ordersPer10Min: opts.ordersPer10Min ?? 1000, trustProxy: opts.trustProxy });
   return { s, app, setNow: (t) => (now = t), advance: (ms) => (now += ms), now: () => now };
 }
 

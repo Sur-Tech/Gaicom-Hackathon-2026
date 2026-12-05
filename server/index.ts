@@ -1,7 +1,7 @@
 import { openDb } from "./db";
 import { AI } from "./ai/client";
 import { Services } from "./services";
-import { buildApp } from "./app";
+import { buildApp, parseTrustProxy } from "./app";
 
 const PORT = Number(process.env.PORT ?? 3001);
 const HOST = process.env.HOST ?? "127.0.0.1";
@@ -18,6 +18,7 @@ const { app } = await buildApp({
   services,
   staticDir: production ? "dist" : null,
   secureCookies: process.env.COOKIE_SECURE === "true",
+  trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
 });
 
 // Time passing changes kitchen plans (overruns, oven timers), so re-plan regularly.

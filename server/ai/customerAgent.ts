@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import type { Services } from "../services";
 import { AIUnavailableError, textOf, type ContentBlock, type MessageParam, type ToolDef, type ToolUseBlock, type ToolResultBlockParam } from "./client";
 import { businessContext } from "./writers";
+import { RateLimiter } from "../security";
 import { ServiceError } from "../restaurant/orders";
 import { PlatformError } from "../platform";
 import { CRUSTS, SIZES, type Menu } from "../../shared/menu";
@@ -40,6 +41,8 @@ interface Draft {
 export interface AgentSession {
   id: string;
   bid: string;
+  /** The visitor's address, for the per-visitor limit (null in tests). */
+  clientKey: string | null;
   channel: Channel;
   conversationId: string;
   callerNumber: string | null;
@@ -69,6 +72,15 @@ export class AgentError extends Error {
 const MAX_TURNS = 60;
 const MAX_TOOL_ROUNDS = 6;
 const SESSION_TTL_MS = 30 * 60 * 1000;
+/** A conversation opened but never used frees its slot after this long. */
+const UNUSED_TTL_MS = 5 * 60 * 1000;
+/** An ended conversation is forgotten after this long. */
+const ENDED_TTL_MS = 2 * 60 * 1000;
+const MAX_OPEN_TOTAL = 500;
+const MAX_OPEN_PER_BUSINESS = 60;
+const MAX_OPEN_PER_CLIENT = 3;
+/** AI turns one business's public agents may take per 10 minutes (about one a second). */
+const TURNS_PER_BUSINESS_PER_10_MIN = 600;
 
 const AFFIRMATIVE = /\b(yes|yeah|yep|yup|ya|correct|right|sure|confirm(ed)?|sounds (good|great|right)|that'?s (it|all|right|correct|perfect)|perfect|go ahead|place it|book it|do it|absolutely|ok(ay)?|good|great|definitely|please do)\b/i;
 const NEGATIVE = /\b(no|nope|nah|wait|hold on|actually|change|instead|wrong|not|don'?t|cancel|remove|add)\b/i;
@@ -126,6 +138,7 @@ function localTime(t: number, tz: string): string {
 
 export class CustomerAgent {
   private sessions = new Map<string, AgentSession>();
+  private turnBudget = new RateLimiter(TURNS_PER_BUSINESS_PER_10_MIN, 10 * 60_000);
 
   constructor(private s: Services) {}
 
@@ -284,10 +297,31 @@ ${menuForPrompt(caps.ordering)}`);
 
   private prune(now: number) {
     for (const [id, s] of this.sessions) {
-      if (now - s.lastActivity > SESSION_TTL_MS) {
+      const idle = now - s.lastActivity;
+      // Ended conversations linger briefly (so a late request gets a clear answer); ones
+      // that were opened but never used free their slot quickly.
+      const ttl = s.ended ? ENDED_TTL_MS : s.turn === 0 ? UNUSED_TTL_MS : SESSION_TTL_MS;
+      if (idle > ttl) {
         this.finish(s);
         this.sessions.delete(id);
       }
+    }
+  }
+
+  /** Refuse a new conversation when the server, this business or this visitor already has too many open. */
+  private checkCapacity(bid: string, clientKey: string | null) {
+    let total = 0;
+    let forBusiness = 0;
+    let forClient = 0;
+    for (const s of this.sessions.values()) {
+      if (s.ended) continue;
+      total++;
+      if (s.bid === bid) forBusiness++;
+      if (clientKey && s.clientKey === clientKey) forClient++;
+    }
+    if (forClient >= MAX_OPEN_PER_CLIENT) throw new AgentError(429, "You already have conversations open. Finish or close one first.");
+    if (total >= MAX_OPEN_TOTAL || forBusiness >= MAX_OPEN_PER_BUSINESS) {
+      throw new AgentError(503, "We're very busy right now. Please try again shortly.");
     }
   }
 
@@ -297,7 +331,8 @@ ${menuForPrompt(caps.ordering)}`);
     return s;
   }
 
-  start(bid: string, channel: Channel, callerNumber: string | null = null): { sessionId: string; greeting: string; state: AgentState } {
+  /** clientKey identifies the visitor (their IP address) for the per-visitor limit. */
+  start(bid: string, channel: Channel, callerNumber: string | null = null, clientKey: string | null = null): { sessionId: string; greeting: string; state: AgentState } {
     const b = this.s.platform.getBusiness(bid);
     if (!this.s.platform.isEnabled(bid, this.toolFor(channel))) {
       throw new AgentError(404, channel === "phone" ? `${b.name} hasn't turned on the AI receptionist.` : `${b.name} hasn't turned on website chat.`);
@@ -305,14 +340,14 @@ ${menuForPrompt(caps.ordering)}`);
     if (!this.available) throw new AIUnavailableError();
     const now = this.s.clock();
     this.prune(now);
-    if (this.sessions.size >= 500) throw new AgentError(503, "We're very busy right now. Please try again shortly.");
+    this.checkCapacity(bid, clientKey);
     const caps = this.capabilities(b, channel);
     const ws = this.s.workspace(bid);
     const conversationId = ws.startConversation(channel === "phone" ? "phone" : "chat", { contact: callerNumber });
     ws.addMessage(conversationId, "assistant", caps.greeting);
     const id = crypto.randomUUID();
     const s: AgentSession = {
-      id, bid, channel, conversationId, callerNumber, messages: [], draft: null, draftVersion: 0, draftTurn: -1, turn: 0, lastUserText: "",
+      id, bid, clientKey, channel, conversationId, callerNumber, messages: [], draft: null, draftVersion: 0, draftTurn: -1, turn: 0, lastUserText: "",
       busy: false, ended: false, closed: false, lastActivity: now, lastQuote: null, placed: null, bookings: [], messageTaken: false, customerName: null,
     };
     this.sessions.set(id, s);
@@ -375,6 +410,8 @@ ${menuForPrompt(caps.ordering)}`);
     if (s.turn >= MAX_TURNS) throw new AgentError(429, "This conversation has gone on too long. Please start a new one.");
     const text = String(rawText ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 600);
     if (!text) throw new AgentError(400, "Didn't catch that.");
+    // Caps one business's AI spend however many visitors (or addresses) are talking to it.
+    if (!this.turnBudget.hit(bid, this.s.clock())) throw new AgentError(503, "We're very busy right now. Please try again in a few minutes.");
 
     const b = this.s.platform.getBusiness(bid);
     const caps = this.capabilities(b, s.channel);
@@ -581,7 +618,7 @@ ${menuForPrompt(caps.ordering)}`);
     const id = crypto.randomUUID();
     const conversationId = this.s.workspace(bid).startConversation(channel === "phone" ? "phone" : "chat", { contact: callerNumber });
     const s: AgentSession = {
-      id, bid, channel, conversationId, callerNumber, messages: [], draft: null, draftVersion: 0, draftTurn: -1, turn: 0, lastUserText: "",
+      id, bid, clientKey: null, channel, conversationId, callerNumber, messages: [], draft: null, draftVersion: 0, draftTurn: -1, turn: 0, lastUserText: "",
       busy: false, ended: false, closed: false, lastActivity: this.s.clock(), lastQuote: null, placed: null, bookings: [], messageTaken: false, customerName: null,
     };
     this.sessions.set(id, s);

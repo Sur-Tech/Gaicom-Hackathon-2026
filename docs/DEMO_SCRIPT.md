@@ -37,7 +37,7 @@ Narrate: "It can't place anything until I clearly say yes, and the price comes f
 
 ## 1:15–1:45 — Website ordering (Website window)
 
-- Click **Customize** on **Turano's Supreme**, pick **X-Large**, and **Add to order**. Accept the **garlic knots** suggestion (the upsell).
+- Click **Customize** on **House Supreme**, pick **X-Large**, and **Add to order**. Accept the **garlic knots** suggestion (the upsell).
 - Point at **Estimated ready**: "Same engine, live estimate."
 - Name "Maria" → **Place order**. The tracking page opens and updates live.
 
