@@ -98,9 +98,9 @@ export default function AssistantPage() {
   return (
     <>
       <PageHeader
-        title="AI Assistant"
+        title="Amicable"
         icon="Bot"
-        subtitle={`Knows ${business.name}'s profile and works with the tools you've turned on. It only reports what it actually did.`}
+        subtitle={`Your right-hand at ${business.name}. Talk or type: it knows your business, works every page you've turned on, and only reports what it actually did.`}
         actions={
           <>
             <SpeakerToggle voice={voice} />

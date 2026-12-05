@@ -192,7 +192,7 @@ export const TOOLS: ToolDef[] = [
   // ---------- operations ----------
   {
     id: "tasks", name: "Tasks & Reminders", icon: "CheckSquare", category: "operations", industries: "all",
-    summary: "Your to-do list with due dates, priorities and overdue alerts. The AI assistant can add tasks for you.",
+    summary: "Your to-do list with due dates, priorities and overdue alerts. Amicable can add tasks for you.",
     problem: "Things fall through the cracks when it's all in your head.",
     example: "\"Remind me to renew the business license next Friday\" → a task due Friday, on your dashboard.",
     availability: "built", requires: [], route: "/app/tasks", setup: [],
@@ -217,7 +217,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     id: "daily_briefing", name: "Daily Briefing", icon: "Sun", category: "operations", industries: "all",
-    summary: "A short AI summary of today: appointments, overdue tasks, waiting customers and expiring documents.",
+    summary: "A short summary of today from Amicable: appointments, overdue tasks, waiting customers and expiring documents.",
     problem: "Starting the day without knowing what needs attention.",
     example: "\"3 appointments today, 2 overdue tasks, 1 customer waiting since yesterday, insurance expires in 9 days.\"",
     availability: "built", requires: ["ai"], hardRequires: ["ai"], route: "/app", setup: [],

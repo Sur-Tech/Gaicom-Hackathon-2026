@@ -34,7 +34,7 @@ const Settings = lazy(() => import("../pages/app/SettingsPage"));
 
 // Browser-tab titles for each workspace section (the first path segment after /app).
 const PAGE_TITLES: Record<string, string> = {
-  "": "Dashboard", overview: "Overview", assistant: "AI Assistant", tools: "AI Tools", inbox: "Inbox", receptionist: "AI Receptionist", leads: "Lead Pipeline",
+  "": "Dashboard", overview: "Overview", assistant: "Amicable", tools: "AI Tools", inbox: "Inbox", receptionist: "AI Receptionist", leads: "Lead Pipeline",
   customers: "Customers", appointments: "Appointments", kitchen: "Kitchen Display", menu: "Menu", listings: "Listings", tasks: "Tasks & Reminders",
   documents: "Documents", write: "AI Writer", finance: "Finance", insights: "Analytics", settings: "My Business",
 };
@@ -53,7 +53,7 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
       items: [
         { to: "/app", label: "Dashboard", icon: "LayoutDashboard", show: true, end: true },
         { to: "/app/overview", label: "Overview", icon: "TrendingUp", show: true },
-        { to: "/app/assistant", label: "AI Assistant", icon: "Bot", show: true },
+        { to: "/app/assistant", label: "Amicable", icon: "Sparkles", show: true },
         { to: "/app/tools", label: "AI Tools", icon: "Grid3x3", show: true },
       ],
     },

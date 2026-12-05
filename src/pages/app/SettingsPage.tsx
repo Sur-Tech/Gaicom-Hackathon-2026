@@ -33,7 +33,7 @@ function ProfileForm() {
       <fieldset disabled={!editable} className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
         <Card title="Business profile">
           <div className="stack">
-            <p className="small muted">The AI assistant, receptionist and chat use these details to answer customers.</p>
+            <p className="small muted">Amicable, the AI receptionist and website chat use these details to answer customers.</p>
             <div className="form-grid">
               <Field label="Business name" required><input className="in" required value={f.name} onChange={set("name")} /></Field>
               <Field label="Size"><select className="in" value={f.size ?? ""} onChange={set("size")}><option value="">—</option>{BUSINESS_SIZES.map((s) => <option key={s}>{s}</option>)}</select></Field>

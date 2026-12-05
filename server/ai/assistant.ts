@@ -198,7 +198,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
     const ws = this.s.workspace(bid);
     const tz = b.timezone;
     const when = (t: number | null) => (t ? formatDateTime(t, tz) : null);
-    const actor = `${userName} (via AI assistant)`;
+    const actor = `${userName} (via Amicable)`;
     switch (name) {
       case "business_overview":
         return { ok: true, facts: briefingFacts(this.s, bid) };
@@ -217,7 +217,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
         if (looksSensitive(String(i.note ?? ""))) return { ok: false, error: "That looks private (a password, number or ID), so it wasn't saved." };
         const saved = this.s.memory.add(bid, userId, i.note, i.kind, "told");
         if (saved) actions.push({ kind: "memory", label: `Remembered: ${saved.text}`, link: "/app/assistant?memory=1" });
-        return { ok: true, saved: saved?.text ?? null, note: saved ? "Saved. They can see or delete it on the AI Assistant page." : "Already remembered (or empty)." };
+        return { ok: true, saved: saved?.text ?? null, note: saved ? "Saved. They can see or delete it on the Amicable page." : "Already remembered (or empty)." };
       }
       case "forget": {
         const gone = this.s.memory.forgetAbout(bid, userId, (input as { about: string }).about);

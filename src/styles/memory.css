@@ -1,4 +1,4 @@
-/* AI Assistant memory panel and the "Learned:" notice. Colours come from theme.css. */
+/* Amicable memory panel and the "Learned:" notice. Colours come from theme.css. */
 
 .asst-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
 .asst-wrap.with-mem { grid-template-columns: minmax(0, 1fr) 320px; }

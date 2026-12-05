@@ -1,7 +1,7 @@
 // Assistant memory: short notes the AI keeps about one person at one business, so it gets
 // better the more they use it. It learns passively (a small background step after some chats
 // picks out lasting preferences and facts) and when told ("remember that ..."). The person can
-// see, delete or switch off everything on the AI Assistant page.
+// see, delete or switch off everything on the Amicable page.
 //
 // Guardrails:
 // - Every read and write is scoped to (business_id, user_id). Teammates and other businesses

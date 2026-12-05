@@ -74,7 +74,7 @@ export default function DashboardPage() {
           <p className="sub">{business.name}{cats && ` · ${cats}`}{business.city && ` · ${business.city}`}</p>
         </div>
         <div className="page-actions">
-          <Link className="b b-primary" to="/app/assistant"><Icon name="Bot" size={16} /> Ask AI</Link>
+          <Link className="b b-primary" to="/app/assistant"><Icon name="Sparkles" size={16} /> Ask Amicable</Link>
           <Link className="b" to="/app/tools"><Icon name="Plus" size={16} /> Add tools</Link>
         </div>
       </header>
@@ -87,11 +87,11 @@ export default function DashboardPage() {
       <div className="dash-grid">
         <div className="stack">
           {on("daily_briefing") && (
-            <Card title={<><Icon name="Sun" /> Daily briefing</>} actions={<button className="b b-sm" disabled={brief.busy || !aiAvailable} onClick={async () => { const r = await brief.run(() => api<{ text: string }>(b("/briefing"), { method: "POST" })); if (r) setBriefing(r.text); }}>{brief.busy ? "Writing…" : briefing ? "Refresh" : "Write it"}</button>}>
+            <Card title={<><Icon name="Sun" /> Amicable's take on today</>} actions={<button className="b b-sm" disabled={brief.busy || !aiAvailable} onClick={async () => { const r = await brief.run(() => api<{ text: string }>(b("/briefing"), { method: "POST" })); if (r) setBriefing(r.text); }}>{brief.busy ? "Writing…" : briefing ? "Refresh" : "Write it"}</button>}>
               <div className="stack-sm">
                 <AiOffNote available={aiAvailable} />
                 <ErrorNote error={brief.error} />
-                {briefing ? <Markdown text={briefing} /> : <p className="muted small">Today in a few lines, written by AI.</p>}
+                {briefing ? <Markdown text={briefing} /> : <p className="muted small">Today in a few lines, from Amicable.</p>}
               </div>
             </Card>
           )}
