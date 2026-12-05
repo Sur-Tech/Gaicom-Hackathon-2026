@@ -23,7 +23,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, []);
   useEffect(() => {
     refresh()
-      .catch(() => setMe({ user: null, businesses: [], aiAvailable: false }))
+      .catch(() => setMe({ user: null, businesses: [], aiAvailable: false, googleSignIn: false }))
       .finally(() => setLoading(false));
   }, [refresh]);
   return <SessionCtx.Provider value={{ me, loading, refresh, setMe }}>{children}</SessionCtx.Provider>;

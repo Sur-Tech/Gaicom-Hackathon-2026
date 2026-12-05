@@ -10,6 +10,10 @@ import { ctx, currentUser, HttpError, limiter, optText, parse, requireRole, requ
 import { buildDashboard, briefingFacts } from "../insights";
 import { tx } from "../db";
 import { writeBriefing } from "../ai/writers";
+import { GoogleAuthError, type GoogleSignIn } from "../googleAuth";
+
+const GOOGLE_COOKIE = "sd_google";
+const GOOGLE_COOKIE_PATH = "/api/auth/google";
 
 const dayHours = z.object({ open: z.string().max(5), close: z.string().max(5) }).nullable();
 const hoursSchema = z.object(Object.fromEntries(WEEKDAYS.map((d) => [d, dayHours])) as Record<(typeof WEEKDAYS)[number], typeof dayHours>);
@@ -30,7 +34,7 @@ const businessFields = {
 const businessBody = z.object(businessFields);
 const businessPatch = z.object(businessFields).partial();
 
-export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assistant, opts: { secureCookies: boolean }) {
+export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assistant, opts: { secureCookies: boolean; google: GoogleSignIn | null }) {
   const authLimit = limiter(10, 10 * 60_000);
   // authLimit on login is per address + email; this caps one address across all emails.
   const loginIpLimit = limiter(30, 10 * 60_000);
@@ -44,7 +48,7 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
 
   const me = (userId: string | null): MeResponse => {
     const user = userId ? (s.db.prepare("SELECT id, email, name FROM users WHERE id = ?").get(userId) as MeResponse["user"] | undefined) : null;
-    return { user: user ?? null, businesses: user ? s.platform.businessesForUser(user.id) : [], aiAvailable: s.ai.available };
+    return { user: user ?? null, businesses: user ? s.platform.businessesForUser(user.id) : [], aiAvailable: s.ai.available, googleSignIn: !!opts.google };
   };
 
   // ---------- accounts ----------
@@ -91,6 +95,43 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
     s.auth.endSession(req.cookies[SESSION_COOKIE]);
     reply.clearCookie(SESSION_COOKIE, { path: "/" });
     return me(null);
+  });
+
+  // ---------- Sign in with Google (see server/googleAuth.ts) ----------
+
+  const googleLimit = limiter(30, 10 * 60_000);
+
+  app.get<{ Querystring: { next?: string } }>("/api/auth/google/start", async (req, reply) => {
+    if (!opts.google) return reply.redirect("/login?google=off");
+    googleLimit(req, "google-start");
+    const { url, cookie } = opts.google.begin(req.query.next ?? "/app");
+    // SameSite=Lax: the cookie still comes back on Google's top-level redirect to the callback.
+    reply.setCookie(GOOGLE_COOKIE, cookie, { httpOnly: true, sameSite: "lax", secure: opts.secureCookies, path: GOOGLE_COOKIE_PATH, maxAge: 600 });
+    return reply.redirect(url);
+  });
+
+  // Every outcome ends in a redirect to a clean URL (no code or state left in the address bar),
+  // so refreshing the page afterwards is harmless. The cookie is single-use.
+  app.get<{ Querystring: Record<string, string | undefined> }>("/api/auth/google/callback", async (req, reply) => {
+    if (!opts.google) return reply.redirect("/login?google=off");
+    googleLimit(req, "google-callback");
+    const cookie = req.cookies[GOOGLE_COOKIE];
+    reply.clearCookie(GOOGLE_COOKIE, { path: GOOGLE_COOKIE_PATH });
+    const { code, state, error } = req.query;
+    if (error) return reply.redirect("/login?google=cancelled");
+    try {
+      const pending = opts.google.checkCallback(cookie, state);
+      if (typeof code !== "string" || !code || code.length > 2000) throw new GoogleAuthError("no authorization code");
+      const user = s.auth.userForGoogle(await opts.google.finish(code, pending));
+      setSession(reply, user.id);
+      console.info(`[auth] Google sign-in ${user.id.slice(0, 8)}${user.created ? " (new account)" : ""}`);
+      return reply.redirect(pending.next);
+    } catch (err) {
+      // Never show the details to the visitor; a network failure reaching Google lands here too.
+      if (err instanceof GoogleAuthError) console.warn(`[auth] Google sign-in failed from ${req.ip}: ${err.message}`);
+      else console.error("[auth] Google sign-in error:", err);
+      return reply.redirect("/login?google=failed");
+    }
   });
 
   app.post("/api/businesses", async (req, reply) => {

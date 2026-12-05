@@ -1,10 +1,12 @@
 // Accounts and sessions. Passwords are hashed with scrypt (Node built-in); sessions are
 // random tokens kept in an httpOnly cookie and stored only as SHA-256 hashes.
 import crypto from "node:crypto";
-import type { DB } from "./db";
+import { tx, type DB } from "./db";
 import type { Role } from "../shared/platform";
 
 export const SESSION_COOKIE = "sd_session";
+/** Stored as the password hash of Google-only accounts. Not a valid scrypt hash, so no password matches it. */
+const NO_PASSWORD = "none$google";
 export const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
 export class AuthError extends Error {
@@ -103,6 +105,33 @@ export class Auth {
       return null;
     }
     return (await verifyPassword(password, row.password_hash)) ? { id: row.id, email: row.email, name: row.name } : null;
+  }
+
+  /**
+   * The account for a verified Google profile. Order: an account already linked to this Google
+   * id; else an account with the same (Google-verified) email, which gets linked; else a new
+   * account. New Google-only accounts have no password, so password sign-in never matches them.
+   */
+  userForGoogle(profile: { sub: string; email: string; name: string }): SessionUser & { created: boolean } {
+    return tx(this.db, () => {
+      const linked = this.db
+        .prepare("SELECT u.id, u.email, u.name FROM oauth_accounts o JOIN users u ON u.id = o.user_id WHERE o.provider = 'google' AND o.subject = ?")
+        .get(profile.sub) as SessionUser | undefined;
+      if (linked) return { ...linked, created: false };
+
+      const email = profile.email.trim().toLowerCase();
+      const existing = this.db.prepare("SELECT id, email, name FROM users WHERE email = ?").get(email) as SessionUser | undefined;
+      const user = existing ?? { id: crypto.randomUUID(), email, name: profile.name.trim().slice(0, 80) || email };
+      if (!existing) {
+        this.db
+          .prepare("INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)")
+          .run(user.id, user.email, user.name, NO_PASSWORD, this.clock());
+      }
+      this.db
+        .prepare("INSERT INTO oauth_accounts (provider, subject, user_id, email, created_at) VALUES ('google', ?, ?, ?, ?)")
+        .run(profile.sub, user.id, email, this.clock());
+      return { ...user, created: !existing };
+    });
   }
 
   createSession(userId: string): string {

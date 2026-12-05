@@ -8,6 +8,7 @@ import { openDb, setSetting } from "../server/db";
 import { AI, type ModelClient } from "../server/ai/client";
 import { Services } from "../server/services";
 import { buildApp } from "../server/app";
+import type { GoogleConfig } from "../server/googleAuth";
 import { PIZZA_STARTER_MENU } from "../shared/menu";
 
 /** Fri 2026-12-04 18:00 America/New_York (a weekday evening, everything open). */
@@ -49,13 +50,17 @@ export interface Env {
   now: () => number;
 }
 
-export async function makeEnv(opts: { client?: ModelClient | null; ordersPer10Min?: number; trustProxy?: number | string[] | false } = {}): Promise<Env> {
+export async function makeEnv(
+  opts: { client?: ModelClient | null; ordersPer10Min?: number; trustProxy?: number | string[] | false; google?: GoogleConfig | null; googleFetch?: typeof fetch } = {},
+): Promise<Env> {
   let now = T0;
   const db = openDb(":memory:");
   const uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), "stormdesk-test-"));
   const ai = new AI({ client: opts.client ?? null, db });
   const s = new Services({ db, ai, uploadsDir, clock: () => now });
-  const { app } = await buildApp({ services: s, ordersPer10Min: opts.ordersPer10Min ?? 1000, trustProxy: opts.trustProxy });
+  const { app } = await buildApp({
+    services: s, ordersPer10Min: opts.ordersPer10Min ?? 1000, trustProxy: opts.trustProxy, google: opts.google, googleFetch: opts.googleFetch,
+  });
   return { s, app, setNow: (t) => (now = t), advance: (ms) => (now += ms), now: () => now };
 }
 
