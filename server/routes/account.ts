@@ -10,7 +10,14 @@ import { ctx, currentUser, HttpError, limiter, optText, parse, requireRole, requ
 import { buildDashboard, briefingFacts } from "../insights";
 import { tx } from "../db";
 import { writeBriefing } from "../ai/writers";
+import { looksSensitive } from "../ai/memory";
 import { GoogleAuthError, type GoogleSignIn } from "../googleAuth";
+import { MAX_PERSONA, MAX_TTS_CHARS, TTSError } from "../ai/tts";
+import { getPrefs, setPrefs } from "../ai/prefs";
+import { providerName } from "../ai/client";
+import { alertsSince } from "../alerts";
+import { liveSuggestions } from "../suggestions";
+import type {} from "@fastify/multipart";
 
 const GOOGLE_COOKIE = "sd_google";
 const GOOGLE_COOKIE_PATH = "/api/auth/google";
@@ -251,7 +258,153 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
   app.post("/api/b/:bid/assistant", async (req) => {
     aiLimit(req, "assistant");
     const c = ctx(req);
-    const body = parse(z.object({ sessionId: z.string().max(80).nullish(), text: z.string().min(1).max(4000) }), req.body);
-    return assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text);
+    const body = parse(z.object({ sessionId: z.string().max(80).nullish(), text: z.string().min(1).max(4000), mode: z.enum(["text", "voice"]).optional() }), req.body);
+    return assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "text");
+  });
+
+  // Undo something Amicable just did (task, booking, menu toggle, expense, memory note).
+  app.post("/api/b/:bid/amicable/undo", async (req) => {
+    const c = ctx(req);
+    const body = parse(z.object({ kind: z.enum(["task", "menu", "appointment", "memory", "expense"]), id: z.string().min(1).max(80), available: z.boolean().optional() }), req.body);
+    return { ok: true, said: assistant.undo(c.business.id, c.user.id, body) };
+  });
+
+  // The spoken hello when a voice session starts (built from live numbers, no model call).
+  app.post("/api/b/:bid/assistant/greeting", async (req) => {
+    aiLimit(req, "assistant");
+    const c = ctx(req);
+    const body = parse(z.object({ sessionId: z.string().max(80).nullish() }), req.body ?? {});
+    return assistant.greet(c.user.id, c.user.name, c.business.id, body.sessionId ?? null);
+  });
+
+  // ---------- Amicable's voice and personality ----------
+
+  const ttsLimit = limiter(90, 60_000);
+  const cloneLimit = limiter(5, 60 * 60_000);
+  const voiceErr = (err: unknown) => (err instanceof TTSError ? new HttpError(err.status, err.message) : err);
+  app.get("/api/b/:bid/voice", async (req) => s.voice.status(ctx(req).business.id));
+  // Events for desktop notifications since a time (the browser polls this).
+  app.get("/api/b/:bid/alerts", async (req) => {
+    const bid = ctx(req).business.id;
+    const now = s.clock();
+    const since = Math.max(Number((req.query as { since?: string }).since) || now - 60_000, now - 24 * 3600_000);
+    return { now, alerts: alertsSince(s.db, bid, since, now) };
+  });
+  // What Amicable has learned (the owner's habits + business data); each item can be deleted.
+  app.get("/api/b/:bid/amicable/learned", async (req) => {
+    const c = ctx(req);
+    return { items: s.learning.list(c.business.id, c.user.id, c.business.timezone) };
+  });
+  app.delete<{ Params: { bid: string; id: string } }>("/api/b/:bid/amicable/learned/:id", async (req) => {
+    const c = ctx(req);
+    return { ok: s.learning.remove(c.business.id, c.user.id, req.params.id) };
+  });
+  // 3–4 smart suggestion chips from what's happening right now.
+  app.get("/api/b/:bid/amicable/suggestions", async (req) => {
+    const c = ctx(req);
+    return { items: await liveSuggestions(s, c.business, c.user.id) };
+  });
+  // The owner took or turned down a suggestion chip.
+  app.post<{ Params: { bid: string; id: string } }>("/api/b/:bid/amicable/suggestions/:id", async (req) => {
+    const c = ctx(req);
+    const body = parse(z.object({ yes: z.boolean() }), req.body);
+    s.learning.answered(c.business.id, c.user.id, req.params.id.slice(0, 120), body.yes);
+    return { ok: true };
+  });
+  // How the owner wants Amicable to talk to them.
+  app.get("/api/b/:bid/amicable/prefs", async (req) => ({ ...getPrefs(s.db, ctx(req).business.id), poweredBy: providerName(s.ai.client) }));
+  app.put("/api/b/:bid/amicable/prefs", async (req) => {
+    requireRole(req, "manager");
+    const c = ctx(req);
+    const body = parse(z.object({
+      callMe: z.string().max(40).optional(), tone: z.enum(["friendly", "professional", "playful"]).optional(),
+      chattiness: z.enum(["brief", "normal", "detailed"]).optional(), priorities: z.string().max(500).optional(), signOff: z.string().max(200).optional(),
+    }), req.body);
+    if ([body.callMe, body.priorities, body.signOff].some((x) => x && looksSensitive(x))) throw new HttpError(400, "That looks like private information (a password, card or ID number). Leave it out.");
+    return setPrefs(s.db, c.business.id, body);
+  });
+  // Weather + expected crowd. A weather outage still returns the crowd (from past orders).
+  app.get("/api/b/:bid/forecast", async (req) => {
+    const bid = ctx(req).business.id;
+    const [weather, crowd] = await Promise.all([s.weather.weather(bid).catch(() => null), s.weather.crowd(bid)]);
+    return { weather, crowd };
+  });
+  app.post("/api/b/:bid/tts", async (req, reply) => {
+    const c = ctx(req);
+    ttsLimit(req, "tts");
+    const body = parse(z.object({
+      text: z.string().min(1).max(MAX_TTS_CHARS),
+      prev: z.string().max(1000).optional(),
+      next: z.string().max(1000).optional(),
+    }), req.body);
+    const out = await s.voice.speak(c.business.id, body.text, { prev: body.prev, next: body.next });
+    if (!out) return reply.status(204).send();
+    return reply.header("Content-Type", out.type).header("Cache-Control", "private, max-age=3600").send(out.audio);
+  });
+  app.put("/api/b/:bid/voice/persona", async (req) => {
+    requireRole(req, "manager");
+    const c = ctx(req);
+    const body = parse(z.object({ persona: z.string().max(MAX_PERSONA) }), req.body);
+    if (looksSensitive(body.persona)) throw new HttpError(400, "That looks like it contains a password or account number. Leave those out.");
+    s.voice.setPersona(c.business.id, body.persona);
+    return s.voice.status(c.business.id);
+  });
+  app.post("/api/b/:bid/voice/clone", async (req) => {
+    requireRole(req, "manager");
+    const c = ctx(req);
+    cloneLimit(req, "clone");
+    const file = await req.file();
+    if (!file) throw new HttpError(400, "Record or choose a voice sample first.");
+    const buffer = await file.toBuffer();
+    if (file.file.truncated) throw new HttpError(413, "Voice samples can be up to 10 MB.");
+    if (!/^audio\/|^video\/webm/.test(file.mimetype)) throw new HttpError(400, "That isn't an audio file.");
+    const field = (k: string) => String((file.fields[k] as { value?: unknown } | undefined)?.value ?? "");
+    if (field("consent") !== "yes") throw new HttpError(400, "Please confirm this is your voice, or that you have the speaker's permission.");
+    try {
+      return await s.voice.clone(c.business.id, { name: field("name") || `${c.user.name}'s voice`, filename: file.filename, buffer, mime: file.mimetype, by: c.user.id });
+    } catch (err) {
+      throw voiceErr(err);
+    }
+  });
+  app.delete("/api/b/:bid/voice/clone", async (req) => {
+    requireRole(req, "manager");
+    return s.voice.removeClone(ctx(req).business.id);
+  });
+
+  // ---------- what the assistant remembers (the signed-in person's own notes, this business only) ----------
+
+  const memoryView = (bid: string, userId: string) => ({ learning: s.memory.learning(bid, userId), memories: s.memory.list(bid, userId) });
+  const memoryLimit = limiter(60, 60_000);
+
+  app.get("/api/b/:bid/memory", async (req) => {
+    const c = ctx(req);
+    return memoryView(c.business.id, c.user.id);
+  });
+  app.post("/api/b/:bid/memory", async (req) => {
+    memoryLimit(req, "memory");
+    const c = ctx(req);
+    const body = parse(z.object({ text: z.string().trim().min(3).max(200), kind: z.enum(["preference", "fact", "style"]).default("fact") }), req.body);
+    if (looksSensitive(body.text)) throw new HttpError(400, "That looks private (a password, card or ID number), so it isn't stored.");
+    s.memory.add(c.business.id, c.user.id, body.text, body.kind, "told");
+    return memoryView(c.business.id, c.user.id);
+  });
+  app.put("/api/b/:bid/memory/settings", async (req) => {
+    memoryLimit(req, "memory");
+    const c = ctx(req);
+    const body = parse(z.object({ learning: z.boolean() }), req.body);
+    s.memory.setLearning(c.business.id, c.user.id, body.learning);
+    return memoryView(c.business.id, c.user.id);
+  });
+  app.delete<{ Params: { bid: string; memoryId: string } }>("/api/b/:bid/memory/:memoryId", async (req) => {
+    memoryLimit(req, "memory");
+    const c = ctx(req);
+    if (!s.memory.remove(c.business.id, c.user.id, req.params.memoryId)) throw new HttpError(404, "That note doesn't exist.");
+    return memoryView(c.business.id, c.user.id);
+  });
+  app.delete("/api/b/:bid/memory", async (req) => {
+    memoryLimit(req, "memory");
+    const c = ctx(req);
+    s.memory.clear(c.business.id, c.user.id);
+    return memoryView(c.business.id, c.user.id);
   });
 }

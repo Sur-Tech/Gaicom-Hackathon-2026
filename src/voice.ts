@@ -1,0 +1,719 @@
+// Browser voice for the chatbots: speech-to-text (Web Speech recognition) and text-to-speech (speechSynthesis).
+// Both run in the browser — no API keys or extra services. Recognition works in Chrome, Edge and Safari;
+// where it's missing the mic button is hidden and typing still works.
+import { useCallback, useEffect, useRef, useState } from "react";
+
+// Minimal typings for the Web Speech API (Chrome/Edge/Safari expose it with a webkit prefix).
+interface SpeechRecognitionResultLike { isFinal: boolean; 0: { transcript: string } }
+interface SpeechRecognitionEventLike { resultIndex: number; results: ArrayLike<SpeechRecognitionResultLike> }
+export interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  maxAlternatives: number;
+  onresult: ((e: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+type SRCtor = new () => SpeechRecognitionLike;
+export const SpeechRecognitionImpl: SRCtor | undefined =
+  typeof window !== "undefined"
+    ? ((window as unknown as { SpeechRecognition?: SRCtor; webkitSpeechRecognition?: SRCtor }).SpeechRecognition ??
+      (window as unknown as { webkitSpeechRecognition?: SRCtor }).webkitSpeechRecognition)
+    : undefined;
+export const ttsAvailable = typeof window !== "undefined" && "speechSynthesis" in window;
+
+// ---------- Amicable's voice settings (saved in this browser) ----------
+const VOICE_NAME_KEY = "amicable.voiceName";
+const VOICE_RATE_KEY = "amicable.voiceRate";
+export const DEFAULT_RATE = 1.05;
+
+export function voicePrefs(): { name: string | null; rate: number } {
+  if (typeof localStorage === "undefined") return { name: null, rate: DEFAULT_RATE };
+  const rate = Number(localStorage.getItem(VOICE_RATE_KEY));
+  return { name: localStorage.getItem(VOICE_NAME_KEY), rate: rate >= 0.6 && rate <= 1.6 ? rate : DEFAULT_RATE };
+}
+export function setVoicePrefs(p: { name?: string | null; rate?: number }) {
+  if (p.name !== undefined) (p.name ? localStorage.setItem(VOICE_NAME_KEY, p.name) : localStorage.removeItem(VOICE_NAME_KEY));
+  if (p.rate !== undefined) localStorage.setItem(VOICE_RATE_KEY, String(p.rate));
+}
+
+export function englishVoices(): SpeechSynthesisVoice[] {
+  if (!ttsAvailable) return [];
+  return window.speechSynthesis.getVoices().filter((v) => v.lang.toLowerCase().startsWith("en"));
+}
+
+/** The chosen voice, else the most natural-sounding English voice the browser has. */
+export function pickVoice(): SpeechSynthesisVoice | null {
+  const voices = englishVoices();
+  if (!voices.length) return null;
+  const chosen = voicePrefs().name;
+  const mine = chosen && voices.find((v) => v.name === chosen);
+  if (mine) return mine;
+  const local = navigator.language || "en-US";
+  const score = (v: SpeechSynthesisVoice) =>
+    (/natural|neural/i.test(v.name) ? 100 : 0) +
+    (/^Google (US|UK) English/.test(v.name) ? 60 : 0) +
+    (/Samantha|Ava|Allison|Aria|Jenny|Serena|Karen|Daniel/.test(v.name) ? 40 : 0) +
+    (v.lang === local ? 15 : v.lang === "en-US" ? 10 : 0) +
+    (v.localService ? 0 : 5);
+  return [...voices].sort((a, b) => score(b) - score(a))[0];
+}
+
+/** Split a reply into sentences so speech starts fast and never hits Chrome's long-utterance cut-off. */
+export function sentences(text: string): string[] {
+  return speakable(text)
+    .split(/(?<=[.!?…])\s+(?=["'(]?[A-Z0-9])/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** "stop", "that's all", "bye Amicable"... ends a hands-free conversation. */
+export const STOP_PHRASE = /^\s*(ok(ay)?[, ]+|thanks?[, ]+|thank you[, ]+)?(stop( listening)?|that'?s all( for now)?|that is all|bye( bye)?( amicable)?|goodbye( amicable)?|we'?re done|end (the )?(chat|conversation))[.!\s]*$/i;
+
+/** True when what the mic heard is just Amicable's own voice coming back through the speakers. */
+export function isEcho(heard: string, spoken: string): boolean {
+  const words = heard.toLowerCase().match(/[a-z0-9']+/g) ?? [];
+  if (words.length < 2) return true; // a cough or one stray word is not an interruption
+  const said = new Set(spoken.toLowerCase().match(/[a-z0-9']+/g) ?? []);
+  const overlap = words.filter((w) => said.has(w)).length / words.length;
+  return overlap >= 0.6;
+}
+
+/** Turn a markdown reply into something pleasant to listen to (no asterisks, hashes or raw links). */
+export function speakable(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/[*~>|]/g, "")
+    .replace(/_/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const PREF_KEY = "amicable.voiceReplies";
+
+// Only one speech recognizer can listen at a time. When a page's own mic button is in use,
+// the always-on Amicable listener steps aside, then picks up again afterwards.
+const micListeners = new Set<(busy: boolean) => void>();
+let micBusy = false;
+function setPageMic(busy: boolean) {
+  if (micBusy === busy) return;
+  micBusy = busy;
+  micListeners.forEach((f) => f(busy));
+}
+
+// ---------- sound: unlocked on the first click, so wake-ups can play sound later ----------
+let sharedCtx: AudioContext | null = null;
+function audioCtx(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctx) return null;
+  sharedCtx ??= new Ctx();
+  return sharedCtx;
+}
+if (typeof window !== "undefined") {
+  const unlock = () => {
+    const c = audioCtx();
+    if (c && c.state === "suspended") void c.resume();
+    window.removeEventListener("pointerdown", unlock, true);
+    window.removeEventListener("keydown", unlock, true);
+  };
+  window.addEventListener("pointerdown", unlock, true);
+  window.addEventListener("keydown", unlock, true);
+}
+/** False until the person has clicked or typed on the page (browsers block sound before that). */
+export function canPlaySound(): boolean {
+  const ua = (navigator as unknown as { userActivation?: { hasBeenActive: boolean } }).userActivation;
+  return ua ? ua.hasBeenActive : true;
+}
+
+/**
+ * Voice input + spoken replies for a chat box.
+ * `onHeard(text)` is called with the final transcript when the person stops talking.
+ */
+export function useVoiceChat(onHeard: (text: string) => void) {
+  const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [interim, setInterim] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [voiceReplies, setVoiceRepliesState] = useState(() => ttsAvailable && localStorage.getItem(PREF_KEY) === "1");
+  const recRef = useRef<SpeechRecognitionLike | null>(null);
+  const heardRef = useRef(onHeard);
+  heardRef.current = onHeard;
+  // A question asked by voice gets a spoken answer, even with voice replies switched off.
+  const lastWasVoice = useRef(false);
+
+  const stopSpeaking = useCallback(() => {
+    if (ttsAvailable) window.speechSynthesis.cancel();
+    setSpeaking(false);
+  }, []);
+
+  const stopListening = useCallback(() => {
+    recRef.current?.abort();
+    recRef.current = null;
+    setListening(false);
+    setInterim("");
+    setPageMic(false);
+  }, []);
+
+  useEffect(() => {
+    if (ttsAvailable) window.speechSynthesis.getVoices(); // warm the voice list
+    return () => {
+      recRef.current?.abort();
+      if (recRef.current) setPageMic(false);
+      if (ttsAvailable) window.speechSynthesis.cancel();
+    };
+  }, []);
+
+  const listen = useCallback(() => {
+    if (!SpeechRecognitionImpl) return;
+    stopSpeaking();
+    recRef.current?.abort();
+    setError(null);
+    const rec = new SpeechRecognitionImpl();
+    rec.lang = navigator.language || "en-US";
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.maxAlternatives = 1;
+    let finalText = "";
+    rec.onresult = (e) => {
+      let partial = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (r.isFinal) finalText += r[0].transcript;
+        else partial += r[0].transcript;
+      }
+      setInterim(finalText + partial);
+    };
+    rec.onerror = (e) => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") setError("Microphone access is blocked. Allow it for this site, or type instead.");
+      else if (e.error !== "no-speech" && e.error !== "aborted") setError(`Couldn't hear that (${e.error}). You can type instead.`);
+    };
+    rec.onend = () => {
+      if (recRef.current !== rec) return; // replaced or cancelled
+      recRef.current = null;
+      setPageMic(false);
+      setListening(false);
+      setInterim("");
+      const said = finalText.trim();
+      if (said) {
+        lastWasVoice.current = true;
+        heardRef.current(said);
+      }
+    };
+    recRef.current = rec;
+    setListening(true);
+    setPageMic(true); // the always-on listener steps aside first
+    try {
+      rec.start();
+    } catch {
+      recRef.current = null;
+      setListening(false);
+      setPageMic(false);
+    }
+  }, [stopSpeaking]);
+
+  const speak = useCallback((text: string) => {
+    if (!ttsAvailable) return;
+    const line = speakable(text);
+    if (!line) return;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(line);
+    const v = pickVoice();
+    if (v) u.voice = v;
+    u.rate = voicePrefs().rate;
+    u.onend = () => setSpeaking(false);
+    u.onerror = () => setSpeaking(false);
+    setSpeaking(true);
+    window.speechSynthesis.speak(u);
+  }, []);
+
+  /** Call with each new AI reply; speaks it if voice replies are on or the question was spoken. */
+  const replied = useCallback((text: string) => {
+    const wasVoice = lastWasVoice.current;
+    lastWasVoice.current = false;
+    if (voiceReplies || wasVoice) speak(text);
+  }, [voiceReplies, speak]);
+
+  const setVoiceReplies = useCallback((on: boolean) => {
+    setVoiceRepliesState(on);
+    localStorage.setItem(PREF_KEY, on ? "1" : "0");
+    if (!on) stopSpeaking();
+  }, [stopSpeaking]);
+
+  return {
+    canListen: !!SpeechRecognitionImpl,
+    canSpeak: ttsAvailable,
+    listening, speaking, interim, error,
+    listen, stopListening, speak, stopSpeaking, replied,
+    voiceReplies, setVoiceReplies,
+  };
+}
+
+// ---------- hands-free conversation ----------
+
+export type TalkPhase = "idle" | "listening" | "thinking" | "speaking";
+const SILENCE_MS = 1200;
+
+/** "Amicable", "Hey Amicable"... Speech engines sometimes hear the name a little differently. */
+export const WAKE_WORD = /\b(?:(?:hey|hi|hello|ok|okay|yo)[ ,]+)?(?:amicable|amicabl[ea]|amica bull|ami cable|a mickable|amigable|amicabel)\b[,.!?]?/i;
+
+/** Split a sentence that's too long for one speech request (at commas, then spaces). */
+export function chunks(sentence: string, max = 180): string[] {
+  if (sentence.length <= max) return [sentence];
+  const out: string[] = [];
+  let rest = sentence;
+  while (rest.length > max) {
+    const cut = Math.max(rest.lastIndexOf(", ", max - 1), rest.lastIndexOf("; ", max - 1));
+    const at = cut > 40 ? cut + 1 : rest.lastIndexOf(" ", max) > 0 ? rest.lastIndexOf(" ", max) : max;
+    out.push(rest.slice(0, at).trim());
+    rest = rest.slice(at).trim();
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
+/**
+ * Group a reply into speech requests for a natural voice: the first sentence alone so speech starts
+ * quickly, then the rest in phrases of up to ~300 characters so the voice keeps its rhythm.
+ */
+export function phrases(text: string, max = 300): string[] {
+  const parts = sentences(text).flatMap((s) => chunks(s, max));
+  const out: string[] = [];
+  for (const p of parts) {
+    const last = out[out.length - 1];
+    if (out.length > 1 && last.length + 1 + p.length <= max) out[out.length - 1] = `${last} ${p}`;
+    else if (out.length === 1 && last.length < 25 && last.length + 1 + p.length <= max) out[0] = `${last} ${p}`;
+    else out.push(p);
+  }
+  return out;
+}
+
+/** Amicable's wake-up sound: two soft, low notes, quiet enough not to startle anyone. */
+export function chime() {
+  try {
+    const ctx = audioCtx();
+    if (!ctx) return;
+    if (ctx.state === "suspended") void ctx.resume();
+    const out = ctx.createGain();
+    out.gain.value = 0.12;
+    out.connect(ctx.destination);
+    const now = ctx.currentTime + 0.01;
+    [587.33, 880].forEach((f, i) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = "sine";
+      o.frequency.value = f;
+      const t0 = now + i * 0.12;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.6, t0 + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.7);
+      o.connect(g).connect(out);
+      o.start(t0);
+      o.stop(t0 + 0.75);
+    });
+  } catch {
+    /* no audio: fine */
+  }
+}
+
+export interface HandsFreeOptions {
+  /** Fetches a natural voice recording for some text (null = use the browser voice). */
+  fetchAudio?: (text: string, around?: { prev?: string; next?: string }) => Promise<Blob | null>;
+  /** Wake word on: listen quietly for "Amicable" while no conversation is running. */
+  wake?: boolean;
+  /** Called when the wake word is heard (e.g. to open the panel). */
+  onWake?: () => void;
+  /** A short spoken "Yeah?" after the wake word, when no command followed it. */
+  ackLine?: () => string | null;
+}
+
+/**
+ * A hands-free loop: listen, send after ~1.2 s of silence, think, speak sentence by sentence,
+ * listen again. Talking over Amicable stops it (barge-in). Ends on stop() or a stop phrase.
+ * With `wake` on, it dozes between conversations and wakes up when someone says "Amicable".
+ * `ask(text)` sends what was heard and resolves with the reply to speak (or null).
+ */
+export function useHandsFree(ask: (text: string) => Promise<string | null>, opts: HandsFreeOptions = {}) {
+  const [phase, setPhaseState] = useState<TalkPhase>("idle");
+  const [dozing, setDozingState] = useState(false);
+  const [heard, setHeard] = useState("");
+  const [reply, setReply] = useState("");
+  const [saying, setSaying] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const askRef = useRef(ask);
+  askRef.current = ask;
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+  const r = useRef({
+    active: false, dozing: false, phase: "idle" as TalkPhase, rec: null as SpeechRecognitionLike | null,
+    base: 0, len: 0, wakeIdx: -1, text: "", timer: 0 as unknown as ReturnType<typeof setTimeout>,
+    queue: [] as { text: string; audio: Promise<Blob | null> }[], utter: null as SpeechSynthesisUtterance | null,
+    audio: null as HTMLAudioElement | null, reply: "", fails: 0, speakId: 0,
+  });
+  const setPhase = (p: TalkPhase) => { r.current.phase = p; setPhaseState(p); };
+  const setDozing = (on: boolean) => { r.current.dozing = on; setDozingState(on); };
+
+  const silence = () => {
+    const c = r.current;
+    c.speakId++;
+    c.queue = [];
+    c.utter = null;
+    if (c.audio) {
+      c.audio.pause();
+      URL.revokeObjectURL(c.audio.src);
+      c.audio = null;
+    }
+    if (ttsAvailable) window.speechSynthesis.cancel();
+    setSaying("");
+  };
+
+  const stopRecognition = () => {
+    const c = r.current;
+    const rec = c.rec;
+    c.rec = null;
+    rec?.abort();
+  };
+
+  /** End the conversation (and go back to dozing if the wake word is on). */
+  const stop = useCallback(() => {
+    const c = r.current;
+    c.active = false;
+    clearTimeout(c.timer);
+    silence();
+    setPhase("idle");
+    if (optsRef.current.wake && SpeechRecognitionImpl) {
+      // Keep the recognizer running; just ignore everything said so far.
+      c.base = c.len;
+      c.wakeIdx = -1;
+      setDozing(true);
+      if (!c.rec) setTimeout(startRecognition, 300);
+    } else {
+      setDozing(false);
+      stopRecognition();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const toListening = () => {
+    const c = r.current;
+    c.base = c.len; // forget anything heard while Amicable was talking
+    c.wakeIdx = -1;
+    c.text = "";
+    setHeard("");
+    setPhase("listening");
+  };
+
+  const speakNext = async () => {
+    const c = r.current;
+    const id = c.speakId;
+    const next = c.queue.shift();
+    if (!c.active) return;
+    if (!next) {
+      c.utter = null;
+      setSaying("");
+      toListening();
+      return;
+    }
+    setSaying(next.text);
+    const blob = await next.audio.catch(() => null);
+    if (id !== c.speakId || !c.active) return; // interrupted while the audio was loading
+    const rate = voicePrefs().rate;
+    if (blob) {
+      const el = new Audio(URL.createObjectURL(blob));
+      el.playbackRate = rate;
+      const done = () => {
+        URL.revokeObjectURL(el.src);
+        if (r.current.audio === el) { r.current.audio = null; void speakNext(); }
+      };
+      el.onended = done;
+      el.onerror = done;
+      c.audio = el;
+      el.play().catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === "NotAllowedError") {
+          setError("Click anywhere on the page once so I can talk out loud (browsers block sound until you do).");
+        }
+        done();
+      });
+      return;
+    }
+    if (!ttsAvailable) { void speakNext(); return; }
+    const u = new SpeechSynthesisUtterance(next.text);
+    const v = pickVoice();
+    if (v) u.voice = v;
+    u.rate = rate;
+    // Chrome sometimes never fires onend (and some setups have no audio output at all), so a
+    // watchdog moves on after the sentence's expected length plus a margin.
+    const words = next.text.split(/\s+/).length;
+    const watchdog = setTimeout(() => { if (r.current.utter === u) { window.speechSynthesis.cancel(); void speakNext(); } }, (words / (2.6 * u.rate)) * 1000 + 2500);
+    u.onend = u.onerror = () => { clearTimeout(watchdog); if (r.current.utter === u) void speakNext(); };
+    c.utter = u;
+    window.speechSynthesis.speak(u);
+  };
+
+  const say = (text: string) => {
+    const c = r.current;
+    silence();
+    c.reply = text;
+    setReply(text);
+    const fetchAudio = optsRef.current.fetchAudio;
+    // Ask for every piece at once so the next one is ready while the current one plays.
+    // A natural voice gets bigger pieces plus the text around each one, so it flows like one breath.
+    const pieces = fetchAudio ? phrases(text) : sentences(text).flatMap((s) => chunks(s));
+    c.queue = pieces.map((piece, i) => ({
+      text: piece,
+      audio: fetchAudio
+        ? fetchAudio(piece, { prev: pieces.slice(0, i).join(" ").slice(-300) || undefined, next: pieces.slice(i + 1).join(" ").slice(0, 300) || undefined }).catch(() => null)
+        : Promise.resolve(null),
+    }));
+    setPhase("speaking");
+    void speakNext();
+  };
+
+  const submit = async (text: string) => {
+    const c = r.current;
+    clearTimeout(c.timer);
+    c.base = c.len;
+    c.wakeIdx = -1;
+    c.text = "";
+    setHeard(text);
+    if (STOP_PHRASE.test(text)) {
+      stop();
+      return;
+    }
+    setPhase("thinking");
+    let answer: string | null;
+    try {
+      answer = await askRef.current(text);
+    } catch (e) {
+      answer = e instanceof Error && e.message ? e.message : "Sorry, I lost that one. Could you say it again?";
+    }
+    if (!c.active) return;
+    if (answer) say(answer);
+    else toListening();
+  };
+
+  /** Text heard since `base`, without the wake word itself. */
+  const collect = (results: ArrayLike<SpeechRecognitionResultLike>) => {
+    const c = r.current;
+    let text = "";
+    for (let i = Math.min(c.base, results.length); i < results.length; i++) {
+      let tr = results[i][0].transcript;
+      if (i === c.wakeIdx) {
+        const m = tr.match(WAKE_WORD);
+        tr = m ? tr.slice((m.index ?? 0) + m[0].length) : tr;
+      }
+      text += tr;
+    }
+    return text.trim();
+  };
+
+  const armSilence = () => {
+    const c = r.current;
+    clearTimeout(c.timer);
+    c.timer = setTimeout(() => {
+      const said = r.current.text.trim();
+      if (r.current.active && r.current.phase === "listening" && said) void submit(said);
+    }, SILENCE_MS);
+  };
+
+  const wakeUp = (idx: number) => {
+    const c = r.current;
+    setDozing(false);
+    c.active = true;
+    c.base = idx;
+    c.wakeIdx = idx;
+    c.text = "";
+    setHeard("");
+    setReply("");
+    setError(null);
+    chime();
+    setPhase("listening");
+    optsRef.current.onWake?.();
+    // Like a person looking up: if they didn't go straight into a command, say "Yeah?".
+    setTimeout(() => {
+      const cur = r.current;
+      const line = optsRef.current.ackLine?.();
+      if (line && cur.active && cur.phase === "listening" && !cur.text) say(line);
+    }, 650);
+  };
+
+  function startRecognition() {
+    const c = r.current;
+    if (!SpeechRecognitionImpl || c.rec || (!c.active && !c.dozing) || micBusy) return;
+    const rec = new SpeechRecognitionImpl();
+    rec.lang = navigator.language || "en-US";
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    c.base = 0;
+    c.len = 0;
+    c.wakeIdx = -1;
+    rec.onresult = (e) => {
+      if (c.rec !== rec) return;
+      c.fails = 0;
+      c.len = e.results.length;
+      if (!c.active) {
+        if (!c.dozing) return;
+        // Dozing: only listen for the name.
+        for (let i = Math.min(c.base, e.results.length); i < e.results.length; i++) {
+          if (WAKE_WORD.test(e.results[i][0].transcript)) {
+            wakeUp(i);
+            break;
+          }
+        }
+        if (!c.active) return;
+      }
+      const text = collect(e.results);
+      if (!text) return;
+      if (c.phase === "thinking") {
+        if (STOP_PHRASE.test(text)) stop();
+        return;
+      }
+      if (c.phase === "speaking") {
+        if (STOP_PHRASE.test(text)) { stop(); return; }
+        if (isEcho(text, c.reply)) return;
+        // Barge-in: they started talking, so stop and listen.
+        silence();
+        setPhase("listening");
+      }
+      c.text = text;
+      setHeard(text);
+      armSilence();
+    };
+    rec.onerror = (e) => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        setError("I can't hear you: the microphone is blocked. Click the mic icon in the address bar to allow it, or just type below.");
+        c.active = false;
+        setDozing(false);
+        silence();
+        setPhase("idle");
+        stopRecognition();
+      } else if (e.error === "audio-capture") {
+        setError("No microphone found. Plug one in, or type below.");
+        c.active = false;
+        setDozing(false);
+        setPhase("idle");
+        stopRecognition();
+      } else if (e.error !== "no-speech" && e.error !== "aborted" && ++c.fails >= 3) {
+        setError(e.error === "network"
+          ? "Voice recognition needs an internet connection (the browser sends audio to its speech service). Type below instead."
+          : `Voice stopped working (${e.error}). Type below, or tap Talk to try again.`);
+        c.active = false;
+        setDozing(false);
+        silence();
+        setPhase("idle");
+        stopRecognition();
+      }
+    };
+    rec.onend = () => {
+      if (c.rec !== rec) return;
+      c.rec = null;
+      // Chrome ends recognition every so often; keep going (slower after errors).
+      if (c.active || c.dozing) setTimeout(startRecognition, c.fails ? 600 * c.fails : 120);
+    };
+    c.rec = rec;
+    try {
+      rec.start();
+    } catch {
+      c.rec = null;
+    }
+  }
+
+  /** Begin a conversation. `greeting` (optional) is spoken first. */
+  const start = useCallback(async (greeting?: () => Promise<string | null>) => {
+    const c = r.current;
+    if (c.active) return;
+    setError(null);
+    setDozing(false);
+    c.active = true;
+    c.fails = 0;
+    setHeard("");
+    setReply("");
+    if (c.rec) { c.base = c.len; c.wakeIdx = -1; } else startRecognition();
+    if (greeting) {
+      setPhase("thinking");
+      const g = await greeting().catch(() => null);
+      if (!c.active) return;
+      if (g) { say(g); return; }
+    }
+    toListening();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** Send typed text into the same conversation (spoken reply if the loop is running). */
+  const send = useCallback(async (text: string) => {
+    const c = r.current;
+    if (c.active) { await submit(text); return; }
+    setHeard(text);
+    if (STOP_PHRASE.test(text)) { setReply("Talk soon!"); return; }
+    setPhase("thinking");
+    const answer = await askRef.current(text).catch((e) => (e instanceof Error ? e.message : "Something went wrong."));
+    setReply(answer ?? "");
+    setPhase("idle");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** Speak a line outside a conversation (e.g. a voice sample). */
+  const preview = useCallback((text: string) => {
+    const c = r.current;
+    const was = c.active;
+    c.active = true;
+    say(text);
+    // Return to idle once it's done, unless a conversation started meanwhile.
+    const check = setInterval(() => {
+      if (r.current.phase !== "speaking") {
+        clearInterval(check);
+        if (!was) { r.current.active = false; setPhase("idle"); }
+      }
+    }, 300);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Step aside while a page's own mic button is listening, then pick up again.
+  useEffect(() => {
+    const onMic = (busy: boolean) => {
+      const c = r.current;
+      if (busy) stopRecognition();
+      else if (c.active || c.dozing) setTimeout(startRecognition, 250);
+    };
+    micListeners.add(onMic);
+    return () => { micListeners.delete(onMic); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Wake word switched on or off.
+  useEffect(() => {
+    const c = r.current;
+    if (opts.wake && SpeechRecognitionImpl) {
+      if (!c.active) {
+        setDozing(true);
+        startRecognition();
+      }
+    } else if (c.dozing) {
+      setDozing(false);
+      if (!c.active) stopRecognition();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opts.wake]);
+
+  useEffect(() => () => {
+    const c = r.current;
+    c.active = false;
+    c.dozing = false;
+    clearTimeout(c.timer);
+    silence();
+    stopRecognition();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return { phase, dozing, active: phase !== "idle", heard, reply, saying, error, setError, start, stop, send, preview, canListen: !!SpeechRecognitionImpl, canSpeak: ttsAvailable };
+}

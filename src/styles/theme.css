@@ -1,0 +1,120 @@
+/* ==================================================================
+   THEME: red, black and glass. The one place to change colours.
+   Loaded after every other stylesheet (see src/main.tsx).
+
+   1. Palette: edit these values.
+   2. Older variable names (app.css, restaurant.css, glass.css) point at the palette, so the
+      whole app follows it. The dashboard's Tailwind tokens point at it too
+      (src/pages/app/overview/overview.css), and its charts read it at run time.
+
+   Contrast (WCAG AA, 4.5:1 for text), measured on glass over the red glow, the worst case:
+   --text 14:1, --text-2 6.3:1, --accent-text 5.5:1, white on --accent-fill 4.8:1.
+   Pure --accent (#ff3b3b) is only 4.3:1 as text there and 3.5:1 under white text, so it is
+   kept for borders, icons, focus rings and chart marks; text and buttons use the two variants.
+   ================================================================== */
+:root {
+  color-scheme: dark;
+
+  /* ---------- 1. palette ---------- */
+  --bg: #0a0a0a;                         /* page: near-black */
+  --bg-glow: #3a0a0a;                    /* the soft red light in the page background */
+  --page-bg: radial-gradient(circle at 20% 20%, var(--bg-glow), var(--bg) 60%);
+  --blob: #ff3b3b;                       /* the blurred blobs behind the content */
+  --blob-2: #7a1010;
+
+  --accent: #ff3b3b;                     /* highlights: active nav, focus rings, icons, chart marks */
+  --accent-hover: #d92c2c;
+  --accent-text: #ff6b6b;                /* red text and links on dark or glass */
+  --accent-fill: #d92c2c;                /* button backgrounds under white text */
+  --accent-fill-hover: #c62828;
+  --accent-soft: rgba(255, 59, 59, 0.14); /* tinted backgrounds: selected rows, soft badges */
+  --on-accent: #ffffff;
+
+  --text: #f5f5f5;
+  --text-2: rgba(255, 255, 255, 0.6);
+  --text-3: rgba(255, 255, 255, 0.6);    /* hints; kept at AA, not fainter */
+  --line: rgba(255, 255, 255, 0.08);
+  --line-2: rgba(255, 255, 255, 0.14);
+
+  --glass-bg: rgba(255, 255, 255, 0.05);
+  --glass-bg-2: rgba(255, 255, 255, 0.08);       /* hover, inputs, nested panels */
+  --glass-solid: rgba(18, 10, 10, 0.88);         /* dropdowns, modals, sticky bars: readable over anything */
+  --glass-blur: 16px;
+  --glass-border: rgba(255, 60, 60, 0.25);
+  --glass-radius: 16px;
+  --glass-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+  --backdrop: rgba(0, 0, 0, 0.6);                /* behind modals and the mobile menu */
+
+  --ok: #4ade80;       --ok-soft: rgba(74, 222, 128, 0.12);
+  --warn: #fbbf24;     --warn-soft: rgba(251, 191, 36, 0.12);
+  --danger: #ff6b6b;   --danger-soft: rgba(255, 107, 107, 0.12);
+  --info: #93b4ff;     --info-soft: rgba(147, 180, 255, 0.12);
+
+  --chart-1: #ff3b3b;
+  --chart-2: #ff6b6b;
+  --chart-3: #b31b1b;
+  --chart-4: #7a1010;
+  --chart-grid: rgba(255, 255, 255, 0.06);
+  --chart-label: rgba(255, 255, 255, 0.6);
+
+  /* ---------- 2. older names → palette (don't edit; edit the palette above) ---------- */
+  /* app.css */
+  --c-bg: var(--bg);
+  --c-surface: var(--glass-bg);
+  --c-surface-2: var(--glass-bg-2);
+  --c-alt: var(--glass-bg);
+  --c-ink: var(--text);
+  --c-ink-2: var(--text-2);
+  --c-ink-3: var(--text-3);
+  --c-line: var(--line);
+  --c-line-2: var(--line-2);
+  --c-navy: var(--glass-solid);    /* "navy" was the dark tone: now dark glass */
+  --c-navy-2: var(--glass-bg-2);
+  --c-navy-3: var(--line-2);
+  --c-olive: var(--accent-fill);   /* "olive" was the accent */
+  --c-olive-2: var(--accent-fill-hover);
+  --c-olive-soft: var(--accent-soft);
+  --c-brand: var(--accent-text);
+  --c-brand-2: var(--accent-hover);
+  --c-brand-soft: var(--accent-soft);
+  --c-accent: var(--accent);
+  --c-green: var(--ok);     --c-green-soft: var(--ok-soft);
+  --c-amber: var(--warn);   --c-amber-soft: var(--warn-soft);
+  --c-red: var(--danger);   --c-red-soft: var(--danger-soft);
+  --c-blue: var(--info);    --c-blue-soft: var(--info-soft);
+  --c-violet: var(--accent-text); --c-violet-soft: var(--accent-soft);
+  --r: var(--glass-radius);
+  --sh: var(--glass-shadow);
+  --sh-lg: 0 24px 64px rgba(0, 0, 0, 0.6);
+
+  /* restaurant.css (--red was the main button colour, not an error) */
+  --red: var(--accent-fill);
+  --red-dark: var(--accent-fill-hover);
+  --red-soft: var(--accent-soft);
+  --danger-dark: var(--danger);
+  --olive: var(--accent);
+  --cream: var(--bg);
+  --paper: var(--glass-bg);
+  --ink: var(--text);
+  --ink-2: var(--text-2);
+  --ink-3: var(--text-3);
+  --gold: var(--warn);
+  --green: var(--ok);     --green-soft: var(--ok-soft);
+  --amber: var(--warn);   --amber-soft: var(--warn-soft);
+  --blue: var(--info);    --blue-soft: var(--info-soft);
+  --gray-soft: var(--glass-bg-2);
+  --radius: var(--glass-radius);
+  --shadow: var(--glass-shadow);
+
+  /* glass.css (landing, sign-in, storefront) */
+  --gl-bg: var(--bg);
+  --gl-red: var(--accent);
+  --gl-red-hi: var(--accent-text);
+  --gl-ink: var(--text);
+  --gl-ink-2: var(--text-2);
+  --gl-ink-3: var(--text-3);
+  --gl-fill: var(--glass-bg);
+  --gl-fill-2: var(--glass-bg-2);
+  --gl-edge: var(--glass-border);
+  --gl-shadow: var(--glass-shadow);
+}

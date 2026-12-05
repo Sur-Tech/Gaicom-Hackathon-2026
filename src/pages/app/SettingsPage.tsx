@@ -6,6 +6,10 @@ import { useBiz, useSession } from "../../session";
 import { Badge, Card, ErrorNote, Field, Icon, Note, PageHeader, Spinner, useAction, useLoad } from "../../components/ui";
 import { BUSINESS_CATEGORIES, BUSINESS_SIZES, ROLES, TIMEZONES, WEEKDAYS, type Hours, type Role } from "../../../shared/platform";
 import type { BusinessProfile } from "../../../shared/platformTypes";
+import { VoiceSettings } from "../../components/AmicableVoice";
+import { AmicablePrefsForm } from "../../components/AmicablePrefs";
+import { LearnedList } from "../../components/LearnedList";
+import { NotificationSettings } from "../../components/NotificationSettings";
 
 const DAY: Record<string, string> = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday" };
 
@@ -33,7 +37,7 @@ function ProfileForm() {
       <fieldset disabled={!editable} className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
         <Card title="Business profile">
           <div className="stack">
-            <p className="small muted">The AI assistant, receptionist and chat use these details to answer customers.</p>
+            <p className="small muted">Amicable, the AI receptionist and website chat use these details to answer customers.</p>
             <div className="form-grid">
               <Field label="Business name" required><input className="in" required value={f.name} onChange={set("name")} /></Field>
               <Field label="Size"><select className="in" value={f.size ?? ""} onChange={set("size")}><option value="">—</option>{BUSINESS_SIZES.map((s) => <option key={s}>{s}</option>)}</select></Field>
@@ -59,14 +63,14 @@ function ProfileForm() {
             {WEEKDAYS.map((d) => {
               const h = f.hours[d];
               return (
-                <div key={d} className="row" style={{ flexWrap: "nowrap" }}>
-                  <span style={{ width: 100 }} className="small">{DAY[d]}</span>
-                  <label className="check small" style={{ width: 90 }}><input type="checkbox" checked={!!h} onChange={(e) => setHours(d, e.target.checked ? { open: "09:00", close: "17:00" } : null)} /> Open</label>
+                <div key={d} className="row hours-row">
+                  <span className="small hours-day">{DAY[d]}</span>
+                  <label className="check small hours-open"><input type="checkbox" checked={!!h} onChange={(e) => setHours(d, e.target.checked ? { open: "09:00", close: "17:00" } : null)} /> Open</label>
                   {h ? (
                     <>
-                      <input className="in" type="time" style={{ width: 130 }} value={h.open} onChange={(e) => setHours(d, { ...h, open: e.target.value })} aria-label={`${DAY[d]} opening time`} />
+                      <input className="in" type="time" value={h.open} onChange={(e) => setHours(d, { ...h, open: e.target.value })} aria-label={`${DAY[d]} opening time`} />
                       <span className="small muted">to</span>
-                      <input className="in" type="time" style={{ width: 130 }} value={h.close} onChange={(e) => setHours(d, { ...h, close: e.target.value })} aria-label={`${DAY[d]} closing time`} />
+                      <input className="in" type="time" value={h.close} onChange={(e) => setHours(d, { ...h, close: e.target.value })} aria-label={`${DAY[d]} closing time`} />
                     </>
                   ) : <span className="small faint">Closed</span>}
                 </div>
@@ -138,6 +142,18 @@ export default function SettingsPage() {
         <ProfileForm />
         <div className="stack">
           <Team />
+          <Card title="Amicable">
+            <AmicablePrefsForm />
+          </Card>
+          <Card title="What Amicable has learned">
+            <LearnedList />
+          </Card>
+          <Card title="Notifications">
+            <NotificationSettings />
+          </Card>
+          <Card title="Amicable's voice">
+            <VoiceSettings />
+          </Card>
           <Card title="Public page">
             <div className="stack-sm small">
               <span className="muted">Customers can see your info, chat with the AI{business.categories.includes("restaurant") ? " and order online" : ""} here:</span>

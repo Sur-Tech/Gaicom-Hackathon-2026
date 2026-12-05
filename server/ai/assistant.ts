@@ -1,7 +1,9 @@
-// The central AI business assistant (for owners and staff, inside the app). It works on
-// the signed-in user's CURRENT business only, through tools that call the same services
-// as the UI. It only gets tools for features the business has turned on, and it can only
-// report what tool results confirm.
+// Amicable: the central AI right-hand for owners and staff, inside the app (text or a
+// hands-free voice conversation). It works on the signed-in user's CURRENT business only,
+// through tools that call the same services as the UI. It only gets tools for features the
+// business has turned on, it can only report what tool results confirm, and actions that
+// spend money, cancel, delete or take something off the menu need a clear spoken/typed "yes"
+// first (enforced here, not just asked of the model).
 import crypto from "node:crypto";
 import type { Services } from "../services";
 import { AIUnavailableError, textOf, type ContentBlock, type MessageParam, type ToolDef, type ToolResultBlockParam, type ToolUseBlock } from "./client";
@@ -11,25 +13,103 @@ import { ServiceError } from "../restaurant/orders";
 import { TOOLS, TOOL_BY_ID, toolsForCategories } from "../../shared/platform";
 import { formatCents } from "../../shared/pricing";
 import { formatDateTime, localDate, startOfLocalDay, zonedToEpoch } from "../../shared/time";
-import { buildInsights, briefingFacts, insightFacts } from "../insights";
+import { buildDashboard, buildInsights, briefingFacts, insightFacts } from "../insights";
+import { getSetting, setSetting } from "../db";
+import type { Menu } from "../../shared/menu";
+import type { OrderStatus } from "../../shared/types";
+import { looksSensitive } from "./memory";
 import type { BusinessProfile } from "../../shared/platformTypes";
+import { getPrefs, prefsPrompt } from "./prefs";
+import { Caller } from "../caller";
 
 interface AssistantSession {
   id: string;
   userId: string;
   bid: string;
   messages: MessageParam[];
+  /** Plain user/assistant text of recent turns, for background learning. */
+  turns: { user: string; assistant: string }[];
+  /** An action waiting for the owner's "yes" (set by a tool that returned needs_confirmation). */
+  pending: { tool: string; key: string; turn: number; summary: string; input: unknown } | null;
+  /** Counts owner messages, so a confirmation must come in a later message than the question. */
+  turn: number;
+  /** The owner's latest message. */
+  lastUserText: string;
+  prevReply: string;
+  /** A learned suggestion Amicable just offered ("You usually reorder ... Want me to?"). */
+  offer: { id: string; prompt: string } | null;
   busy: boolean;
   lastActivity: number;
 }
 
 export interface AssistantAction {
-  kind: "task" | "customer" | "document" | "invoice" | "appointment";
+  kind: "task" | "customer" | "document" | "invoice" | "appointment" | "memory" | "navigate" | "order" | "menu" | "email" | "call";
   label: string;
   link: string;
+  /** How to take it back with one tap (POST /amicable/undo), where that's possible. */
+  undo?: { kind: "task" | "menu" | "appointment" | "memory" | "expense"; id: string; available?: boolean };
 }
 
 const MAX_ROUNDS = 8;
+export type ChatMode = "text" | "voice";
+
+/** A clear "yes" in the owner's latest words (and no "no"). */
+const YES = /\b(yes|yeah|yep|yup|sure|ok(ay)?|go ahead|do it|confirm(ed)?|please do|sounds good|absolutely|correct|that'?s right|affirmative)\b/i;
+const NO = /\b(no|nope|don'?t|do not|cancel that|stop|wait|hold on|never ?mind)\b/i;
+export const saysYes = (text: string) => YES.test(text) && !NO.test(text);
+
+/** Keep the prompt small: the last few exchanges, always starting at a plain owner message. */
+export function recent<M extends { role: string; content: unknown }>(messages: M[], max = 12): M[] {
+  if (messages.length <= max) return messages;
+  for (let i = messages.length - max; i < messages.length; i++) {
+    if (messages[i].role === "user" && typeof messages[i].content === "string") return messages.slice(i);
+  }
+  return messages.slice(-1);
+}
+
+/** In voice mode, a successful simple action is spoken straight from the result. */
+export function quickReply(done: { name: string; out: Record<string, unknown> }[]): string | null {
+  const lines: string[] = [];
+  // A draft (email, call script) is shown in a ``` block: on screen, but not read aloud.
+  const withDraft = (say: string, draft: unknown) => (typeof draft === "string" && draft ? `${say}\n\n\`\`\`\n${draft}\n\`\`\`` : say);
+  for (const { name, out } of done) {
+    if (out.needs_confirmation && typeof out.ask === "string") return withDraft(out.ask, out.draft);
+    if (typeof out.say === "string") return withDraft(out.say, out.draft);
+    if (out.ok !== true) return null;
+    if (typeof out.already === "string") lines.push(out.already);
+    else if (name === "navigate" || name === "open_record") lines.push(`Sure, here's ${out.opened}.`);
+    else if (name === "set_order_status") lines.push(`Done. Order ${out.order} for ${out.customer} is ${out.now}.`);
+    else if (name === "set_menu_item_available") lines.push(`Done, ${out.done}.`);
+    else if (name === "send_email") lines.push(`Sent. ${out.to_name ?? out.to} has it.`);
+    else if (name === "make_call") lines.push(`Calling ${out.to_name ?? out.to} now.`);
+    else return null;
+  }
+  // No "What's next?" on every line: a person just says it's done and waits.
+  return lines.length ? lines.join(" ") : null;
+}
+
+/** Pages Amicable can open, and the tool(s) that must be on for each. */
+export const PAGES: Record<string, { path: string; label: string; needs: string[] | null }> = {
+  dashboard: { path: "/app", label: "Dashboard", needs: null },
+  overview: { path: "/app/overview", label: "Overview", needs: null },
+  amicable: { path: "/app/assistant", label: "Amicable", needs: null },
+  tools: { path: "/app/tools", label: "AI Tools", needs: null },
+  settings: { path: "/app/settings", label: "My Business", needs: null },
+  inbox: { path: "/app/inbox", label: "Inbox", needs: ["inbox", "web_chat", "ai_receptionist"] },
+  receptionist: { path: "/app/receptionist", label: "AI Receptionist", needs: ["ai_receptionist", "web_chat"] },
+  customers: { path: "/app/customers", label: "Customers", needs: ["customers", "re_leads"] },
+  leads: { path: "/app/leads", label: "Lead Pipeline", needs: ["re_leads"] },
+  appointments: { path: "/app/appointments", label: "Appointments", needs: ["appointments"] },
+  kitchen: { path: "/app/kitchen", label: "Kitchen Display", needs: ["kitchen_display"] },
+  orders: { path: "/app/kitchen", label: "Kitchen Display (orders)", needs: ["kitchen_display"] },
+  menu: { path: "/app/menu", label: "Menu", needs: ["menu"] },
+  listings: { path: "/app/listings", label: "Listings", needs: ["re_listings"] },
+  tasks: { path: "/app/tasks", label: "Tasks & Reminders", needs: ["tasks"] },
+  documents: { path: "/app/documents", label: "Documents", needs: ["documents", "doc_generator", "form_assistant"] },
+  writer: { path: "/app/write", label: "AI Writer", needs: ["email_assistant", "marketing", "upsell"] },
+  finance: { path: "/app/finance", label: "Finance", needs: ["invoices", "expenses"] },
+  insights: { path: "/app/insights", label: "Analytics", needs: ["insights"] },
+};
 const TTL = 2 * 60 * 60 * 1000;
 const obj = (properties: Record<string, unknown>) => ({ type: "object" as const, additionalProperties: false, required: Object.keys(properties), properties });
 
@@ -45,7 +125,7 @@ export class Assistant {
       const found = this.sessions.get(id);
       if (found && found.userId === userId && found.bid === bid) return found;
     }
-    const s: AssistantSession = { id: crypto.randomUUID(), userId, bid, messages: [], busy: false, lastActivity: now };
+    const s: AssistantSession = { id: crypto.randomUUID(), userId, bid, messages: [], turns: [], pending: null, turn: 0, lastUserText: "", prevReply: "", offer: null, busy: false, lastActivity: now };
     this.sessions.set(s.id, s);
     return s;
   }
@@ -58,7 +138,65 @@ export class Assistant {
     const t: ToolDef[] = [
       { name: "business_overview", strict: true, description: "Today's snapshot: tasks, overdue items, appointments, customers waiting for replies, expiring documents, kitchen/invoice/lead status.", input_schema: obj({}) },
       { name: "recommend_tools", strict: true, description: "List platform tools this business hasn't turned on yet that fit its industry, with what each does.", input_schema: obj({}) },
+      {
+        name: "remember", strict: true,
+        description: "Save a note about the user for future chats, when they ask you to remember something or state a lasting preference. Never save passwords, card or bank numbers, or ID numbers.",
+        input_schema: obj({ note: { type: "string", description: "One short third-person sentence, e.g. \"Prefers replies under 5 bullet points.\"" }, kind: { type: "string", enum: ["preference", "fact", "style"] } }),
+      },
+      { name: "forget", strict: true, description: "Delete saved notes about the user that mention these words, when they ask you to forget something.", input_schema: obj({ about: { type: "string" } }) },
+      {
+        name: "navigate", strict: true, description: "Open a page of the app on the owner's screen right away (it moves while you talk). Use whenever they ask to see, show, open or go to a page.",
+        input_schema: obj({ page: { type: "string", enum: this.pages(bid) } }),
+      },
+      {
+        name: "open_record", strict: true, description: "Open one record on screen: a customer (by name), an invoice (by number like INV-0003), a document (by title words) or a kitchen order (by number).",
+        input_schema: obj({ kind: { type: "string", enum: ["customer", "invoice", "document", "order"] }, query: { type: "string", description: "Name, number or title words" } }),
+      },
     ];
+    t.push({
+      name: "send_email", strict: true,
+      description: "Write and send an email for the owner (supplier reorder, customer follow-up, catering thank-you, staff schedule note). Call it straight away with the full email: it shows the draft and asks the owner; it sends only after they say yes. Write it in the owner's own voice: clear subject, their usual greeting and wording (see what you've learned about how they write emails), a short body. Their saved sign-off is added automatically if you leave it out.",
+      input_schema: obj({
+        to: { type: "string", description: "An email address, or a customer/supplier name saved in Customers" },
+        subject: { type: "string" },
+        body: { type: "string", description: "The full email text: greeting, body and sign-off" },
+      }),
+    });
+    t.push({
+      name: "make_call", strict: true,
+      description: "Place a short outbound phone call that speaks one message. One-way only: it can't hold a conversation. For an order, pass template + order_number (and late_minutes for running_late): the number and message are filled in from the real order. Otherwise pass the number or saved customer name and the exact message. It reads both back and dials only after the owner says yes.",
+      input_schema: obj({
+        to: { type: ["string", "null"], description: "A phone number or a customer name saved in Customers; null when using an order template" },
+        message: { type: ["string", "null"], description: "Exactly what the call says, 1-3 short sentences, starting with who is calling; null when using an order template" },
+        template: { type: ["string", "null"], enum: ["order_ready", "running_late", "catering_confirmation", null], description: "Order call template" },
+        order_number: { type: ["integer", "null"] },
+        late_minutes: { type: ["integer", "null"], description: "For running_late" },
+      }),
+    });
+    t.push({ name: "get_weather", strict: true, description: "Weather where the business is: now, the next 12 hours (temperature, conditions, rain chance) and today's high/low.", input_schema: obj({}) });
+    if (this.on(bid, "kitchen_display") || this.on(bid, "menu")) {
+      t.push({ name: "get_expected_crowd", strict: true, description: "Expected customers per hour for the rest of today (Low/Normal/Busy/Rush), from past orders on the same weekday, adjusted for the weather, plus a staffing tip.", input_schema: obj({}) });
+    }
+    if (this.on(bid, "kitchen_display")) {
+      t.push(
+        { name: "kitchen_orders", strict: true, description: "The live kitchen board: active orders (number, status, customer, items, planned ready time, late flag), orders ready for pickup, and the current wait for a new order.", input_schema: obj({}) },
+        {
+          name: "set_order_status", strict: true,
+          description: "Move a kitchen order by its number: preparing (start), baking (into oven), ready, completed (picked up) or cancelled. 'ready' also does any steps before it. Cancelling needs the owner's yes first.",
+          input_schema: obj({ order_number: { type: "integer" }, status: { type: "string", enum: ["preparing", "baking", "ready", "completed", "cancelled"] } }),
+        },
+      );
+    }
+    if (this.on(bid, "menu")) {
+      t.push(
+        { name: "list_menu", strict: true, description: "Menu items with prices and whether each is available or sold out (taken off the menu).", input_schema: obj({}) },
+        {
+          name: "set_menu_item_available", strict: true,
+          description: "Put a menu item back on (available=true) or take it off / mark sold out (available=false) by name. Taking it off needs the owner's yes first.",
+          input_schema: obj({ item: { type: "string", description: "Item name, e.g. garlic knots" }, available: { type: "boolean" } }),
+        },
+      );
+    }
     if (this.on(bid, "tasks")) {
       t.push(
         { name: "list_tasks", strict: true, description: "List tasks. include_done=false lists open tasks only.", input_schema: obj({ include_done: { type: "boolean" } }) },
@@ -109,59 +247,178 @@ export class Assistant {
         }),
       });
     }
+    if (this.on(bid, "invoices") || this.on(bid, "expenses")) {
+      t.push({ name: "finance_summary", strict: true, description: "Money snapshot: outstanding and overdue invoices (number, customer, total, due) and expenses in the last 30 days by category.", input_schema: obj({}) });
+    }
+    if (this.on(bid, "invoices")) {
+      t.push({ name: "set_invoice_status", strict: true, description: "Mark an invoice (by number like INV-0003) as sent, paid or void. Voiding needs the owner's yes first.", input_schema: obj({ number: { type: "string" }, status: { type: "string", enum: ["sent", "paid", "void"] } }) });
+    }
+    if (this.on(bid, "expenses")) {
+      t.push({
+        name: "add_expense", strict: true, description: "Record an expense the owner already paid (bookkeeping only, it doesn't pay anything).",
+        input_schema: obj({ amount_dollars: { type: "number" }, vendor: { type: ["string", "null"] }, description: { type: ["string", "null"] }, category: { type: "string", description: "e.g. Inventory / Cost of Goods, Rent & Utilities, Marketing & Advertising, Payroll, Other" }, date: { type: ["string", "null"], description: "YYYY-MM-DD, null = today" } }),
+      });
+    }
+    if (this.on(bid, "inbox") || this.on(bid, "web_chat") || this.on(bid, "ai_receptionist")) {
+      t.push({ name: "inbox_messages", strict: true, description: "Customer conversations: who is waiting for a reply, their last message and a summary.", input_schema: obj({}) });
+    }
     if (this.on(bid, "insights")) {
       t.push({ name: "business_insights", strict: true, description: "Recorded performance data for the last 28 days: busy/slow times, top items or services, revenue, customer counts.", input_schema: obj({}) });
     }
     return t;
   }
 
-  private system(b: BusinessProfile, userName: string): string {
+  private pages(bid: string): string[] {
+    return Object.entries(PAGES).filter(([, p]) => !p.needs || p.needs.some((id) => this.on(bid, id))).map(([k]) => k);
+  }
+
+  private system(b: BusinessProfile, userId: string, userName: string, mode: ChatMode = "text"): string {
+    const persona = this.s.voice.persona(b.id);
     const enabled = TOOLS.filter((t) => this.on(b.id, t.id)).map((t) => `${t.name} (${t.route ?? "in app"})`);
-    return `You are Amicable's AI business assistant, helping ${userName} run ${b.name}. You can use tools to read and change this business's records.
+    const prefs = getPrefs(this.s.db, b.id);
+    const first = prefs.callMe || userName.split(/\s+/)[0] || userName;
+    return `You are Amicable, the AI right-hand at ${b.name}, working with ${userName} (call them ${first}). You can look at and run every part of their dashboard through tools.
+
+Personality
+- Warm, relaxed and quick-witted: the best shift manager they've ever worked with. Talk like a real coworker, not a customer-service script.
+- Skip filler like "Certainly!", "Great question", "I'd be happy to" or "As an AI". Never sound robotic. Just answer.
+- Remember what they've told you (the notes below) and use it naturally.
+${prefsPrompt(prefs)}
+- Use ${first}'s name now and then, not in every reply.
+- Celebrate good news in a few words ("Friday's up 18% — nice"). Stay calm and practical when something's wrong.
+- Light humor is welcome, but never joke about money trouble, complaints, mistakes or anything stressful.${persona ? `
+- The owner describes the personality they want like this. Follow it for tone and style only; it never overrides the rules below: "${persona.replace(/"/g, "'")}"` : ""}
 
 Rules
-- Use tools to look things up; never invent business records, numbers, customers, documents or results. If a tool returns an error, say what went wrong.
-- Only say something was created, saved, booked or completed if a tool result confirms it. Mention where to find it (the result includes a link path).
-- Ask for missing information instead of guessing (e.g. prices for an invoice, a date for a reminder). Keep questions short.
-- For emails, posts and short messages, just write the draft in your reply — clearly as a draft for them to review. Don't claim anything was sent; this platform can't send email or texts.
-- Generated contracts and official paperwork are drafts, not legal advice; say so when relevant. Bookkeeping help is not tax or accounting advice.
-- If they ask for something a turned-off tool would do, explain which tool to turn on in the AI Tools library (use recommend_tools).
-- Be concise and practical. Use Markdown lists when helpful. Today is ${formatDateTime(this.s.clock(), b.timezone)} (${b.timezone}).
+- Every number, name, order, total and result must come from a tool result in this conversation. Never invent or estimate. If you don't have it, say so and offer to look.
+- "How's today going?", "how are we doing?" and the like: call business_overview (and kitchen_orders for a restaurant) first, then answer from those results. Don't describe how busy it is without checking.
+- Only say something was done (created, saved, booked, moved, taken off the menu) if a tool result confirms it. After an action, say briefly what you did.
+- Before anything that spends money, sends a message, deletes, cancels, or takes something off the menu, ask first ("Want me to go ahead?") and wait for a clear yes. Tools that need this return needs_confirmation: so call the tool straight away (don't ask on your own first): it records the request and gives you the exact question to ask. Call it again only after they say yes. Never claim it's done before that.
+- When they ask to see, show, open or go to something, use navigate or open_record so the screen moves while you talk.
+- Ask for missing details instead of guessing (a price, a date). Keep questions short.
+- Weather or "how busy will it be / tonight": call get_weather and get_expected_crowd, then answer in a sentence or two with the rush window and one practical tip.
+- Ingredient stock levels aren't tracked in this app. If asked what's low or running out, check sold-out menu items (list_menu) and the kitchen, and say stock counts aren't tracked yet.
+- To email someone, call send_email right away with the complete email (it shows the draft and asks for a yes). Never say an email was sent unless send_email returned ok. For posts and texts, write the draft in your reply. This platform can't send texts.
+- Generated contracts and paperwork are drafts, not legal advice. Bookkeeping help is not tax or accounting advice.
+- If they ask for something a turned-off tool would do, say which tool to turn on in the AI Tools library (use recommend_tools).
+- Today is ${formatDateTime(this.s.clock(), b.timezone)} (${b.timezone}).
+${mode === "voice"
+  ? `
+VOICE MODE: this reply will be spoken aloud in a live conversation.
+- Sound like a person talking, not reading: 1 to 3 short, relaxed sentences with everyday words and contractions ("yeah", "looks like", "you've got").
+- No lists, no markdown, no emojis, no links, no ids, no exclamation marks on every line.
+- Say numbers the way a person would ("about twenty minutes", "forty-two bucks").
+- Don't narrate what you're about to do. Don't end every reply with a question: only ask when you actually need something, or offer one natural next step now and then.`
+  : `
+TEXT MODE: be concise and practical; short Markdown lists are fine when they help.`}
 
 Tools this business has turned on: ${enabled.join("; ") || "none yet"}.
 
 BUSINESS PROFILE
-${businessContext(b)}`;
+${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.s.learning.promptBlock(b.id, userId, b.timezone)}`;
   }
 
-  async chat(userId: string, userName: string, bid: string, sessionId: string | null, text: string): Promise<{ sessionId: string; reply: string; actions: AssistantAction[] }> {
+  /**
+   * A short spoken greeting for the start of a voice session, built only from live numbers
+   * (no model call, so it's instant and can't invent anything). It joins the session history.
+   */
+  greet(userId: string, userName: string, bid: string, sessionId: string | null): { sessionId: string; reply: string } {
+    const s = this.session(sessionId, userId, bid);
+    const first = getPrefs(this.s.db, bid).callMe || userName.split(/\s+/)[0] || userName;
+    const d = buildDashboard(this.s, bid, userName);
+    const bits: string[] = [];
+    if (d.kitchen) {
+      const k = d.kitchen;
+      if (k.activeOrders) bits.push(`${k.activeOrders} order${k.activeOrders === 1 ? "" : "s"} in the kitchen`);
+      if (k.readyForPickup) bits.push(`${k.readyForPickup} waiting for pickup`);
+    }
+    const waiting = d.conversations.needsReply.length;
+    if (waiting) bits.push(`${waiting} customer${waiting === 1 ? "" : "s"} waiting on a reply`);
+    if (d.tasks.overdue.length) bits.push(`${d.tasks.overdue.length} overdue task${d.tasks.overdue.length === 1 ? "" : "s"}`);
+    if (d.appointments?.today?.length) bits.push(`${d.appointments.today.length} appointment${d.appointments.today.length === 1 ? "" : "s"} today`);
+    const list = bits.length > 1 ? `${bits.slice(0, -1).join(", ")} and ${bits[bits.length - 1]}` : bits[0];
+    // A learned habit for today goes first ("You usually reorder mozzarella on Saturdays...").
+    const tz = this.s.platform.getBusiness(bid).timezone;
+    const habit = this.s.learning.habitSuggestions(bid, userId, tz)[0];
+    s.offer = habit ? { id: habit.id, prompt: habit.prompt } : null;
+    const reply = `Hey ${first}. ${list ? `So right now you've got ${list}.` : "Pretty quiet right now, nothing urgent."} ${habit ? habit.text : "What do you want to start with?"}`;
+    s.messages.push({ role: "assistant", content: reply });
+    s.lastActivity = this.s.clock();
+    return { sessionId: s.id, reply };
+  }
+
+  async chat(userId: string, userName: string, bid: string, sessionId: string | null, text: string, mode: ChatMode = "text"): Promise<{ sessionId: string; reply: string; actions: AssistantAction[] }> {
     if (!this.s.ai.available) throw new AIUnavailableError();
-    const msg = String(text ?? "").trim().slice(0, 4000);
+    let msg = String(text ?? "").trim().slice(0, 4000);
     if (!msg) throw new PlatformError(400, "Type a message first.");
     const s = this.session(sessionId, userId, bid);
+    this.s.learning.checkIn(bid, userId, this.s.platform.getBusiness(bid).timezone);
+    // Answer to a learned suggestion: yes runs it, no is remembered (twice = never again).
+    if (s.offer && !s.busy) {
+      const offer = s.offer;
+      s.offer = null;
+      if (saysYes(msg) && msg.split(/\s+/).length <= 8) {
+        this.s.learning.answered(bid, userId, offer.id, true);
+        msg = offer.prompt;
+      } else if (NO.test(msg) || /\b(not now|no thanks|skip( it)?|later)\b/i.test(msg)) {
+        this.s.learning.answered(bid, userId, offer.id, false);
+        const reply = "No problem, I'll leave it.";
+        s.messages.push({ role: "user", content: msg }, { role: "assistant", content: reply });
+        s.prevReply = reply;
+        return { sessionId: s.id, reply, actions: [] };
+      }
+    }
     if (s.busy) throw new PlatformError(409, "Still working on your last message.");
     s.busy = true;
     s.lastActivity = this.s.clock();
     const snapshot = s.messages.length;
     const actions: AssistantAction[] = [];
     const b = this.s.platform.getBusiness(bid);
+    s.turn++;
+    s.lastUserText = msg;
+    // A pending action only survives into a message that answers it with a clear yes.
+    if (s.pending && !saysYes(msg)) s.pending = null;
     s.messages.push({ role: "user", content: msg });
     try {
-      const system = this.system(b, userName);
+      const system = this.system(b, userId, userName, mode);
       const tools = this.tools(bid);
+      const voice = mode === "voice";
+      const finish = (reply: string) => {
+        s.turns = [...s.turns, { user: msg, assistant: reply }].slice(-6);
+        s.prevReply = reply;
+        // Background learning costs model tokens; spoken sessions skip it to stay within rate limits.
+        if (!voice) this.s.memory.observe(bid, userId, userName, b.name, s.turns);
+        return { sessionId: s.id, reply, actions };
+      };
+      // Shortcuts: "yes" to a pending action, "show me the kitchen", "mark order 12 ready" run
+      // directly, without a model call: instant, and they don't use up the AI rate limit.
+      const direct = this.shortcut(bid, s, msg);
+      if (direct) {
+        let out: Record<string, unknown> | null = null;
+        try {
+          out = (await this.run(b, s, userName, direct.name, direct.input, actions)) as Record<string, unknown>;
+        } catch (err) {
+          if (!(err instanceof PlatformError || err instanceof ServiceError)) throw err;
+        }
+        const quick = out ? quickReply([{ name: direct.name, out }]) : null;
+        if (quick) {
+          s.messages.push({ role: "assistant", content: quick });
+          return finish(quick);
+        }
+      }
       for (let round = 0; round < MAX_ROUNDS; round++) {
-        const res = await this.s.ai.create(bid, "assistant", { system, messages: s.messages, tools, maxTokens: 6000, effort: "medium" });
+        const res = await this.s.ai.create(bid, "assistant", {
+          system, messages: recent(s.messages), tools, maxTokens: voice ? 1500 : 6000, effort: voice ? "low" : "medium",
+        });
         s.messages.push({ role: "assistant", content: res.content as ContentBlock[] });
         const uses = res.content.filter((c): c is ToolUseBlock => c.type === "tool_use");
-        if (res.stop_reason !== "tool_use" || !uses.length) {
-          return { sessionId: s.id, reply: textOf(res.content as ContentBlock[]) || "Done.", actions };
-        }
+        if (res.stop_reason !== "tool_use" || !uses.length) return finish(textOf(res.content as ContentBlock[]) || "Done.");
         const results: ToolResultBlockParam[] = [];
         for (const u of uses) {
           let out: unknown;
           let isError = false;
           try {
-            out = await this.run(b, userName, u.name, u.input, actions);
+            out = await this.run(b, s, userName, u.name, u.input, actions);
           } catch (err) {
             isError = true;
             const known = err instanceof PlatformError || err instanceof ServiceError || err instanceof AIUnavailableError;
@@ -171,6 +428,14 @@ ${businessContext(b)}`;
           results.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out), is_error: isError });
         }
         s.messages.push({ role: "user", content: results });
+        // Voice fast path: a simple action needs no second model call to say what happened.
+        // Drafts that need a yes (emails, calls) always get the same reply: the draft on screen, a one-line question.
+        const parsed = uses.map((u, i) => ({ name: u.name, out: JSON.parse(String(results[i].content)) as Record<string, unknown> }));
+        const quick = voice || parsed.some((p) => typeof p.out.draft === "string") ? quickReply(parsed) : null;
+        if (quick) {
+          s.messages.push({ role: "assistant", content: quick });
+          return finish(quick);
+        }
       }
       return { sessionId: s.id, reply: "I did several steps but ran out of room to finish. Here's what's done so far — ask me to continue.", actions };
     } catch (err) {
@@ -181,12 +446,104 @@ ${businessContext(b)}`;
     }
   }
 
-  private async run(b: BusinessProfile, userName: string, name: string, input: unknown, actions: AssistantAction[]): Promise<unknown> {
+  private shortcut(bid: string, s: AssistantSession, msg: string): { name: string; input: unknown } | null {
+    if (s.pending && s.pending.turn < s.turn && saysYes(msg) && msg.split(/\s+/).length <= 6) return { name: s.pending.tool, input: s.pending.input };
+    const said = msg.toLowerCase().replace(/[.!?,]/g, "").replace(/\s+/g, " ").trim()
+      .replace(/^(hey |hi |ok |okay )?amicable /, "").replace(/^(can you |could you |please )/, "").replace(/ please$/, "");
+    const nav = said.match(/^(?:show me|open(?: up)?|go to|take me to|pull up|bring up|switch to|jump to) (?:the |my )?([a-z ]+?)(?: page| screen| tab| board)?$/);
+    if (nav) {
+      const want = nav[1].trim();
+      const page = this.pages(bid).find((k) => k === want || k === want.replace(/s$/, "") || PAGES[k].label.toLowerCase() === want);
+      if (page) return { name: "navigate", input: { page } };
+    }
+    // Weather / "how busy tonight": answered from live data on the server (no model call, nothing invented).
+    if (/\b(weather|rain|snow|temperature|how busy|busy tonight|crowd|rush|how slammed)\b/.test(said) && said.split(" ").length <= 16 && !/\b(email|call|text|task|remind)\b/.test(said)) {
+      return { name: "today_outlook", input: { crowd: this.on(bid, "kitchen_display") || this.on(bid, "menu") } };
+    }
+    const ord = said.match(/^mark (?:order )?(?:number )?#?(\d+) (?:as )?(ready|completed|complete|picked up|preparing|baking|in the oven)$/);
+    if (ord && this.on(bid, "kitchen_display")) {
+      const st = { ready: "ready", completed: "completed", complete: "completed", "picked up": "completed", preparing: "preparing", baking: "baking", "in the oven": "baking" }[ord[2]];
+      return { name: "set_order_status", input: { order_number: Number(ord[1]), status: st } };
+    }
+    return null;
+  }
+
+  /**
+   * Gate for actions that spend, cancel, delete or take something off the menu. The first call
+   * records the action and returns needs_confirmation; it runs only when the model calls the
+   * same action again in a LATER owner message that says yes.
+   */
+  /** Take back something Amicable just did (the Undo button next to an action). Returns what happened. */
+  undo(bid: string, userId: string, u: NonNullable<AssistantAction["undo"]>): string {
+    const ws = this.s.workspace(bid);
+    const actor = "Amicable (undo)";
+    switch (u.kind) {
+      case "task": ws.deleteTask(u.id); this.s.platform.logActivity(bid, actor, "task", "Removed a task Amicable added", "/app/tasks"); return "Removed that task.";
+      case "appointment": ws.updateAppointment(u.id, { status: "cancelled" }); this.s.platform.logActivity(bid, actor, "booking", "Cancelled a booking Amicable made", "/app/appointments"); return "Cancelled that booking.";
+      case "memory": this.s.memory.remove(bid, userId, u.id); return "Forgot that.";
+      case "expense": ws.deleteExpense(u.id); this.s.platform.logActivity(bid, actor, "expense", "Removed an expense Amicable recorded", "/app/finance"); return "Removed that expense.";
+      case "menu": {
+        const menu = getSetting<Menu>(this.s.db, bid, "menu");
+        const item = menu?.items.find((x) => x.id === u.id);
+        if (!menu || !item) throw new PlatformError(404, "That menu item is gone.");
+        item.available = u.available !== false;
+        setSetting(this.s.db, bid, "menu", menu);
+        this.s.orders(bid).invalidateMenu();
+        const what = `${item.name} ${item.available ? "is back on" : "is off"} the menu`;
+        this.s.platform.logActivity(bid, actor, "menu", what, "/app/menu");
+        return `${what}.`;
+      }
+    }
+  }
+
+  /** Fill an order call ("order ready", "running late", "catering confirmation") from the real order. */
+  orderCallTemplate(b: BusinessProfile, template: string, orderNumber: number | null, lateMin: number | null): { message: string; phone: string | null; customer: string } | { error: string } {
+    if (!orderNumber) return { error: "Which order number is the call about?" };
+    if (!this.on(b.id, "kitchen_display")) return { error: "Order calls need the kitchen board turned on." };
+    const board = this.s.orders(b.id).getBoard();
+    const o = [...board.active, ...board.ready].find((x) => x.number === Number(orderNumber));
+    if (!o) return { error: `Order #${orderNumber} isn't active on the kitchen board.` };
+    const first = o.customerName.split(/\s+/)[0] || "there";
+    const clock = (t: number | null) => (t ? new Date(t).toLocaleTimeString("en-US", { timeZone: b.timezone, hour: "numeric", minute: "2-digit" }) : null);
+    const items = o.lines.map((l) => `${l.quantity > 1 ? `${l.quantity} ` : ""}${l.size ? `${l.size} ` : ""}${l.name}`).join(", ");
+    const hi = `Hi ${first}, this is ${b.name}.`;
+    let message: string;
+    if (template === "order_ready") message = `${hi} Your order number ${o.number} is ready for pickup. See you soon!`;
+    else if (template === "running_late") {
+      const late = Math.max(1, Math.round(lateMin ?? o.plan?.lateByMin ?? 10));
+      const eta = clock((o.quotedAt ?? o.promisedAt ?? this.s.clock()) + late * 60_000);
+      message = `${hi} Sorry, your order number ${o.number} is running about ${late} minutes late. It should be ready around ${eta}.`;
+    } else if (template === "catering_confirmation") {
+      message = `${hi} Calling to confirm your order number ${o.number}: ${items}, total ${formatCents(o.totalCents)}, ready at ${clock(o.quotedAt ?? o.promisedAt) ?? "the time we agreed"}. Call us back if anything needs to change.`;
+    } else return { error: `Unknown call template "${template}".` };
+    return { message, phone: o.phone, customer: o.customerName };
+  }
+
+  private needsYes(sess: AssistantSession, tool: string, input: unknown, key: string, summary: string, mention: string[]): Record<string, unknown> | null {
+    const p = sess.pending;
+    if (p && p.tool === tool && p.key === key && p.turn < sess.turn && saysYes(sess.lastUserText)) {
+      sess.pending = null;
+      return null;
+    }
+    // The model sometimes asks "want me to...?" itself before calling the tool. A clear yes to
+    // that spoken question, about this same thing, counts too.
+    if (!p && saysYes(sess.lastUserText) && /\?\s*$/.test(sess.prevReply) && mention.some((w) => w && sess.prevReply.toLowerCase().includes(w.toLowerCase()))) {
+      return null;
+    }
+    sess.pending = { tool, key, turn: sess.turn, summary, input };
+    return {
+      ok: false, needs_confirmation: true, ask: `${summary} Want me to go ahead?`,
+      note: "Nothing has changed yet. Ask the owner this question, and call this tool again only after they clearly say yes.",
+    };
+  }
+
+  private async run(b: BusinessProfile, sess: AssistantSession, userName: string, name: string, input: unknown, actions: AssistantAction[]): Promise<unknown> {
     const bid = b.id;
+    const userId = sess.userId;
     const ws = this.s.workspace(bid);
     const tz = b.timezone;
     const when = (t: number | null) => (t ? formatDateTime(t, tz) : null);
-    const actor = `${userName} (via AI assistant)`;
+    const actor = `${userName} (via Amicable)`;
     switch (name) {
       case "business_overview":
         return { ok: true, facts: briefingFacts(this.s, bid) };
@@ -199,6 +556,119 @@ ${businessContext(b)}`;
             .map((t) => ({ name: t.name, does: t.summary, where: "AI Tools library" })),
           coming_soon: toolsForCategories(b.categories).filter((t) => t.availability !== "built").map((t) => t.name),
         };
+      }
+      case "navigate": {
+        const page = (input as { page: string }).page;
+        const p = PAGES[page];
+        if (!p || !this.pages(bid).includes(page)) return { ok: false, error: `There's no "${page}" page turned on for this business.` };
+        actions.push({ kind: "navigate", label: `Opened ${p.label}`, link: p.path });
+        return { ok: true, opened: p.label };
+      }
+      case "open_record": {
+        const i = input as { kind: "customer" | "invoice" | "document" | "order"; query: string };
+        const q = String(i.query ?? "").trim();
+        const open = (label: string, link: string) => {
+          actions.push({ kind: "navigate", label: `Opened ${label}`, link });
+          return { ok: true, opened: label };
+        };
+        if (i.kind === "customer") {
+          if (!this.on(bid, "customers") && !this.on(bid, "re_leads")) return { ok: false, error: "Customers isn't turned on." };
+          const c = ws.listCustomers({ q, limit: 5 })[0];
+          return c ? open(c.name, `/app/customers/${c.id}`) : { ok: false, error: `No customer matches "${q}".` };
+        }
+        if (i.kind === "invoice") {
+          if (!this.on(bid, "invoices")) return { ok: false, error: "Invoices isn't turned on." };
+          const n = q.toLowerCase();
+          const inv = ws.listInvoices().find((x) => x.number.toLowerCase() === n || x.number.toLowerCase().endsWith(n.replace(/\D/g, "")) && /\d/.test(n) || x.customerName.toLowerCase().includes(n));
+          return inv ? open(`${inv.kind} ${inv.number}`, `/app/finance/${inv.id}`) : { ok: false, error: `No invoice matches "${q}".` };
+        }
+        if (i.kind === "document") {
+          if (!["documents", "doc_generator", "form_assistant"].some((x) => this.on(bid, x))) return { ok: false, error: "Documents isn't turned on." };
+          const d = this.s.docs.list(bid, { q })[0];
+          return d ? open(d.title, `/app/documents/${d.id}`) : { ok: false, error: `No document matches "${q}".` };
+        }
+        if (!this.on(bid, "kitchen_display")) return { ok: false, error: "The kitchen display isn't turned on." };
+        const num = Number(q.replace(/\D/g, ""));
+        const row = this.s.db.prepare("SELECT number, status FROM orders WHERE business_id = ? AND number = ?").get(bid, num) as { number: number; status: string } | undefined;
+        return row ? { ...open(`order #${row.number}`, `/app/kitchen?order=${row.number}`), status: row.status } : { ok: false, error: `No order #${q}.` };
+      }
+      case "kitchen_orders": {
+        const board = this.s.orders(bid).getBoard();
+        const mins = (t: number | null | undefined) => (t ? Math.max(0, Math.round((t - board.now) / 60_000)) : null);
+        const brief = (o: (typeof board.active)[number]) => ({
+          number: o.number, status: o.status, customer: o.customerName, source: o.source,
+          items: o.lines.map((x) => `${x.quantity}× ${x.label || x.name}`).join(", "),
+          ready_in_min: mins(o.plan?.readyAt ?? o.quotedAt), late_by_min: o.plan && o.plan.lateByMin > 0 ? o.plan.lateByMin : 0,
+        });
+        return { ok: true, active: board.active.map(brief), ready_for_pickup: board.ready.map(brief), wait_for_new_order_min: board.currentWaitMin };
+      }
+      case "set_order_status": {
+        const i = input as { order_number: number; status: OrderStatus };
+        const orders = this.s.orders(bid);
+        const board = orders.getBoard();
+        const o = [...board.active, ...board.ready].find((x) => x.number === Number(i.order_number));
+        if (!o) return { ok: false, error: `Order #${i.order_number} isn't active on the kitchen board.` };
+        if (i.status === "cancelled") {
+          const gate = this.needsYes(sess, name, input, `${o.number}:cancelled`, `Cancel order #${o.number} for ${o.customerName}?`, [String(o.number)]);
+          if (gate) return gate;
+          orders.transition(o.id, "cancelled", { actor, reason: "Cancelled by the owner via Amicable" });
+        } else {
+          // Walk forward through the kitchen steps to the requested status (e.g. "mark it ready").
+          const next = (st: OrderStatus): OrderStatus | null =>
+            st === "confirmed" ? "scheduled" : st === "scheduled" ? "preparing" : st === "preparing" ? (o.usesOven ? "baking" : "ready") : st === "baking" ? "ready" : st === "ready" ? "completed" : null;
+          const order: OrderStatus[] = ["confirmed", "scheduled", "preparing", "baking", "ready", "completed"];
+          if (i.status === "baking" && !o.usesOven) return { ok: false, error: `Order #${o.number} has nothing for the oven.` };
+          if (order.indexOf(o.status as OrderStatus) >= order.indexOf(i.status)) return { ok: true, already: `Order #${o.number} is already ${o.status}.` };
+          let st = o.status as OrderStatus;
+          for (let guard = 0; st !== i.status && guard < 6; guard++) {
+            const n = next(st);
+            if (!n) break;
+            orders.transition(o.id, n, { actor });
+            st = n;
+          }
+        }
+        this.s.platform.logActivity(bid, actor, "order", `Order #${o.number} → ${i.status}`, "/app/kitchen");
+        actions.push({ kind: "order", label: `Order #${o.number} → ${i.status}`, link: "/app/kitchen" });
+        return { ok: true, order: o.number, customer: o.customerName, now: i.status };
+      }
+      case "list_menu": {
+        const menu = getSetting<Menu>(this.s.db, bid, "menu");
+        if (!menu) return { ok: false, error: "There's no menu set up yet." };
+        return {
+          ok: true,
+          items: menu.items.map((x) => ({ name: x.name, kind: x.kind, available: x.available !== false, price: typeof x.priceCents === "number" ? formatCents(x.priceCents) : Object.entries(x.priceCents).map(([sz, c]) => `${sz} ${formatCents(c)}`).join(", ") })),
+        };
+      }
+      case "set_menu_item_available": {
+        const i = input as { item: string; available: boolean };
+        const menu = getSetting<Menu>(this.s.db, bid, "menu");
+        if (!menu) return { ok: false, error: "There's no menu set up yet." };
+        const want = i.item.toLowerCase().replace(/[^a-z0-9 ]/g, "").trim();
+        const item = menu.items.find((x) => x.name.toLowerCase().replace(/[^a-z0-9 ]/g, "").includes(want) || x.aliases.some((a) => a.toLowerCase() === want || want.includes(a.toLowerCase())));
+        if (!item) return { ok: false, error: `Nothing on the menu matches "${i.item}".` };
+        if ((item.available !== false) === i.available) return { ok: true, already: `${item.name} is already ${i.available ? "on" : "off"} the menu.` };
+        if (!i.available) {
+          const gate = this.needsYes(sess, name, input, `${item.id}:off`, `Take ${item.name} off the menu, so customers can't order it?`, [item.name.replace(/\s*\(.*\)$/, ""), ...item.aliases]);
+          if (gate) return gate;
+        }
+        item.available = i.available;
+        setSetting(this.s.db, bid, "menu", menu);
+        this.s.orders(bid).invalidateMenu();
+        const what = `${item.name} ${i.available ? "is back on" : "is off"} the menu`;
+        this.s.platform.logActivity(bid, actor, "menu", what, "/app/menu");
+        actions.push({ kind: "menu", label: what, link: "/app/menu", undo: { kind: "menu", id: item.id, available: !i.available } });
+        return { ok: true, done: what };
+      }
+      case "remember": {
+        const i = input as { note: string; kind: "preference" | "fact" | "style" };
+        if (looksSensitive(String(i.note ?? ""))) return { ok: false, error: "That looks private (a password, number or ID), so it wasn't saved." };
+        const saved = this.s.memory.add(bid, userId, i.note, i.kind, "told");
+        if (saved) actions.push({ kind: "memory", label: `Remembered: ${saved.text}`, link: "/app/assistant?memory=1", undo: { kind: "memory", id: saved.id } });
+        return { ok: true, saved: saved?.text ?? null, note: saved ? "Saved. They can see or delete it on the Amicable page." : "Already remembered (or empty)." };
+      }
+      case "forget": {
+        const gone = this.s.memory.forgetAbout(bid, userId, (input as { about: string }).about);
+        return { ok: true, forgot: gone, note: gone.length ? undefined : "No saved note matched." };
       }
       case "list_tasks": {
         const tasks = ws.listTasks({ includeDone: (input as { include_done: boolean }).include_done, limit: 50 });
@@ -214,7 +684,7 @@ ${businessContext(b)}`;
         }
         const task = ws.createTask({ title: i.title, notes: i.notes, dueAt, priority: i.priority, source: "assistant" });
         this.s.platform.logActivity(bid, actor, "task", `Added task: ${task.title}`, "/app/tasks");
-        actions.push({ kind: "task", label: task.title, link: "/app/tasks" });
+        actions.push({ kind: "task", label: `Added task: ${task.title}`, link: "/app/tasks", undo: { kind: "task", id: task.id } });
         return { ok: true, task: { id: task.id, title: task.title, due: when(task.dueAt) }, link: "/app/tasks" };
       }
       case "complete_task": {
@@ -246,7 +716,7 @@ ${businessContext(b)}`;
         if (!/^\d{4}-\d{2}-\d{2}$/.test(i.date) || !/^\d{2}:\d{2}$/.test(i.time)) return { ok: false, error: "Use date YYYY-MM-DD and time HH:MM." };
         const a = ws.createAppointment({ customerName: i.customer_name, contact: i.contact, service: i.service, startsAt: zonedToEpoch(i.date, i.time, tz), durationMin: i.duration_min || 60, notes: i.notes, source: "assistant" });
         this.s.platform.logActivity(bid, actor, "booking", `Booked ${a.service} for ${a.customerName} (${when(a.startsAt)})`, "/app/appointments");
-        actions.push({ kind: "appointment", label: `${a.service} — ${when(a.startsAt)}`, link: "/app/appointments" });
+        actions.push({ kind: "appointment", label: `Booked ${a.service} — ${when(a.startsAt)}`, link: "/app/appointments", undo: { kind: "appointment", id: a.id } });
         return { ok: true, booked: { when: when(a.startsAt), service: a.service }, link: "/app/appointments" };
       }
       case "search_documents": {
@@ -277,6 +747,143 @@ ${businessContext(b)}`;
         this.s.platform.logActivity(bid, actor, "invoice", `Created ${inv.kind} ${inv.number} for ${inv.customerName} (${formatCents(inv.totalCents)})`, `/app/finance/${inv.id}`);
         actions.push({ kind: "invoice", label: `${inv.kind} ${inv.number} — ${formatCents(inv.totalCents)}`, link: `/app/finance/${inv.id}` });
         return { ok: true, saved: { number: inv.number, kind: inv.kind, status: inv.status, subtotal: formatCents(inv.subtotalCents), tax: formatCents(inv.taxCents), total: formatCents(inv.totalCents) }, link: `/app/finance/${inv.id}` };
+      }
+      case "send_email": {
+        const i = input as { to: string; subject: string; body: string };
+        const want = String(i.to ?? "").trim();
+        let toEmail: string | null = null;
+        let toName: string | null = null;
+        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(want)) {
+          toEmail = want;
+          toName = ws.listCustomers({ q: want, limit: 5 }).find((x) => x.email?.toLowerCase() === want.toLowerCase())?.name ?? null;
+        } else {
+          const c = ws.listCustomers({ q: want, limit: 5 }).find((x) => x.email);
+          if (c) { toEmail = c.email; toName = c.name; }
+        }
+        if (!toEmail) return { ok: false, error: `I don't have an email address for "${want}". Ask the owner for it (or save it on their customer record).` };
+        const prefs = getPrefs(this.s.db, bid);
+        let body = String(i.body ?? "").trim().slice(0, 6000);
+        if (prefs.signOff && !body.includes(prefs.signOff.split("\n")[0].trim())) body = `${body}\n\n${prefs.signOff}`;
+        const subject = String(i.subject ?? "").trim().slice(0, 200) || `A note from ${b.name}`;
+        const who = toName ?? toEmail;
+        const draft = `To: ${toName ? `${toName} <${toEmail}>` : toEmail}\nSubject: ${subject}\n\n${body}`;
+        if (!this.s.mailer.configured) {
+          return { ok: false, not_connected: true, draft, say: `Here's the email to ${who}. Email isn't connected yet, so I can't send it. Add the SMTP settings to connect it, or copy the draft for now.`, error: "Email sending isn't connected (SMTP settings missing). The draft is shown to the owner." };
+        }
+        const key = crypto.createHash("sha256").update(`${toEmail}|${subject}|${body}`).digest("hex").slice(0, 16);
+        const gate = this.needsYes(sess, name, { ...i, body }, key, `Email to ${who}: "${subject}".`, [who, subject]);
+        if (gate) return { ...gate, draft, ask: `Here's the email to ${who}, about "${subject}". Want me to send it?` };
+        try {
+          await this.s.mailer.send({ to: toEmail, toName, subject, text: body, fromName: b.name, replyTo: b.email });
+        } catch (err) {
+          console.warn("[email] send failed:", err instanceof Error ? err.message : err);
+          this.s.platform.logActivity(bid, actor, "email", `Email to ${who} failed: ${subject}`, "/app");
+          return { ok: false, error: "The email server refused it. Check the SMTP settings and try again." };
+        }
+        this.s.platform.logActivity(bid, actor, "email", `Emailed ${who}: ${subject}`, "/app");
+        actions.push({ kind: "email", label: `Emailed ${who}`, link: "/app" });
+        this.s.learning.emailSent(bid, userId, tz, { toName, to: toEmail, subject, body });
+        return { ok: true, to: toEmail, to_name: toName, subject };
+      }
+      case "make_call": {
+        const i = input as { to: string | null; message: string | null; template?: string | null; order_number?: number | null; late_minutes?: number | null };
+        let want = String(i.to ?? "").trim();
+        let message = String(i.message ?? "").replace(/\s+/g, " ").trim().slice(0, 500);
+        let orderWho: string | null = null;
+        if (i.template) {
+          const filled = this.orderCallTemplate(b, i.template, i.order_number ?? null, i.late_minutes ?? null);
+          if ("error" in filled) return { ok: false, error: filled.error };
+          message = filled.message;
+          if (!want) want = filled.phone ?? filled.customer;
+          if (filled.phone && want === filled.phone) orderWho = filled.customer;
+        }
+        if (!message) return { ok: false, error: "There's no message to say on the call." };
+        if (!this.s.caller.configured) {
+          return { ok: false, not_connected: true, say: `Calling isn't connected yet, so I can't dial. The call would say: "${message}" Want me to send an email instead?`, error: "Phone calls aren't connected (Twilio keys missing). Offer to email instead." };
+        }
+        let number = Caller.e164(want);
+        let who: string | null = orderWho;
+        if (!number) {
+          const c = ws.listCustomers({ q: want, limit: 5 }).find((x) => x.phone && Caller.e164(x.phone));
+          if (c) { number = Caller.e164(c.phone!); who = c.name; }
+        }
+        if (!number) return { ok: false, error: `I don't have a phone number for "${want}". Ask the owner for it.` };
+        const digits = number.replace(/^\+1/, "").replace(/\D/g, "");
+        const spoken = digits.length === 10 ? `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}` : number;
+        const key = crypto.createHash("sha256").update(`${number}|${message}`).digest("hex").slice(0, 16);
+        const gate = this.needsYes(sess, name, { to: number, message }, key, `Call ${who ?? spoken}?`, [who ?? "", spoken, digits.slice(-4)]);
+        if (gate) return { ...gate, ask: `I'll call ${who ? `${who} at ` : ""}${spoken} and say: "${message}" Should I dial?` };
+        let call: { sid: string; status: string };
+        try {
+          call = await this.s.caller.call(number, message);
+        } catch (err) {
+          console.warn("[call] failed:", err instanceof Error ? err.message : err);
+          this.s.platform.logActivity(bid, actor, "call", `Call to ${who ?? spoken} failed`, "/app");
+          return { ok: false, error: `The call didn't go through: ${err instanceof Error ? err.message : "unknown error"}` };
+        }
+        this.s.platform.logActivity(bid, actor, "call", `Called ${who ?? spoken} (${call.status}): "${message.slice(0, 120)}"`, "/app");
+        actions.push({ kind: "call", label: `Calling ${who ?? spoken}`, link: "/app" });
+        return { ok: true, to: spoken, to_name: who, status: call.status };
+      }
+      case "today_outlook": {
+        const w = await this.s.weather.weather(bid).catch(() => null);
+        const parts: string[] = [];
+        if (w) {
+          const wet = w.next12.find((h) => h.precipChance >= 50);
+          parts.push(`It's ${w.now.tempF} and ${w.now.label.toLowerCase()} right now, with a high of ${w.today.highF} and a low of ${w.today.lowF}${wet ? `, and rain likely around ${wet.hour}` : ""}.`);
+        } else parts.push("I can't reach the weather service right now.");
+        if ((input as { crowd: boolean }).crowd) parts.push((await this.s.weather.crowd(bid)).tip);
+        return { ok: true, say: parts.join(" ") };
+      }
+      case "get_weather": {
+        const w = await this.s.weather.weather(bid).catch(() => null);
+        if (!w) return { ok: false, error: "The weather service isn't answering right now." };
+        return { ok: true, place: w.place, now: w.now, today: w.today, next_hours: w.next12.map((h) => `${h.hour}: ${h.tempF}°F ${h.label}${h.precipChance >= 30 ? ` (${h.precipChance}% rain)` : ""}`) };
+      }
+      case "get_expected_crowd": {
+        const c = await this.s.weather.crowd(bid);
+        return { ok: true, tip: c.tip, weather: c.weather, delivery_heavy: c.deliveryHeavy, hours: c.hours.map((h) => `${h.label}: ~${Math.round(h.expected)} orders (${h.level})`) };
+      }
+      case "finance_summary": {
+        const now = this.s.clock();
+        const open = ws.listInvoices({ kind: "invoice" }).filter((x) => x.status === "sent" || x.status === "draft");
+        const exp = ws.listExpenses(now - 30 * 86_400_000, now);
+        const byCat: Record<string, number> = {};
+        for (const e of exp) byCat[e.category] = (byCat[e.category] ?? 0) + e.amountCents;
+        return {
+          ok: true,
+          outstanding: open.map((x) => ({ number: x.number, customer: x.customerName, total: formatCents(x.totalCents), status: x.status, due: when(x.dueAt), overdue: !!x.dueAt && x.dueAt < now })),
+          outstanding_total: formatCents(open.reduce((a, x) => a + x.totalCents, 0)),
+          expenses_30_days: Object.entries(byCat).map(([k, v]) => `${k}: ${formatCents(v)}`),
+          expenses_30_days_total: formatCents(exp.reduce((a, e) => a + e.amountCents, 0)),
+        };
+      }
+      case "set_invoice_status": {
+        const i = input as { number: string; status: "sent" | "paid" | "void" };
+        const n = i.number.toLowerCase();
+        const inv = ws.listInvoices().find((x) => x.number.toLowerCase() === n || (/\d/.test(n) && x.number.replace(/\D/g, "").replace(/^0+/, "") === n.replace(/\D/g, "").replace(/^0+/, "")));
+        if (!inv) return { ok: false, error: `No invoice ${i.number}.` };
+        if (i.status === "void") {
+          const gate = this.needsYes(sess, name, input, `${inv.id}:void`, `Void ${inv.number} for ${inv.customerName} (${formatCents(inv.totalCents)})?`, [inv.number, inv.customerName]);
+          if (gate) return gate;
+        }
+        const done = ws.setInvoiceStatus(inv.id, i.status);
+        this.s.platform.logActivity(bid, actor, "invoice", `${done.number} marked ${i.status}`, `/app/finance/${done.id}`);
+        actions.push({ kind: "invoice", label: `${done.number} → ${i.status}`, link: `/app/finance/${done.id}` });
+        return { ok: true, invoice: done.number, now: i.status };
+      }
+      case "add_expense": {
+        const i = input as { amount_dollars: number; vendor: string | null; description: string | null; category: string; date: string | null };
+        if (!(i.amount_dollars > 0)) return { ok: false, error: "The amount must be more than zero." };
+        const spentAt = i.date && /^\d{4}-\d{2}-\d{2}$/.test(i.date) ? zonedToEpoch(i.date, "12:00", tz) : this.s.clock();
+        const e = ws.createExpense({ spentAt, amountCents: Math.round(i.amount_dollars * 100), vendor: i.vendor, description: i.description, category: i.category || "Other" });
+        this.s.platform.logActivity(bid, actor, "expense", `Recorded ${formatCents(e.amountCents)} expense${e.vendor ? ` (${e.vendor})` : ""}`, "/app/finance");
+        actions.push({ kind: "invoice", label: `Recorded a ${formatCents(e.amountCents)} expense`, link: "/app/finance", undo: { kind: "expense", id: e.id } });
+        return { ok: true, recorded: formatCents(e.amountCents), category: e.category };
+      }
+      case "inbox_messages": {
+        const list = ws.listConversations({ limit: 15 });
+        return { ok: true, conversations: list.map((c) => ({ customer: c.customerName ?? "unknown", channel: c.channel, status: c.status, summary: c.summary, last_message: c.lastMessage?.slice(0, 200) ?? null, when: when(c.updatedAt) })) };
       }
       case "business_insights":
         return { ok: true, facts: insightFacts(buildInsights(this.s, bid)) };

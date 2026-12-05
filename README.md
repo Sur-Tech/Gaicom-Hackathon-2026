@@ -21,6 +21,7 @@ The example customer is **Turano's Pizza Kitchen**. In the app, the demo restaur
 - [Database setup](#database-setup)
 - [Development commands](#development-commands)
 - [Running the website](#running-the-website)
+- [Talk to Amicable](#talk-to-amicable)
 - [Running the kitchen screen](#running-the-kitchen-screen)
 - [Testing the phone simulator](#testing-the-phone-simulator)
 - [Configuring real Twilio integration](#configuring-real-twilio-integration)
@@ -51,7 +52,7 @@ Also see [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) (three-minute judging demo
 - **Backend:** Fastify 5, `@fastify/static`, `@fastify/cookie`, zod 4 validation.
 - **Database:** SQLite through Node's built-in `node:sqlite`, in WAL mode. No database server to install.
 - **Real-time updates:** Server-Sent Events, for the kitchen board and customer order pages.
-- **AI:** Groq (`openai/gpt-oss-120b` by default; `qwen/qwen3.8-27b` reads images and is the automatic retry model) through its OpenAI-compatible API, using a tool-calling loop. Set `GROQ_API_KEY` in `.env`.
+- **AI:** Google Gemini (`gemini-3.6-flash` by default, `gemini-3.5-flash` as the retry model) or Groq (`openai/gpt-oss-120b`; `qwen/qwen3.8-27b` reads images and is the retry model), both through their OpenAI-compatible APIs, using a tool-calling loop. Set `GEMINI_API_KEY` and/or `GROQ_API_KEY` in `.env`. With both, Gemini answers first and Groq takes over if Gemini fails or hits a rate limit (`AI_PROVIDER=groq` swaps them).
 - **Frontend:** React 19, React Router 7, Vite 8; plain CSS, with no UI framework.
 - **Voice (simulator):** the browser's Web Speech API, for recognition and speech output.
 - **Tests:** Vitest 5.
@@ -105,7 +106,9 @@ All are documented in [`.env.example`](.env.example). Never commit `.env`.
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `GROQ_API_KEY` | For AI features | Groq API key. Without it, everything else works and AI features say they're off. |
+| `GEMINI_API_KEY` | For AI features (or Groq) | Google Gemini API key (aistudio.google.com/apikey). The main AI when set. |
+| `GROQ_API_KEY` | For AI features (or Gemini) | Groq API key. The AI on its own, or Gemini's backup. Also powers the Orpheus voice. With neither key, everything else works and AI features say they're off. |
+| `AI_PROVIDER` | No | `gemini` (default) or `groq`: which one answers first when both keys are set. |
 | `GROQ_MODEL` / `GROQ_VISION_MODEL` | No | Override the models (defaults `openai/gpt-oss-120b` and `qwen/qwen3.8-27b`). |
 | `PORT` | No | API port, default `3001`. |
 | `HOST` | No | Listening interface, default `127.0.0.1`. Use `0.0.0.0` so a phone or tablet on the same Wi-Fi can open the app. |
@@ -171,6 +174,59 @@ npm run build && npm start   # http://localhost:3001
 2. The cart shows server-computed totals and a **live estimated ready time** that refreshes as the kitchen changes.
 3. Check out with a name (and optionally a phone number and SMS opt-in). You'll land on the order page, which updates live as the kitchen works.
 
+## Talk to Amicable
+
+Amicable is the business's AI right-hand, and you can talk to it hands-free. Click the red **Amicable** button in the bottom-right corner of any page. It greets you with what's happening right now, then just keeps listening:
+
+**listen → sends after about 1.2 s of silence → thinks → speaks → listens again**
+
+- **Talk over it** to interrupt: it stops speaking and listens (it ignores its own voice coming back through the speakers).
+- **End the conversation** by saying "stop", "that's all" or "bye Amicable", tapping **Stop talking**, or pressing Esc.
+- **It runs the dashboard for you.** It opens pages ("show me the kitchen"), opens records (a customer, an invoice, a document, an order) and moves orders along ("mark order 412 as ready"). It can also take menu items off or put them back, and work with tasks, customers and documents. Each action appears straight away on screen, with a toast saying what was done.
+- **It asks before anything risky.** Taking an item off the menu, or cancelling an order, returns a question first. The server only acts after a clear "yes" in your *next* message, so the model can't skip the question.
+- **It only states numbers it looked up.** Every figure comes from a tool result. It doesn't track ingredient stock, so "are we low on anything?" gets an honest answer based on sold-out menu items.
+- **Simple commands use no AI at all.** "Yes", "show me X / open X" and "mark order N ready" run directly on the server. That makes them instant, and they don't count against the AI rate limit.
+- **Wake word, like Siri:** it's on by default; switch it off with the ear icon in the panel or under **My Business → Amicable's voice**. Just say "Hey Amicable" (or "Hey Amicable, show me the kitchen") on any page while the tab is open. The screen edges glow, a chime plays, and it answers "Yeah?" in its voice, then listens; "that's all" puts it back to waiting.
+- **A human voice:** replies are spoken by a natural voice made on the server, and keys never reach the browser. The voices, best first:
+  1. **Your own cloned voice.** Add `ELEVENLABS_API_KEY` to `.env`, then go to **My Business → Amicable's voice**. Record about a minute of yourself reading the script shown there, or upload a file, confirm it's your voice, and that's it. Cloning needs ElevenLabs' Starter plan.
+  2. **Groq's Orpheus voice**, on the existing `GROQ_API_KEY`. Accept the model's terms once in the Groq console. Pick a voice with `GROQ_TTS_VOICE`.
+  3. **The browser's built-in voice**, as the fallback. You can pick the voice and speed in Settings.
+- **Personality:** write how Amicable should come across (for example "laid-back, calls me boss, hypes up good days") under **My Business → Amicable's voice**. It changes tone and style only. The safety rules always win.
+- **Typing works too:** you can type in the same panel. In browsers without speech recognition (Firefox, for example), the panel switches to typing and says so.
+
+Voice uses the browser's built-in Web Speech API, so there's nothing to install. It works best in **Chrome or Edge on a laptop with headphones**. The chat page (**Amicable** in the sidebar) is the full text version, with the memory panel.
+
+### What Amicable can do now
+
+| Feature | Needs a key? | What happens without it |
+|---|---|---|
+| **Restaurant dashboard**: greeting, stats, Amicable's take on today, kitchen, weather + expected crowd, needs your attention, notifications | No | — |
+| **Weather** (now, next 12 hours, today's high/low) from Open-Meteo, for the business's city (default Millburn, NJ) | No (free, no key) | The card says weather isn't available; the crowd forecast still works |
+| **Expected crowd**: customers per hour for the rest of today, from past orders on the same weekday, adjusted for weather, with Low/Normal/Busy/Rush and one tip | No | — |
+| **Personalization** under **My Business → Amicable**: what to call you, tone, how chatty, business priorities, email sign-off | No | — |
+| **Email** (`send_email`): Amicable writes the email, shows the draft, reads a one-line summary aloud, and sends only after you say yes. Logged to activity. | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM` (a Gmail app password works) | Shows the draft and says email isn't connected yet |
+| **Phone calls** (`make_call`): one short, one-way message via Twilio. Reads back the number and the exact words, dials only after yes. Logged. | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` | Says calling isn't connected and offers an email |
+| **Desktop notifications + sound**: new order, order waiting too long, item sold out, new customer message, Amicable finished a long task. Turn on under **My Business → Notifications** (the browser asks only when you click the button). Sound and each event can be switched off there. | No | — |
+
+Amicable's tools cover every sidebar page: it can open any of them, and act on kitchen orders, menu availability, tasks, customers, appointments, invoices (create, mark paid/sent/void), expenses, the inbox (who's waiting), finance, weather, crowd, email and calls. It still can't change settings, tool on/off switches, documents' contents, or reply to customers in the inbox for you: it opens those pages instead.
+
+Emails go to an address you say, or to a saved customer's email (add suppliers like "Jersey Dairy" as customers with their email).
+
+### Demo script (about 90 seconds)
+
+Sign in as the demo owner, click **Amicable** in the bottom-right corner, and wait for the greeting. Then say:
+
+1. "Hey Amicable, how's today going?" It answers from live numbers: tasks, orders waiting and this week's sales.
+2. "Show me the kitchen." The kitchen board opens.
+3. "Mark order *[a number on the board]* as ready." The ticket moves to the pickup shelf and a toast appears.
+4. "Are we low on anything?" It explains that stock isn't tracked and says whether anything is sold out.
+5. "Take the garlic knots off the menu." It asks first: *"Want me to go ahead?"*
+6. "Yes." The menu opens, showing Garlic Knots as sold out.
+7. "Open finance." The finance page opens.
+8. "That's all." The conversation ends.
+
+Afterwards, put Garlic Knots back in stock on the **Menu** page, or say "put the garlic knots back on the menu".
+
 ## Running the kitchen screen
 
 Sign in as the restaurant, turn on **Kitchen Display & Scheduling** in AI Tools, then open **Kitchen** in the sidebar (`/app/kitchen`). Staff need an account on the business team. The board shows:
@@ -184,7 +240,7 @@ To use it on a tablet, set `HOST=0.0.0.0` and open `http://<laptop-ip>:3001/app/
 
 ## Testing the phone simulator
 
-1. Put your key in `.env`: `GROQ_API_KEY=...`, then restart the server.
+1. Put your key in `.env`: `GEMINI_API_KEY=...` (or `GROQ_API_KEY=...`), then restart the server.
 2. Open **`/b/<business-slug>/call`** (for the demo restaurant, `/b/amicable/call`) in Chrome or Edge (best Web Speech support) and press **Call**. Allow microphone access.
 3. Talk naturally: *"Hi, can I get a large pepperoni with mushrooms… name's Dev."* The agent asks about anything missing (size, crust), reads the order back with the total, and gives the shared wait time. It places the order only after a clear "yes".
 4. The **Captured by the receptionist** panel shows the draft and then the placed order, with links to the customer's tracking page and to the kitchen.
@@ -200,7 +256,7 @@ Safety rails:
 
 ## Configuring real Twilio integration
 
-**Not implemented in this build.** We used the browser simulator, as the spec allows. The phone agent is transport-independent: `CustomerAgent.start(businessId, "phone", callerNumber)` / `turn(sessionId, businessId, text)` / `end(sessionId, businessId)` take text in and give text out. To connect a real phone number:
+Outbound one-way calls from Amicable (`make_call`) are built in: set the three `TWILIO_*` keys in `.env`. **Two-way calls (the AI receptionist answering a real phone) are not implemented in this build.** We used the browser simulator, as the spec allows. The phone agent is transport-independent: `CustomerAgent.start(businessId, "phone", callerNumber)` / `turn(sessionId, businessId, text)` / `end(sessionId, businessId)` take text in and give text out. To connect a real phone number:
 
 1. **Twilio account:** buy a voice-capable number (paid service).
 2. **Public HTTPS URL** for the server (a deployed host or a tunnel), with `COOKIE_SECURE=true`.
@@ -263,7 +319,7 @@ npm test
 
 ## Known limitations
 
-- **Phone:** only the browser simulator; Twilio is documented but not built. A live AI call needs `GROQ_API_KEY`, and the automated tests use a scripted model.
+- **Phone:** only the browser simulator; Twilio is documented but not built. A live AI call needs `GEMINI_API_KEY` or `GROQ_API_KEY`, and the automated tests use a scripted model.
 - **Pickup only, pay at the counter.** There is no online payment and no delivery.
 - **Sample data:** not Turano's real menu or prices; the realty listings and contacts are fictional too.
 - **SMS promotions:** consent (opt-in time and source) and the `sms_messages` table exist, but no sending: no Twilio SMS, no campaign screen, no STOP handler yet.

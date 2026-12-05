@@ -1,0 +1,71 @@
+/* Amicable memory panel and the "Learned:" notice. Colours come from theme.css. */
+
+.asst-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.asst-wrap.with-mem { grid-template-columns: minmax(0, 1fr) 320px; }
+@media (max-width: 980px) { .asst-wrap.with-mem { grid-template-columns: minmax(0, 1fr); } }
+
+.mem-toggle.on { border-color: var(--accent); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent-soft); }
+
+.mem {
+  display: grid; gap: 12px; padding: 16px; border-radius: 12px;
+  border: 1px solid var(--line-2); background: var(--glass-bg);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  max-height: min(72vh, 760px); overflow-y: auto;
+  animation: mem-in 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.mem-head { display: flex; align-items: center; gap: 10px; }
+.mem-title { display: grid; flex: 1; min-width: 0; }
+.mem-title b { font-size: 0.95rem; color: var(--text); }
+.mem-title span { font-size: 0.75rem; color: var(--text-2); }
+.mem-orb {
+  display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 50%;
+  color: var(--text-2); background: var(--glass-bg-2); border: 1px solid var(--line-2);
+}
+.mem-orb.on { color: #fff; background: radial-gradient(circle at 35% 30%, #ff8a80, var(--accent-fill) 65%); border-color: transparent; animation: mem-breathe 3s ease-in-out infinite; }
+
+.mem-switch { display: flex; align-items: center; gap: 10px; font-size: 0.82rem; color: var(--text-2); cursor: pointer; user-select: none; }
+.mem-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.mem-track { position: relative; width: 34px; height: 20px; flex: none; border-radius: 999px; background: var(--glass-bg-2); border: 1px solid var(--line-2); transition: background 0.2s, border-color 0.2s; }
+.mem-track i { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--text-2); transition: transform 0.2s, background 0.2s; }
+.mem-switch input:checked + .mem-track { background: var(--accent-fill); border-color: var(--accent-fill); }
+.mem-switch input:checked + .mem-track i { transform: translateX(14px); background: #fff; }
+.mem-switch input:focus-visible + .mem-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.mem-empty { font-size: 0.85rem; line-height: 1.5; color: var(--text-2); margin: 0; }
+.mem-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.mem-list li {
+  display: flex; gap: 8px; align-items: flex-start; padding: 10px 10px 10px 12px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--glass-bg); animation: mem-in 0.35s ease both;
+}
+.mem-list li > div { flex: 1; min-width: 0; }
+.mem-list p { margin: 0; font-size: 0.86rem; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+.mem-meta { font-size: 0.72rem; color: var(--text-2); }
+.mem-list li.fresh { border-color: var(--accent); animation: mem-in 0.35s ease both, mem-glow 1.6s ease 0.3s 3; }
+.mem-list .icon-btn { opacity: 0.55; transition: opacity 0.15s, color 0.15s; }
+.mem-list li:hover .icon-btn, .mem-list .icon-btn:focus-visible { opacity: 1; color: var(--accent-text); }
+
+.mem-add { display: flex; gap: 6px; }
+.mem-add .in { min-width: 0; flex: 1; }
+.mem-clear { justify-self: start; background: none; border: 0; padding: 0; font: inherit; font-size: 0.78rem; color: var(--accent-text); cursor: pointer; }
+.mem-clear:hover { text-decoration: underline; }
+.mem-foot { margin: 0; font-size: 0.72rem; color: var(--text-3); }
+
+/* the small notice under the chat when something new was learned */
+.mem-learned {
+  display: flex; align-items: center; gap: 6px; margin: 0 12px 8px; padding: 8px 12px; border-radius: 999px;
+  font: inherit; font-size: 0.8rem; text-align: left; color: var(--text); cursor: pointer;
+  background: var(--accent-soft); border: 1px solid rgba(255, 59, 59, 0.35);
+  animation: mem-pop 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.mem-learned svg { color: var(--accent-text); flex: none; }
+.mem-learned b { color: var(--accent-text); font-weight: 600; }
+
+@keyframes mem-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes mem-pop { from { opacity: 0; transform: translateY(6px) scale(0.97); } to { opacity: 1; transform: none; } }
+@keyframes mem-breathe { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 59, 59, 0.45); } 50% { box-shadow: 0 0 0 7px rgba(255, 59, 59, 0); } }
+@keyframes mem-glow { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 59, 59, 0); } 50% { box-shadow: 0 0 18px rgba(255, 59, 59, 0.35); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .mem, .mem-list li, .mem-list li.fresh, .mem-learned, .mem-orb.on { animation: none; }
+  .mem-track, .mem-track i { transition: none; }
+}

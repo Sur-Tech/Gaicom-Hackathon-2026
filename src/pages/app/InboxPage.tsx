@@ -74,7 +74,7 @@ export default function InboxPage() {
         {([["needs_reply", "Needs reply"], ["open", "Open"], ["resolved", "Resolved"], ["all", "All"]] as [Filter, string][]).map(([k, l]) => <button key={k} className="chip" aria-pressed={filter === k} onClick={() => setFilter(k)}>{l}</button>)}
       </div>
       <ErrorNote error={error} />
-      <div className="grid-2" style={{ gridTemplateColumns: "minmax(280px, 1fr) minmax(320px, 1.6fr)", alignItems: "start" }}>
+      <div className="grid-2 inbox-grid">
         <Card pad={false}>
           {!data ? <Spinner /> : data.length === 0 ? <Empty icon="Inbox" title="Nothing here">{filter === "needs_reply" ? "No one is waiting on you." : undefined}</Empty> : (
             <div className="list">

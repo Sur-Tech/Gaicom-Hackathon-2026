@@ -34,6 +34,8 @@ export interface AgentState {
 
 interface Draft {
   customerName: string | null;
+  /** Website chat has no caller ID, so the visitor gives a number. */
+  phone?: string | null;
   lines: CartLineInput[];
   notes: string | null;
 }
@@ -164,7 +166,8 @@ export class CustomerAgent {
     if (platform.isEnabled(b.id, "online_ordering") && platform.isEnabled(b.id, "kitchen_display")) {
       const menu = this.s.orders(b.id).getMenuOrNull();
       if (menu) {
-        if (channel === "phone" && cfg.takeOrders !== false) ordering = menu;
+        // Phone and website chat both take orders end to end (owner can switch either off).
+        if (cfg.takeOrders !== false) ordering = menu;
         orderingLink = `/b/${b.slug}/order`;
       }
     }
@@ -202,9 +205,9 @@ Appointments
     }
     if (caps.ordering) {
       parts.push(`
-Taking food orders (pickup only, paid at pickup)
-- For each pizza you need the pizza, size and quantity; crust is hand-tossed unless they ask. Call update_order with the complete current order every time it changes; it validates items and returns real prices.
-- Only offer what's on the menu below. Get a first name for the order; caller ID gives you their number.
+Taking orders (pickup only, paid at pickup)
+- For each item you need the item and quantity, plus a size when the item has sizes; crust is hand-tossed unless they ask. Call update_order with the complete current order every time it changes; it validates items and returns real prices.
+- Only offer what's on the menu below. ${voice ? "Get a first name for the order; caller ID gives you their number." : "Get a first name and a phone number for the order (pass it as customer_phone) so the kitchen can reach them."}
 - Wait times come only from get_wait_time; never estimate one yourself.
 - When complete, read back the items, the total with tax and the ready time, and ask if that's correct. Call place_order only after a clear yes, passing the latest draft_version. Never say it's placed until place_order returns ok; then give the order number and ready time.
 
@@ -261,6 +264,7 @@ ${menuForPrompt(caps.ordering)}`);
           description: "Replace the caller's draft order with the complete current order. Returns validated items, prices, total with tax, problems, and the draft_version needed to place it.",
           input_schema: strictObject({
             customer_name: { type: ["string", "null"] },
+            customer_phone: { type: ["string", "null"], description: "Phone number for the order (website chat only; null on calls)." },
             order_notes: { type: ["string", "null"] },
             items: {
               type: "array",
@@ -455,6 +459,18 @@ ${menuForPrompt(caps.ordering)}`);
     }
   }
 
+  /** Some models (Gemini) occasionally answer a tool result with no words: say what actually happened. */
+  private emptyReplyFallback(s: AgentSession, round: number): string {
+    const last = round > 0 ? s.messages[s.messages.length - 2] : null;
+    const results = Array.isArray(last?.content) ? (last!.content as { type: string; content?: unknown }[]).filter((c) => c.type === "tool_result").map((c) => { try { return JSON.parse(String(c.content)) as Record<string, unknown>; } catch { return {}; } }) : [];
+    const placed = results.find((r) => r.ok && r.order_number);
+    if (placed && s.placed) return `You're all set${s.customerName ? `, ${s.customerName}` : ""}. Your order number is ${s.placed.number} and it'll be ready around ${s.placed.readyClock}. Thanks!`;
+    const booked = results.find((r) => r.ok && r.booked) as { booked?: { service: string; when: string } } | undefined;
+    if (booked?.booked) return `You're booked for ${booked.booked.service}, ${booked.booked.when}. See you then!`;
+    if (results.some((r) => r.ok) && s.messageTaken) return "Got it. I've passed that to the team and they'll get back to you.";
+    return "Sorry, could you repeat that?";
+  }
+
   private async runModel(s: AgentSession, b: BusinessProfile, caps: Capabilities): Promise<string> {
     const system = this.systemPrompt(b, s.channel, caps);
     const tools = this.tools(s.channel, caps);
@@ -463,7 +479,7 @@ ${menuForPrompt(caps.ordering)}`);
       s.messages.push({ role: "assistant", content: response.content as ContentBlock[] });
       if (response.stop_reason === "refusal") return "Sorry, I can't help with that. Is there anything else I can do for you?";
       const uses = response.content.filter((c): c is ToolUseBlock => c.type === "tool_use");
-      if (response.stop_reason !== "tool_use" || !uses.length) return textOf(response.content as ContentBlock[]) || "Sorry, could you repeat that?";
+      if (response.stop_reason !== "tool_use" || !uses.length) return textOf(response.content as ContentBlock[]) || this.emptyReplyFallback(s, round);
       const results: ToolResultBlockParam[] = uses.map((tu) => {
         let out: unknown;
         let isError = false;
@@ -555,19 +571,20 @@ ${menuForPrompt(caps.ordering)}`);
       case "update_order": {
         if (!caps.ordering) throw new AgentError(400, "Ordering isn't available.");
         if (s.placed) return { ok: false, error: `Order #${s.placed.number} is already placed. Changes need a staff member.` };
-        const inp = input as { customer_name: string | null; order_notes: string | null; items: { menu_item_id: string; size: string | null; crust: string | null; extra_toppings: string[]; quantity: number; notes: string | null }[] };
+        const inp = input as { customer_name: string | null; customer_phone?: string | null; order_notes: string | null; items: { menu_item_id: string; size: string | null; crust: string | null; extra_toppings: string[]; quantity: number; notes: string | null }[] };
         const lines: CartLineInput[] = (inp.items ?? []).map((i) => ({
           itemId: i.menu_item_id, size: (i.size ?? null) as CartLineInput["size"], crust: (i.crust ?? null) as CartLineInput["crust"],
           extraToppings: i.extra_toppings ?? [], quantity: i.quantity, notes: i.notes,
         }));
-        s.draft = { customerName: inp.customer_name?.trim() || null, lines, notes: inp.order_notes ?? null };
+        s.draft = { customerName: inp.customer_name?.trim() || null, phone: inp.customer_phone?.trim() || s.draft?.phone || null, lines, notes: inp.order_notes ?? null };
+        const missing = [...(s.draft.customerName ? [] : ["customer first name"]), ...(s.channel === "chat" && !s.draft.phone ? ["phone number"] : [])];
         s.draftVersion += 1;
         s.draftTurn = s.turn;
         if (!lines.length) return { ok: true, draft_version: s.draftVersion, items: [], note: "Order is empty." };
         const priced = priceCart(caps.ordering, lines);
         if (!priced.ok) return { ok: false, draft_version: s.draftVersion, problems: priced.errors };
         return {
-          ok: true, draft_version: s.draftVersion, customer_name: s.draft.customerName, missing: s.draft.customerName ? [] : ["customer first name"],
+          ok: true, draft_version: s.draftVersion, customer_name: s.draft.customerName, missing,
           items: priced.lines.map((l) => ({ description: l.label, quantity: l.quantity, notes: l.notes, line_total: formatCents(l.lineTotalCents) })),
           subtotal: formatCents(priced.subtotalCents), tax: formatCents(priced.taxCents), total_with_tax: formatCents(priced.totalCents),
         };
@@ -593,11 +610,13 @@ ${menuForPrompt(caps.ordering)}`);
         if (!s.draft || !s.draft.lines.length) return { ok: false, error: "There is no order to place yet." };
         if (version !== s.draftVersion) return { ok: false, error: `That is not the latest version of the order (latest is ${s.draftVersion}). Read the current order back and confirm again.` };
         if (!s.draft.customerName) return { ok: false, error: "Ask for the caller's first name first." };
+        const phone = s.channel === "phone" ? s.callerNumber : s.draft.phone ?? null;
+        if (s.channel === "chat" && !phone) return { ok: false, error: "Ask for a phone number for the order first." };
         if (s.draftTurn >= s.turn) return { ok: false, error: "The order changed during this turn. Read the updated order back and get a fresh confirmation." };
         if (!isClearConfirmation(s.lastUserText)) return { ok: false, error: "The caller has not clearly confirmed. Read the order back and ask them to confirm." };
         const res = this.s.orders(b.id).createOrder({
-          source: "phone", customerName: s.draft.customerName, phone: s.callerNumber, notes: s.draft.notes, lines: s.draft.lines,
-          idempotencyKey: `phone-${s.id}`, callId: s.id,
+          source: s.channel === "phone" ? "phone" : "web", customerName: s.draft.customerName, phone, notes: s.draft.notes, lines: s.draft.lines,
+          idempotencyKey: `${s.channel}-${s.id}`, callId: s.channel === "phone" ? s.id : null,
         });
         const readyClock = formatClock(res.order.quotedAt ?? res.quote.promisedAt, b.timezone);
         s.placed = { id: res.order.id, number: res.order.number, token: res.token, readyClock, waitMin: res.quote.waitMin };

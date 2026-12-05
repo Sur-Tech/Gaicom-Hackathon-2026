@@ -8,7 +8,13 @@ import { Platform } from "./platform";
 import { Workspace } from "./workspace";
 import { DocumentStore } from "./documents";
 import { AI } from "./ai/client";
+import { MemoryStore } from "./ai/memory";
+import { VoiceService } from "./ai/tts";
 import { OrderService } from "./restaurant/orders";
+import { WeatherService } from "./weather";
+import { Mailer } from "./mailer";
+import { Caller } from "./caller";
+import { Learning } from "./ai/learning";
 import { getSetting } from "./db";
 
 export interface ServicesOptions {
@@ -16,6 +22,14 @@ export interface ServicesOptions {
   ai: AI;
   uploadsDir: string;
   clock?: () => number;
+  /** Amicable's speaking voice (defaults to the keys in the environment). */
+  voice?: VoiceService;
+  /** Weather lookups (defaults to Open-Meteo over the network). */
+  weatherFetch?: typeof fetch;
+  /** Outgoing email (defaults to SMTP settings in the environment; unconfigured = drafts only). */
+  mailer?: Mailer;
+  /** Outbound calls (defaults to Twilio keys in the environment; unconfigured = no calls). */
+  caller?: Caller;
 }
 
 export class Services {
@@ -24,6 +38,15 @@ export class Services {
   readonly auth: Auth;
   readonly platform: Platform;
   readonly docs: DocumentStore;
+  /** What the AI assistant remembers about each person, per business. */
+  readonly memory: MemoryStore;
+  readonly voice: VoiceService;
+  /** Weather and the expected-crowd forecast (Open-Meteo, no key needed). */
+  readonly weather: WeatherService;
+  readonly mailer: Mailer;
+  /** What Amicable learns from the owner's habits and the business data. */
+  readonly learning: Learning;
+  readonly caller: Caller;
   readonly clock: () => number;
   /** "orders" (businessId, orderIds) whenever any restaurant's orders or plan change. */
   readonly events = new EventEmitter();
@@ -37,6 +60,12 @@ export class Services {
     this.auth = new Auth(this.db, this.clock);
     this.platform = new Platform(this.db, this.clock, () => this.ai.available);
     this.docs = new DocumentStore(this.db, opts.uploadsDir, this.ai, this.clock);
+    this.memory = new MemoryStore(this.db, this.ai, this.clock);
+    this.learning = new Learning(this.db, this.memory, this.clock);
+    this.voice = opts.voice ?? VoiceService.fromEnv(this.db, fetch, this.clock);
+    this.mailer = opts.mailer ?? Mailer.fromEnv();
+    this.caller = opts.caller ?? Caller.fromEnv();
+    this.weather = new WeatherService(this.db, this.platform, opts.weatherFetch ?? fetch, this.clock);
     this.platform.hooks = {
       toolIssues: (bid, toolId) => {
         if (toolId === "online_ordering" || toolId === "menu") {

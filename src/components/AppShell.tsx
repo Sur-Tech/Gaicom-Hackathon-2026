@@ -6,6 +6,11 @@ import { Menu as MenuIcon } from "lucide-react";
 import { api } from "../api";
 import { BizProvider, rememberBusiness, useBiz, useSession } from "../session";
 import { Icon, Spinner } from "./ui";
+import { BrandLogo } from "./BrandLogo";
+import { AmicableVoice } from "./AmicableVoice";
+import { Notifier } from "./Notifier";
+import { CommandBar } from "./CommandBar";
+import "../styles/workspace.css";
 
 const Dashboard = lazy(() => import("../pages/app/DashboardPage"));
 const Assistant = lazy(() => import("../pages/app/AssistantPage"));
@@ -25,13 +30,14 @@ const Receptionist = lazy(() => import("../pages/app/ReceptionistPage"));
 const Finance = lazy(() => import("../pages/app/FinancePage"));
 const InvoiceDetail = lazy(() => import("../pages/app/InvoiceDetailPage"));
 const Insights = lazy(() => import("../pages/app/InsightsPage"));
+const Overview = lazy(() => import("../pages/app/overview/OverviewPage"));
 const MenuManager = lazy(() => import("../pages/app/MenuPage"));
 const Kitchen = lazy(() => import("../pages/KitchenPage"));
 const Settings = lazy(() => import("../pages/app/SettingsPage"));
 
 // Browser-tab titles for each workspace section (the first path segment after /app).
 const PAGE_TITLES: Record<string, string> = {
-  "": "Dashboard", assistant: "AI Assistant", tools: "AI Tools", inbox: "Inbox", receptionist: "AI Receptionist", leads: "Lead Pipeline",
+  "": "Dashboard", overview: "Overview", assistant: "Amicable", tools: "AI Tools", inbox: "Inbox", receptionist: "AI Receptionist", leads: "Lead Pipeline",
   customers: "Customers", appointments: "Appointments", kitchen: "Kitchen Display", menu: "Menu", listings: "Listings", tasks: "Tasks & Reminders",
   documents: "Documents", write: "AI Writer", finance: "Finance", insights: "Analytics", settings: "My Business",
 };
@@ -44,12 +50,15 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
   const navigate = useNavigate();
   const any = (...ids: string[]) => ids.some(on);
   const restaurant = any("menu", "kitchen_display", "online_ordering");
+  // Real-estate pages aren't useful to a restaurant, even if those tools were turned on.
+  const isRestaurant = business.categories.includes("restaurant");
   const sections: { title: string | null; items: NavItem[] }[] = [
     {
       title: null,
       items: [
         { to: "/app", label: "Dashboard", icon: "LayoutDashboard", show: true, end: true },
-        { to: "/app/assistant", label: "AI Assistant", icon: "Bot", show: true },
+        { to: "/app/overview", label: "Overview", icon: "TrendingUp", show: true },
+        { to: "/app/assistant", label: "Amicable", icon: "Sparkles", show: true },
         { to: "/app/tools", label: "AI Tools", icon: "Grid3x3", show: true },
       ],
     },
@@ -58,7 +67,7 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
       items: [
         { to: "/app/inbox", label: "Inbox", icon: "Inbox", show: any("inbox", "web_chat", "ai_receptionist"), count: needsReply },
         { to: "/app/receptionist", label: "AI Receptionist", icon: "Phone", show: any("ai_receptionist", "web_chat") },
-        { to: "/app/leads", label: "Lead Pipeline", icon: "KanbanSquare", show: on("re_leads") },
+        { to: "/app/leads", label: "Lead Pipeline", icon: "KanbanSquare", show: on("re_leads") && !isRestaurant },
         { to: "/app/customers", label: "Customers", icon: "Users", show: any("customers", "re_leads") },
         { to: "/app/appointments", label: "Appointments", icon: "CalendarDays", show: on("appointments") },
       ],
@@ -73,7 +82,7 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
     {
       title: "Work",
       items: [
-        { to: "/app/listings", label: "Listings", icon: "House", show: on("re_listings") },
+        { to: "/app/listings", label: "Listings", icon: "House", show: on("re_listings") && !isRestaurant },
         { to: "/app/tasks", label: "Tasks & Reminders", icon: "CheckSquare", show: on("tasks") },
         { to: "/app/documents", label: "Documents", icon: "FileText", show: any("documents", "doc_generator", "form_assistant") },
         { to: "/app/write", label: "AI Writer", icon: "Mail", show: any("email_assistant", "marketing", "upsell") },
@@ -98,7 +107,7 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
 
   return (
     <aside className="sidebar" aria-label="Workspace navigation">
-      <a className="sb-brand" href="/app"><img className="brand-logo on-dark" src="/amicable-logo.png" alt="Amicable" /></a>
+      <a className="sb-brand" href="/app"><BrandLogo className="on-dark" /></a>
       <div className="biz-switch">
         <label className="sr-only" htmlFor="biz-switch">Business</label>
         <select id="biz-switch" value={business.id} onChange={(e) => switchTo(e.target.value)}>
@@ -130,7 +139,7 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
         <div className="sb-user">
           <span className="avatar">{(me?.user?.name ?? "?").split(" ").map((p) => p[0]).join("").slice(0, 2)}</span>
           <div className="grow"><b>{me?.user?.name}</b><span>{role}</span></div>
-          <button className="icon-btn" style={{ color: "#c9cad3" }} onClick={logout} aria-label="Sign out" title="Sign out"><Icon name="LogOut" size={17} /></button>
+          <button className="icon-btn" onClick={logout} aria-label="Sign out" title="Sign out"><Icon name="LogOut" size={17} /></button>
         </div>
       </div>
     </aside>
@@ -141,6 +150,7 @@ function Shell() {
   const { business, on, b } = useBiz();
   const [open, setOpen] = useState(false);
   const [needsReply, setNeedsReply] = useState(0);
+  const [refresh, setRefresh] = useState(0);
   const loc = useLocation();
   useEffect(() => setOpen(false), [loc.pathname]);
   useEffect(() => {
@@ -164,11 +174,12 @@ function Shell() {
           <button className="icon-btn" onClick={() => setOpen(true)} aria-label="Open navigation"><MenuIcon size={20} /></button>
           <b>{business.name}</b>
         </div>
-        {business.isDemo && <div className="demo-strip">Demo workspace with fictional sample data · Phone calls are simulated in the browser · No real messages or payments are sent</div>}
+        {business.isDemo && <div className="demo-strip">Demo workspace · sample data · nothing real is sent</div>}
         <main className="content" id="main">
           <Suspense fallback={<Spinner />}>
-            <Routes>
+            <Routes key={refresh}>
               <Route index element={<Dashboard />} />
+              <Route path="overview" element={<Overview />} />
               <Route path="assistant" element={<Assistant />} />
               <Route path="tools" element={<Tools />} />
               <Route path="documents" element={gate(["documents", "doc_generator", "form_assistant"], <Documents />)} />
@@ -195,6 +206,9 @@ function Shell() {
           </Suspense>
         </main>
       </div>
+      <AmicableVoice onChanged={() => setRefresh((n) => n + 1)} />
+      <Notifier />
+      <CommandBar />
     </div>
   );
 }

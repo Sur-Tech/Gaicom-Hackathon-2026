@@ -1,0 +1,127 @@
+/* ==================================================================
+   Dark glass for the whole app. Loaded last (see src/main.tsx).
+   Colours come only from theme.css: change them there, not here.
+   This file fixes the places in app.css / restaurant.css that assumed a light page
+   (fixed whites, dark text on dark tones) and gives panels the glass treatment.
+   ================================================================== */
+
+/* ---------- page: near-black with a red glow, plus two blurred red blobs ---------- */
+/* On <html>, so it covers the whole window even when a page is shorter than the screen. */
+html { background: var(--page-bg) fixed, var(--bg); }
+body, body.platform, .landing, .auth-split, .auth-wrap, .store {
+  background: transparent;
+  color: var(--text);
+}
+/* Glass only reads as glass with something behind it: two soft red blobs, fixed behind everything. */
+body::before, body::after {
+  content: ""; position: fixed; z-index: -1; pointer-events: none; border-radius: 50%; filter: blur(110px);
+}
+body::before { width: 46vw; height: 46vw; top: -14vw; right: -12vw; background: var(--blob); opacity: 0.16; }
+body::after { width: 38vw; height: 38vw; bottom: -16vw; left: 8vw; background: var(--blob-2); opacity: 0.35; }
+
+body.platform a { color: var(--accent-text); }
+body.platform a.b, body.platform a.sb-link, body.platform a.list-item { color: var(--text); }
+
+/* ---------- the glass recipe: cards, panels, sidebar, header, dropdowns, modals ---------- */
+.ui-card, .stat, .card, .tool-card, .quick-tool, .chat, .doc-paper, .auth-card, .kan-card, .pick, .my-tool {
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--glass-radius);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+.kan-card, .my-tool { border-radius: calc(var(--glass-radius) - 6px); box-shadow: none; }
+
+.sidebar {
+  background: var(--glass-bg);
+  border-right: 1px solid var(--glass-border);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  color: var(--text-2);
+}
+/* As a slide-out drawer (narrow screens, see app.css) it covers the page, so it needs solid glass to stay readable. */
+@media (max-width: 900px) {
+  .sidebar { background: linear-gradient(var(--glass-solid), var(--glass-solid)), var(--bg); border-right-color: var(--glass-border); }
+}
+.sb-link { color: var(--text-2) !important; }
+.sb-link:hover { background: var(--glass-bg-2); color: var(--text) !important; }
+.sb-link.active { background: var(--accent-soft); color: var(--text) !important; box-shadow: inset 3px 0 0 var(--accent); }
+.sb-link.active svg { color: var(--accent); }
+.sb-link .count, .avatar { background: var(--accent-fill); color: var(--on-accent); }
+.sb-section, .sb-user span { color: var(--text-3); }
+.sb-user b { color: var(--text); }
+.sb-foot { border-top-color: var(--line); }
+.biz-switch select { background: var(--glass-bg-2); color: var(--text); border-color: var(--line-2); }
+
+.topline, .lp-nav {
+  background: var(--glass-solid); color: var(--text); border-bottom: 1px solid var(--glass-border);
+  backdrop-filter: blur(var(--glass-blur)); -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+.topline .icon-btn { color: var(--text); }
+
+.ui-modal-backdrop, .shell.nav-open::after { background: var(--backdrop); }
+.ui-modal, .ui-modal-head {
+  background: var(--glass-solid);
+  backdrop-filter: blur(var(--glass-blur)); -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+.ui-modal { border: 1px solid var(--glass-border); border-radius: var(--glass-radius); box-shadow: var(--glass-shadow); }
+.ui-modal-head { border-bottom-color: var(--line); }
+
+/* ---------- buttons, chips, inputs ---------- */
+.b { background: var(--glass-bg-2); border-color: var(--line-2); color: var(--text); }
+.b:hover { background: var(--accent-soft); border-color: var(--glass-border); }
+.b-primary, .b-olive { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent) !important; }
+.b-primary:hover, .b-olive:hover { background: var(--accent-fill-hover); border-color: var(--accent-fill-hover); }
+.b-ghost { background: transparent; border-color: transparent; }
+.b:focus-visible, .icon-btn:focus-visible, .in:focus-visible, .input:focus, .textarea:focus, .btn:focus-visible, .seg button:focus-visible {
+  outline: 3px solid var(--accent); outline-offset: 1px;
+}
+.chip { background: var(--glass-bg); border-color: var(--line-2); color: var(--text-2); }
+.chip[aria-pressed="true"] { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
+.pick[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 3px var(--accent-soft); }
+.pick[aria-pressed="true"] .ic { background: var(--accent-fill); color: var(--on-accent); }
+
+.in, .input, .textarea, select.in, .stepper button, .seg button {
+  background: var(--glass-bg-2); color: var(--text); border-color: var(--line-2);
+}
+.in::placeholder, .input::placeholder, .textarea::placeholder { color: var(--text-3); }
+.seg button[aria-pressed="true"], .seg button.on { background: var(--accent-fill); color: var(--on-accent); }
+
+/* restaurant.css buttons: light fills get dark text; dark ones become glass */
+.btn-primary { background: var(--accent-fill); color: var(--on-accent); }
+.btn-primary:hover { background: var(--accent-fill-hover); }
+.btn-dark { background: var(--glass-bg-2); color: var(--text); border: 1px solid var(--line-2); }
+.btn-green, .btn-amber, .btn-blue { color: var(--bg); }
+
+/* ---------- messages, notes, alerts ---------- */
+.msg.me, .bubble.caller { background: var(--accent-fill); color: var(--on-accent); }
+.msg.ai { background: var(--glass-bg-2); color: var(--text); }
+.note-info, .alert-info { background: var(--info-soft); border-color: var(--info-soft); color: var(--info); }
+.note-ok { background: var(--ok-soft); border-color: var(--ok-soft); color: var(--ok); }
+.note-warn, .alert-warn { background: var(--warn-soft); border-color: var(--warn-soft); color: var(--warn); }
+.note-error, .alert-error { background: var(--danger-soft); border-color: var(--danger-soft); color: var(--danger); }
+.demo-strip { background: var(--accent-soft); border-bottom-color: var(--glass-border); color: var(--accent-text); }
+.upsell { background: var(--warn-soft); border-color: var(--warn); }
+.times .promise { background: var(--accent-soft); }
+
+/* ---------- kitchen screen and phone simulator ---------- */
+.kds-head, .handset {
+  background: var(--glass-solid); color: var(--text); border: 1px solid var(--glass-border);
+  backdrop-filter: blur(var(--glass-blur)); -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+.kds-head { border-width: 0 0 1px; }
+.kds-head .stat small, .handset .who small, .handset label.check { color: var(--text-2); }
+.kds-head .ctl { background: var(--glass-bg-2); }
+.kds-head .ctl button, .handset .mic { background: var(--glass-bg-2); color: var(--text); }
+.handset .input { background: var(--glass-bg-2); border-color: var(--line-2); color: var(--text); }
+.handset .interim { color: var(--text-2); }
+@keyframes pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+  70% { box-shadow: 0 0 0 22px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+/* ---------- sign-in: keep Google's white button readable (dark text on white, per Google's guidelines) ---------- */
+.auth-form .b-google { background: #fff; color: #1f1f1f; }
+.auth-form .b-google:hover { background: #f2f2f2; color: #1f1f1f; }

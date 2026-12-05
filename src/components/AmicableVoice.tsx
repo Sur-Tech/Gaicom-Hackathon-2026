@@ -1,0 +1,507 @@
+// "Talk to Amicable": the floating button on every app page and its hands-free voice panel.
+// Listen → send after a short silence → think → speak → listen, until "stop" / "that's all" /
+// "bye Amicable" or the stop button. With the wake word on, saying "Amicable" (or "Hey
+// Amicable, show me the kitchen") starts a conversation from any page, like Siri.
+// Replies use a natural voice made on the server (your cloned voice, or Groq's), falling back
+// to the browser's voice. Actions Amicable takes show up right away, with a toast.
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { Ear, EarOff, Mic, Send, Square, Upload, X } from "lucide-react";
+import { api, upload } from "../api";
+import { useBiz, useSession } from "../session";
+import { DEFAULT_RATE, canPlaySound, englishVoices, pickVoice, setVoicePrefs, speakable, ttsAvailable, useHandsFree, voicePrefs, SpeechRecognitionImpl, type TalkPhase } from "../voice";
+import "../styles/memory.css";
+import "../styles/amicable-voice.css";
+import { notify } from "../notify";
+import { SmartChips } from "./SmartChips";
+
+interface Action { kind: string; label: string; link?: string; undo?: { kind: string; id: string; available?: boolean } }
+interface Reply { sessionId: string; reply: string; actions?: Action[] }
+interface Toast { id: number; text: string; undo?: Action["undo"] }
+/** The command bar (Ctrl+K) asks Amicable through these events. */
+export const ASK_EVENT = "amicable:ask";
+export const LISTEN_EVENT = "amicable:listen";
+const HINT_KEY = "amicable.hint.seen";
+export interface VoiceStatus {
+  provider: "elevenlabs" | "groq" | "browser";
+  cloned: { name: string; clonedAt: number | null } | null;
+  canClone: boolean;
+  persona: string;
+  note: string | null;
+}
+
+const LABEL: Record<TalkPhase, string> = { idle: "Ready", listening: "Listening…", thinking: "Thinking…", speaking: "Speaking" };
+const WAKE_KEY = "amicable.wake";
+const PREFS_EVENT = "amicable:voice-prefs";
+// On unless the person switched it off.
+const wakeOn = () => typeof localStorage !== "undefined" && localStorage.getItem(WAKE_KEY) !== "0";
+const ACKS = ["Yeah?", "Hey, what's up?", "Yep, I'm here.", "What's up?"];
+function setWake(on: boolean) {
+  localStorage.setItem(WAKE_KEY, on ? "1" : "0");
+  window.dispatchEvent(new Event(PREFS_EVENT));
+}
+
+/** Natural-voice audio for one piece of text from the server, or null for the browser voice. */
+/** The draft (email, call message) in a reply: shown on screen, never read aloud. */
+function draftOf(reply: string): string | null {
+  const m = /```[a-z]*\n?([\s\S]*?)```/.exec(reply ?? "");
+  return m ? m[1].trim() : null;
+}
+
+async function fetchVoice(url: string, text: string, around: { prev?: string; next?: string } = {}): Promise<Blob | null> {
+  const res = await fetch(url, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, ...around }) });
+  if (res.status !== 200) return null;
+  const blob = await res.blob();
+  return blob.size > 100 ? blob : null;
+}
+
+/** The animated orb: breathing when idle, rippling while listening, spinning while thinking, pulsing with bars while speaking. */
+export function AmicableOrb({ phase, size = 64, dozing = false }: { phase: TalkPhase; size?: number; dozing?: boolean }) {
+  return (
+    <span className={`amv-orb amv-${phase}${dozing ? " amv-dozing" : ""}`} style={{ width: size, height: size }} aria-hidden="true">
+      <span className="amv-core" />
+      <span className="amv-bars">{[0, 1, 2, 3, 4].map((i) => <i key={i} />)}</span>
+    </span>
+  );
+}
+
+export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
+  const { b, business } = useBiz();
+  const nav = useNavigate();
+  const loc = useLocation();
+  const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [wake, setWakeState] = useState(wakeOn);
+  const [status, setStatus] = useState<VoiceStatus | null>(null);
+  const key = `amicable.voice.${business.id}`;
+  const sid = useRef<string | null>(sessionStorage.getItem(key));
+  const where = useRef(loc.pathname);
+  where.current = loc.pathname;
+
+  // Voice status, and stay in sync with the Settings page.
+  useEffect(() => {
+    const load = () => {
+      setWakeState(wakeOn());
+      api<VoiceStatus>(b("/voice")).then(setStatus).catch(() => setStatus(null));
+    };
+    load();
+    window.addEventListener(PREFS_EVENT, load);
+    return () => window.removeEventListener(PREFS_EVENT, load);
+  }, [b]);
+
+  const toast = (text: string, undo?: Action["undo"]) => {
+    const id = Date.now() + Math.random();
+    setToasts((t) => [...t.slice(-2), { id, text, undo }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), undo ? 9000 : 4500);
+  };
+  const undoToast = async (t: Toast) => {
+    setToasts((x) => x.filter((y) => y.id !== t.id));
+    try {
+      const r = await api<{ said: string }>(b("/amicable/undo"), { body: t.undo });
+      toast(`Undone. ${r.said}`);
+      onChanged();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Couldn't undo that.");
+    }
+  };
+  const [hint, setHint] = useState(() => typeof localStorage !== "undefined" && !localStorage.getItem(HINT_KEY));
+  const seen = () => { setHint(false); localStorage.setItem(HINT_KEY, "1"); };
+  const [chipKey, setChipKey] = useState(0);
+  const keep = (id: string) => {
+    sid.current = id;
+    sessionStorage.setItem(key, id);
+  };
+
+  const ask = async (text: string) => {
+    let r: Reply;
+    const started = Date.now();
+    try {
+      r = await api<Reply>(b("/assistant"), { body: { sessionId: sid.current, text, mode: "voice" } });
+      // A long task finished while the owner looked elsewhere: tell them.
+      if (Date.now() - started > 8000 && document.hidden) notify("amicable", "Amicable is done", r.reply.split("```")[0].slice(0, 140));
+    } catch (e) {
+      const m = e instanceof Error ? e.message : "";
+      // The free AI tier allows only so many words a minute; say so kindly instead of reading an error.
+      if (/respond properly|too many|try again/i.test(m)) return "I'm a little swamped right now. Give me about twenty seconds, then say that again.";
+      if (/still working/i.test(m)) return null;
+      throw e;
+    }
+    keep(r.sessionId);
+    for (const a of r.actions ?? []) {
+      if (a.kind === "navigate" && a.link) {
+        nav(a.link);
+        continue;
+      }
+      toast(a.label, a.undo);
+      if (a.kind === "menu" || a.kind === "order") {
+        // Show the change: go to the page it happened on, or refresh it if we're already there.
+        const path = a.link?.split("?")[0];
+        if (path && where.current !== path) nav(a.link!);
+        else if (a.kind === "menu") onChanged();
+      } else onChanged();
+    }
+    setChipKey((k) => k + 1);
+    return r.reply;
+  };
+  const natural = !!status && status.provider !== "browser";
+  const talk = useHandsFree(ask, {
+    fetchAudio: natural ? (text, around) => fetchVoice(b("/tts"), text, around) : undefined,
+    wake,
+    onWake: () => setOpen(true),
+    ackLine: () => ACKS[Math.floor(Math.random() * ACKS.length)],
+  });
+  // Warm the short replies in the natural voice so the wake-up answer is instant.
+  useEffect(() => {
+    if (!natural) return;
+    for (const line of ACKS) void fetchVoice(b("/tts"), line).catch(() => null);
+  }, [natural, b]);
+  const [soundOk, setSoundOk] = useState(canPlaySound);
+  useEffect(() => {
+    if (soundOk) return;
+    const ok = () => setSoundOk(true);
+    window.addEventListener("pointerdown", ok, { once: true });
+    window.addEventListener("keydown", ok, { once: true });
+    return () => { window.removeEventListener("pointerdown", ok); window.removeEventListener("keydown", ok); };
+  }, [soundOk]);
+
+  const greet = async () => {
+    const r = await api<Reply>(b("/assistant/greeting"), { body: { sessionId: sid.current } });
+    keep(r.sessionId);
+    return r.reply;
+  };
+
+  const begin = () => {
+    seen();
+    setOpen(true);
+    if (talk.canListen && talk.phase === "idle") void talk.start(greet);
+  };
+  const close = () => {
+    talk.stop();
+    setOpen(false);
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const t = typed.trim();
+    if (!t) return;
+    setTyped("");
+    void talk.send(t);
+  };
+
+  // The command bar: typed requests go straight to Amicable, the mic starts listening.
+  const sendRef = useRef(talk.send);
+  sendRef.current = talk.send;
+  const beginRef = useRef(begin);
+  beginRef.current = begin;
+  useEffect(() => {
+    const onAsk = (e: Event) => { seen(); setOpen(true); void sendRef.current(String((e as CustomEvent<string>).detail ?? "")); };
+    const onListen = () => beginRef.current();
+    window.addEventListener(ASK_EVENT, onAsk);
+    window.addEventListener(LISTEN_EVENT, onListen);
+    return () => { window.removeEventListener(ASK_EVENT, onAsk); window.removeEventListener(LISTEN_EVENT, onListen); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Escape ends the conversation.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const live = talk.phase !== "idle";
+  const fabText = open ? (live ? LABEL[talk.phase] : "Close") : talk.dozing ? "Say “Hey Amicable”" : "Amicable";
+  return (
+    <>
+      <div className={`amv-glow${live ? ` on amv-g-${talk.phase}` : ""}`} aria-hidden="true"><i /><i /></div>
+      <div className="amv-toasts" role="status" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} className="amv-toast">
+            <span className="amv-tick" aria-hidden="true">✓</span>{t.text}
+            {t.undo && <button type="button" className="b b-sm b-ghost" style={{ marginLeft: 8, pointerEvents: "auto" }} onClick={() => void undoToast(t)}>Undo</button>}
+          </div>
+        ))}
+      </div>
+
+      {open && (
+        <section className="amv-panel" aria-label="Talk to Amicable">
+          <header className="amv-head">
+            <AmicableOrb phase={talk.phase} size={40} dozing={talk.dozing} />
+            <div className="amv-title">
+              <b>Amicable</b>
+              <span className={`amv-state amv-s-${talk.phase}`}>{talk.canListen ? (talk.dozing && !live ? "Waiting for “Amicable”" : LABEL[talk.phase]) : "Typing mode"}</span>
+            </div>
+            {talk.canListen && (
+              <button className={`icon-btn amv-wake${wake ? " on" : ""}`} onClick={() => setWake(!wake)} aria-pressed={wake} title={wake ? "Wake word on: say “Amicable” any time" : "Turn on the wake word"} aria-label="Wake word">
+                {wake ? <Ear size={16} /> : <EarOff size={16} />}
+              </button>
+            )}
+            <button className="icon-btn" onClick={close} aria-label="Close Amicable"><X size={16} /></button>
+          </header>
+
+          <div className="amv-captions" aria-live="polite">
+            {!talk.heard && !talk.reply && (
+              <p className="amv-hint">
+                {talk.canListen ? <>Just talk. Try <q>How's today going?</q>, <q>Show me the kitchen</q> or <q>Take the garlic knots off the menu</q>. Say <q>that's all</q> when you're done.{wake ? <> Any time, just say <q>Amicable</q>.</> : null}</> : "Ask me anything about the business, or tell me what to open or change."}
+              </p>
+            )}
+            {!live && <SmartChips onPick={(p) => void talk.send(p)} refreshKey={chipKey} />}
+            {talk.heard && <p className="amv-you"><span>You</span>{talk.heard}</p>}
+            {talk.reply && (
+              <p className="amv-ami">
+                <span>Amicable</span>
+                {talk.saying ? <Spoken text={talk.reply} current={talk.saying} /> : speakable(talk.reply)}
+              </p>
+            )}
+            {draftOf(talk.reply) && <pre className="amv-draft" aria-label="Draft">{draftOf(talk.reply)}</pre>}
+            {talk.phase === "thinking" && <p className="amv-dots" aria-label="Thinking"><i /><i /><i /></p>}
+          </div>
+
+          {talk.error && <p className="amv-error" role="alert">{talk.error}</p>}
+          {!talk.canListen && <p className="amv-note">Voice isn't supported in this browser (try Chrome or Edge), so type instead.</p>}
+
+          <form className="amv-type" onSubmit={submit}>
+            <label className="sr-only" htmlFor="amv-in">Type to Amicable</label>
+            <input id="amv-in" className="in" placeholder={live ? "Or type here…" : "Type a message…"} value={typed} onChange={(e) => setTyped(e.target.value)} maxLength={4000} />
+            <button className="b b-sm" disabled={!typed.trim()} aria-label="Send"><Send size={15} /></button>
+          </form>
+
+          {talk.canListen && (
+            live ? (
+              <button className="amv-big stop" onClick={talk.stop}><Square size={14} /> Stop talking</button>
+            ) : (
+              <button className="amv-big" onClick={() => void talk.start(talk.reply ? undefined : greet)}><Mic size={15} /> Talk to Amicable</button>
+            )
+          )}
+        </section>
+      )}
+
+      {hint && !open && (
+        <div className="first-hint" role="note">
+          <span>Tap here (or press <kbd className="k">Ctrl K</kbd>) and just ask. Amicable runs the business with you.</span>
+          <button type="button" onClick={seen} aria-label="Got it"><X size={14} /></button>
+        </div>
+      )}
+      <button className={`amv-fab${open ? " open" : ""}${live ? " live" : ""}${talk.dozing && !live ? " dozing" : ""}`} onClick={() => (open ? close() : begin())} aria-label={open ? "Close Amicable" : "Talk to Amicable"} aria-expanded={open}>
+        <AmicableOrb phase={talk.phase} size={30} dozing={talk.dozing} />
+        <span>{fabText}</span>
+        {talk.dozing && !soundOk && !live && <em className="amv-fab-tip">click anywhere once so I can talk</em>}
+      </button>
+    </>
+  );
+}
+
+/** The reply with the sentence being spoken right now highlighted. */
+function Spoken({ text, current }: { text: string; current: string }) {
+  const all = speakable(text);
+  const at = all.indexOf(current);
+  if (at < 0) return <>{all}</>;
+  return <>{all.slice(0, at)}<mark>{current}</mark>{all.slice(at + current.length)}</>;
+}
+
+const PROVIDER: Record<VoiceStatus["provider"], string> = {
+  elevenlabs: "Your own voice (cloned)",
+  groq: "Natural voice (Groq Orpheus)",
+  browser: "Browser voice",
+};
+const READ_ALOUD = "Hi, I'm Amicable, the right-hand at our restaurant. Let me tell you how today's going. We've got a few orders in the oven, two waiting on the pickup shelf, and the lunch rush is right around the corner. Honestly? That's my favorite part of the day. Want me to open the kitchen, or should we check on this week's sales first? Either way, I've got you.";
+
+/** Amicable's voice, personality and wake word. Shown in Settings. */
+export function VoiceSettings() {
+  const { b } = useBiz();
+  const [status, setStatus] = useState<VoiceStatus | null>(null);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>(() => englishVoices());
+  const [prefs, setPrefs] = useState(voicePrefs);
+  const [wake, setWakeState] = useState(wakeOn);
+  const [persona, setPersona] = useState("");
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const preview = useHandsFree(async () => null, { fetchAudio: status && status.provider !== "browser" ? (t) => fetchVoice(b("/tts"), t) : undefined });
+
+  useEffect(() => {
+    api<VoiceStatus>(b("/voice")).then((s) => { setStatus(s); setPersona(s.persona); }).catch(() => undefined);
+  }, [b]);
+  useEffect(() => {
+    if (!ttsAvailable) return;
+    const load = () => setVoices(englishVoices());
+    load();
+    window.speechSynthesis.addEventListener("voiceschanged", load);
+    return () => window.speechSynthesis.removeEventListener("voiceschanged", load);
+  }, []);
+
+  const changed = (s: VoiceStatus) => {
+    setStatus(s);
+    window.dispatchEvent(new Event(PREFS_EVENT));
+  };
+  const update = (p: { name?: string | null; rate?: number }) => {
+    setVoicePrefs(p);
+    setPrefs(voicePrefs());
+  };
+  const savePersona = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      changed(await api<VoiceStatus>(b("/voice/persona"), { method: "PUT", body: { persona } }));
+      setMsg({ ok: true, text: "Personality saved. Amicable uses it from the next message." });
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof Error ? e.message : "Couldn't save." });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const best = pickVoice();
+
+  return (
+    <div className="amv-settings">
+      <div className="amv-set-status">
+        <span>Speaking with</span>
+        <b>{status ? PROVIDER[status.provider] : "…"}</b>
+        {status?.cloned && <span className="muted">{status.cloned.name}</span>}
+      </div>
+      {status?.note && <p className="amv-set-note">{status.note}</p>}
+      <div className="amv-set-row">
+        <button type="button" className="b b-sm" onClick={() => preview.preview("Hey, it's Amicable. This is how I'll sound when we talk.")}>Play a sample</button>
+      </div>
+
+      <CloneVoice status={status} onDone={changed} />
+
+      <label>
+        <span>Personality <small className="muted">(how Amicable should come across, in your words)</small></span>
+        <textarea className="in" rows={3} maxLength={600} value={persona} onChange={(e) => setPersona(e.target.value)}
+          placeholder="e.g. Talks like a laid-back Jersey shore pizza guy. Calls me boss. Short and funny, hypes up good days." />
+      </label>
+      <div className="amv-set-row">
+        <button type="button" className="b b-sm" disabled={busy || persona === (status?.persona ?? "")} onClick={() => void savePersona()}>Save personality</button>
+      </div>
+
+      {SpeechRecognitionImpl && (
+        <label className="mem-switch">
+          <input type="checkbox" role="switch" checked={wake} onChange={(e) => { setWake(e.target.checked); setWakeState(e.target.checked); }} />
+          <span className="mem-track" aria-hidden="true"><i /></span>
+          <span>Wake word: say <b>“Amicable”</b> any time this tab is open</span>
+        </label>
+      )}
+      {wake && <p className="amv-set-note">While it's on, the browser listens for the name (its speech service hears the audio). Turn it off when you don't need it.</p>}
+
+      {status?.provider === "browser" && ttsAvailable && (
+        <label>
+          <span>Browser voice</span>
+          <select className="in" value={prefs.name ?? ""} onChange={(e) => update({ name: e.target.value || null })}>
+            <option value="">Best available{best && !prefs.name ? ` (${best.name})` : ""}</option>
+            {voices.map((v) => <option key={v.name} value={v.name}>{v.name} · {v.lang}</option>)}
+          </select>
+        </label>
+      )}
+      <label>
+        <span>Speed · {prefs.rate.toFixed(2)}×</span>
+        <input type="range" min={0.7} max={1.5} step={0.05} value={prefs.rate} onChange={(e) => update({ rate: Number(e.target.value) })} />
+      </label>
+      {prefs.rate !== DEFAULT_RATE && <div className="amv-set-row"><button type="button" className="b b-sm b-ghost" onClick={() => update({ rate: DEFAULT_RATE })}>Reset speed</button></div>}
+      {msg && <p className={msg.ok ? "amv-set-ok" : "amv-error"} role="status">{msg.text}</p>}
+    </div>
+  );
+}
+
+/** Record (or upload) about a minute of your voice and clone it for Amicable. */
+function CloneVoice({ status, onDone }: { status: VoiceStatus | null; onDone: (s: VoiceStatus) => void }) {
+  const { b } = useBiz();
+  const { me } = useSession();
+  const [rec, setRec] = useState<MediaRecorder | null>(null);
+  const [secs, setSecs] = useState(0);
+  const [sample, setSample] = useState<File | null>(null);
+  const [consent, setConsent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const fileIn = useRef<HTMLInputElement>(null);
+
+  useEffect(() => () => { if (timer.current) clearInterval(timer.current); }, []);
+  if (!status) return null;
+  if (!status.canClone) {
+    return <p className="amv-set-note">Want Amicable to talk in <b>your</b> voice? Add an <code>ELEVENLABS_API_KEY</code> to the server's <code>.env</code> and restart, and a voice recorder appears here.</p>;
+  }
+
+  const startRec = async () => {
+    setMsg(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      const r = new MediaRecorder(stream);
+      const parts: Blob[] = [];
+      r.ondataavailable = (e) => parts.push(e.data);
+      r.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const type = r.mimeType || "audio/webm";
+        setSample(new File(parts, `voice-sample.${type.includes("mp4") ? "m4a" : "webm"}`, { type }));
+      };
+      r.start();
+      setRec(r);
+      setSecs(0);
+      timer.current = setInterval(() => setSecs((s) => {
+        if (s + 1 >= 90) { r.stop(); setRec(null); if (timer.current) clearInterval(timer.current); }
+        return s + 1;
+      }), 1000);
+    } catch {
+      setMsg({ ok: false, text: "Couldn't use the microphone. Allow it in the address bar, or upload a recording instead." });
+    }
+  };
+  const stopRec = () => {
+    rec?.stop();
+    setRec(null);
+    if (timer.current) clearInterval(timer.current);
+  };
+  const send = async () => {
+    if (!sample) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const s = await upload<VoiceStatus>(b("/voice/clone"), sample, { name: `${me?.user?.name ?? "Owner"}'s voice`, consent: consent ? "yes" : "no" });
+      onDone(s);
+      setSample(null);
+      setMsg({ ok: true, text: "Done! Amicable now talks in your voice. Hit “Play a sample” to hear it." });
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof Error ? e.message : "Cloning didn't work." });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async () => {
+    if (!confirm("Stop using the cloned voice and delete it?")) return;
+    setBusy(true);
+    try { onDone(await api<VoiceStatus>(b("/voice/clone"), { method: "DELETE" })); } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="amv-clone">
+      <b>{status.cloned ? "Your voice is set up" : "Use your own voice"}</b>
+      {!status.cloned && (
+        <>
+          <p className="amv-set-note">Record 30 to 90 seconds in a quiet room, reading this out loud naturally:</p>
+          <blockquote className="amv-read">{READ_ALOUD}</blockquote>
+        </>
+      )}
+      <div className="amv-set-row">
+        {rec ? (
+          <button type="button" className="b b-sm amv-recording" onClick={stopRec}><Square size={13} /> Stop · {secs}s</button>
+        ) : (
+          <button type="button" className="b b-sm" onClick={() => void startRec()} disabled={busy}><Mic size={14} /> {status.cloned ? "Re-record" : "Record"}</button>
+        )}
+        <button type="button" className="b b-sm b-ghost" onClick={() => fileIn.current?.click()} disabled={busy || !!rec}><Upload size={14} /> Upload a file</button>
+        <input ref={fileIn} type="file" accept="audio/*" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) setSample(f); e.target.value = ""; }} />
+        {status.cloned && <button type="button" className="b b-sm b-ghost" onClick={() => void remove()} disabled={busy}>Remove</button>}
+      </div>
+      {sample && (
+        <div className="amv-sample">
+          <audio controls src={URL.createObjectURL(sample)} />
+          <label className="amv-consent">
+            <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+            <span>This is my voice (or I have the speaker's permission), and I'm OK with it being sent to ElevenLabs to create the clone.</span>
+          </label>
+          <button type="button" className="amv-big" disabled={!consent || busy} onClick={() => void send()}>{busy ? "Cloning…" : "Make this Amicable's voice"}</button>
+        </div>
+      )}
+      {msg && <p className={msg.ok ? "amv-set-ok" : "amv-error"} role="status">{msg.text}</p>}
+    </div>
+  );
+}

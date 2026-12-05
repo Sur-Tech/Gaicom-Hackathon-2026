@@ -134,7 +134,24 @@ export class Auth {
     });
   }
 
+  /**
+   * With SESSION_SECRET set (serverless hosting, where each instance has its own database),
+   * the session is a signed cookie any instance can check without a database row.
+   */
+  private secret(): string | null {
+    const s = process.env.SESSION_SECRET?.trim();
+    return s && s.length >= 16 ? s : null;
+  }
+  private sign(payload: string, secret: string) {
+    return crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  }
+
   createSession(userId: string): string {
+    const secret = this.secret();
+    if (secret) {
+      const payload = Buffer.from(JSON.stringify({ u: userId, e: this.clock() + SESSION_TTL_MS })).toString("base64url");
+      return `v1.${payload}.${this.sign(payload, secret)}`;
+    }
     const token = crypto.randomBytes(32).toString("base64url");
     const now = this.clock();
     this.db.prepare("DELETE FROM sessions WHERE user_id = ? AND expires_at < ?").run(userId, now);
@@ -143,7 +160,20 @@ export class Auth {
   }
 
   userForToken(token: string | undefined): SessionUser | null {
-    if (!token || token.length > 100) return null;
+    if (!token || token.length > 400) return null;
+    const secret = this.secret();
+    if (token.startsWith("v1.")) {
+      const [, payload, sig] = token.split(".");
+      if (!secret || !payload || !sig) return null;
+      const want = Buffer.from(this.sign(payload, secret));
+      const got = Buffer.from(sig);
+      if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) return null;
+      let claims: { u?: string; e?: number };
+      try { claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")); } catch { return null; }
+      if (!claims.u || !claims.e || claims.e < this.clock()) return null;
+      return (this.db.prepare("SELECT id, email, name FROM users WHERE id = ?").get(claims.u) as SessionUser | undefined) ?? null;
+    }
+    if (token.length > 100) return null;
     const row = this.db
       .prepare("SELECT u.id, u.email, u.name, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?")
       .get(tokenHash(token)) as (SessionUser & { expires_at: number }) | undefined;

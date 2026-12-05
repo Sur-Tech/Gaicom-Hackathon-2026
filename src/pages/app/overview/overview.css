@@ -1,0 +1,67 @@
+/* Overview dashboard (adapted from TailAdmin, MIT: see LICENSE-TailAdmin.md).
+   Tailwind v4 is used here only, and loaded only with this page:
+   - no Preflight (Tailwind's reset), so the rest of the app keeps its own styles;
+   - classes are generated only from this folder (source(none) + @source), so no utility
+     leaks onto class names used elsewhere;
+   - every colour token below points at src/styles/theme.css. Change colours there. */
+@layer theme, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "./";
+
+@theme inline {
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-text: var(--accent-text);
+  --color-accent-fill: var(--accent-fill);
+  --color-accent-fill-hover: var(--accent-fill-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-on-accent: var(--on-accent);
+  --color-fg: var(--text);
+  --color-fg-2: var(--text-2);
+  --color-fg-3: var(--text-3);
+  --color-line: var(--line);
+  --color-line-2: var(--line-2);
+  --color-glass: var(--glass-bg);
+  --color-glass-2: var(--glass-bg-2);
+  --color-glass-border: var(--glass-border);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --radius-glass: var(--glass-radius);
+  --shadow-glass: var(--glass-shadow);
+  --font-sans: var(--font);
+  --font-display: var(--font-display);
+  --text-title-sm: 30px;
+  --text-title-sm--line-height: 38px;
+}
+
+/* TailAdmin's card, in glass: background, blur, red-tinted edge, radius and shadow from theme.css */
+@utility glass-card {
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  border: 1px solid var(--glass-border);
+  border-radius: var(--glass-radius);
+  box-shadow: var(--glass-shadow);
+}
+
+/* ApexCharts tooltips and menus are built outside React: give them the glass look too. */
+@layer components {
+  .ov .apexcharts-tooltip.apexcharts-theme-dark {
+    background: var(--glass-solid);
+    border: 1px solid var(--glass-border);
+    border-radius: 12px;
+    box-shadow: var(--glass-shadow);
+    backdrop-filter: blur(var(--glass-blur));
+    -webkit-backdrop-filter: blur(var(--glass-blur));
+    color: var(--text);
+  }
+  .ov .apexcharts-tooltip.apexcharts-theme-dark .apexcharts-tooltip-title {
+    background: transparent;
+    border-bottom: 1px solid var(--line);
+    color: var(--text-2);
+  }
+  .ov .apexcharts-text, .ov .apexcharts-legend-text { fill: var(--chart-label); color: var(--chart-label) !important; }
+}

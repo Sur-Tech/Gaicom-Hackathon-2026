@@ -213,6 +213,21 @@ describe("phone receptionist tools (server-enforced rules, no model needed)", ()
     expect(run(sess, "place_order", { draft_version: d.draft_version }).error).toMatch(/first name/);
   });
 
+  it("takes orders end to end in website chat too, asking for a phone number", () => {
+    expect(agent.capabilities(ctx.business, "chat").ordering).not.toBeNull();
+    const sess = agent._testSession(ctx.bid, "chat");
+    const d = run(sess, "update_order", draft());
+    expect(d.missing).toEqual(["phone number"]);
+    sess.turn = 1;
+    sess.lastUserText = "yes";
+    expect(run(sess, "place_order", { draft_version: d.draft_version }).error).toMatch(/phone number/);
+    const d2 = run(sess, "update_order", { ...draft(), customer_phone: "555-010-2233" });
+    sess.turn = 2;
+    sess.lastUserText = "yes that's right";
+    expect(run(sess, "place_order", { draft_version: d2.draft_version }).ok).toBe(true);
+    expect(ctx.db.prepare("SELECT source, phone, customer_name FROM orders").all()).toEqual([{ source: "web", phone: "+15550102233", customer_name: "Gus" }]);
+  });
+
   it("only offers order tools when the restaurant takes phone orders", () => {
     expect(caps().ordering).not.toBeNull();
     ctx.s.platform.configureTool(ctx.bid, "ai_receptionist", { takeOrders: false });
