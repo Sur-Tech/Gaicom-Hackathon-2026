@@ -108,6 +108,7 @@ describe("make_call", () => {
     expect(first.reply).toMatch(/^That's 2 .*Pepperoni.* for John, \$\d+\.\d\d with tax\. Should I send it to the kitchen\?/);
     expect(env.s.db.prepare("SELECT COUNT(*) AS n FROM orders").get()).toEqual({ n: 0 });
     const yes = await a.chat(r.user.id, "Sam", r.business.id, first.sessionId, "yes", "voice");
+    expect(yes.reply).toMatch(/^Done\. Order \d+ for John is in the kitchen, ready around \d{1,2}:\d{2} [AP]M\.$/);
     expect(yes.actions.filter((x) => x.kind === "order")).toMatchObject([{ kind: "order", label: expect.stringMatching(/^Order #\d+ for John$/) }]);
     expect(env.s.db.prepare("SELECT customer_name, source FROM orders").all()).toEqual([{ customer_name: "John", source: "phone" }]);
   });

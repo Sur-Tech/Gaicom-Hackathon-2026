@@ -5717,6 +5717,7 @@ ${draft}
     else if (name === "set_menu_item_available") lines.push(`Done, ${out.done}.`);
     else if (name === "send_email") lines.push(`Sent. ${out.to_name ?? out.to} has it.`);
     else if (name === "make_call") lines.push(`Calling ${out.to_name ?? out.to} now.`);
+    else if (name === "take_order") lines.push(`Done. Order ${out.order_number} for ${out.customer} is in the kitchen, ready around ${out.ready_at}.`);
     else return null;
   }
   return lines.length ? lines.join(" ") : null;
@@ -6287,10 +6288,10 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         if (gate) return { ...gate, ask: `That's ${summary} for ${who}, ${formatCents(priced.totalCents)} with tax. Should I send it to the kitchen?` };
         const res = orders.createOrder({ source: "phone", customerName: who, phone: i.phone, notes: i.notes, lines, idempotencyKey: `amicable-${sess.id}-${key2}` });
         const ready2 = new Date(res.order.quotedAt ?? res.quote.promisedAt).toLocaleTimeString("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" });
-        if (!res.created) return { ok: true, already_placed: true, order_number: res.order.number, ready_at: ready2 };
+        if (!res.created) return { ok: true, already_placed: true, order_number: res.order.number, customer: who, ready_at: ready2 };
         this.s.platform.logActivity(bid, actor, "order", `Took order #${res.order.number} for ${who}: ${summary}`, "/app/kitchen");
         actions.push({ kind: "order", label: `Order #${res.order.number} for ${who}`, link: "/app/kitchen" });
-        return { ok: true, order_number: res.order.number, ready_at: ready2, total_with_tax: formatCents(res.order.totalCents) };
+        return { ok: true, order_number: res.order.number, customer: who, ready_at: ready2, total_with_tax: formatCents(res.order.totalCents) };
       }
       case "set_order_status": {
         const i = input;
