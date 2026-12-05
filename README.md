@@ -1,10 +1,10 @@
-# StormDesk — AI front desk and intelligent kitchen for small pizza shops
+# Amicable — AI front desk and intelligent kitchen for small pizza shops
 
 *Gaicom Hackathon 2026 · Team Red Stormz*
 
 > An organizational device that helps in all areas of local business operation.
 
-StormDesk answers the phone with an AI receptionist, takes website orders, and runs **both** through one scheduling engine that plans the make line around the restaurant's actual cooks and oven. Every customer, whether they called or ordered online, gets a ready time the kitchen can actually hit, and the kitchen screen tells staff what to start next.
+Amicable answers the phone with an AI receptionist, takes website orders, and runs **both** through one scheduling engine that plans the make line around the restaurant's actual cooks and oven. Every customer, whether they called or ordered online, gets a ready time the kitchen can actually hit, and the kitchen screen tells staff what to start next.
 
 The example customer is **Turano's Pizza Kitchen**. The menu and prices in this demo are **sample data**, not Turano's real menu. A banner on every page says so.
 

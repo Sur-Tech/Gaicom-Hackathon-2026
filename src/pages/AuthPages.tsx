@@ -7,7 +7,7 @@ import { BUSINESS_SIZES, TIMEZONES } from "../../shared/platform";
 import type { MeResponse } from "../../shared/platformTypes";
 
 export function BrandRow() {
-  return <Link to="/" className="brand-row"><span className="sb-logo"><Icon name="Sparkles" size={16} /></span> StormDesk</Link>;
+  return <Link to="/" className="brand-row"><span className="sb-logo"><Icon name="Sparkles" size={16} /></span> Amicable</Link>;
 }
 
 export function LoginPage() {

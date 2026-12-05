@@ -117,7 +117,7 @@ export class Assistant {
 
   private system(b: BusinessProfile, userName: string): string {
     const enabled = TOOLS.filter((t) => this.on(b.id, t.id)).map((t) => `${t.name} (${t.route ?? "in app"})`);
-    return `You are StormDesk's AI business assistant, helping ${userName} run ${b.name}. You can use tools to read and change this business's records.
+    return `You are Amicable's AI business assistant, helping ${userName} run ${b.name}. You can use tools to read and change this business's records.
 
 Rules
 - Use tools to look things up; never invent business records, numbers, customers, documents or results. If a tool returns an error, say what went wrong.

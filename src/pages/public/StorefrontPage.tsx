@@ -92,11 +92,11 @@ export default function StorefrontPage() {
   useEffect(() => {
     api<PublicBiz>(`/api/public/${slug}`).then((b) => { setBiz(b); document.title = b.name; }).catch((e) => setError((e as Error).message));
   }, [slug]);
-  if (error) return <div className="center-screen"><div className="stack" style={{ textAlign: "center" }}><h1>Not found</h1><p className="muted">{error}</p><Link to="/">StormDesk home</Link></div></div>;
+  if (error) return <div className="center-screen"><div className="stack" style={{ textAlign: "center" }}><h1>Not found</h1><p className="muted">{error}</p><Link to="/">Amicable home</Link></div></div>;
   if (!biz) return <Spinner />;
   return (
     <div className="store">
-      {biz.isDemo && <div className="demo-strip">Demo business with fictional information · built on StormDesk</div>}
+      {biz.isDemo && <div className="demo-strip">Demo business with fictional information · built on Amicable</div>}
       <header className="store-hero">
         <h1>{biz.name}</h1>
         {biz.description && <p>{biz.description}</p>}
@@ -128,7 +128,7 @@ export default function StorefrontPage() {
             </section>
           )}
         </div>
-        <p className="tiny faint">Powered by StormDesk.</p>
+        <p className="tiny faint">Powered by Amicable.</p>
       </div>
       {biz.features.chat && <ChatWidget biz={biz} />}
     </div>

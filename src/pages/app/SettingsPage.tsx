@@ -117,7 +117,7 @@ function Team() {
         <form className="ui-card-body stack-sm" onSubmit={add} style={{ borderTop: "1px solid var(--c-line)" }}>
           <span className="ui-label">Add a team member</span>
           <div className="row" style={{ flexWrap: "nowrap" }}>
-            <input className="in grow" type="email" required placeholder="Their StormDesk account email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <input className="in grow" type="email" required placeholder="Their Amicable account email" value={email} onChange={(e) => setEmail(e.target.value)} />
             <select className="in" style={{ width: "auto" }} value={role} onChange={(e) => setRole(e.target.value as Role)}>{ROLES.filter((r) => r !== "owner").map((r) => <option key={r}>{r}</option>)}</select>
             <button className="b b-primary" disabled={act.busy}>Add</button>
           </div>

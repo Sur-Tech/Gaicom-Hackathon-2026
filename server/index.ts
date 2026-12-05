@@ -25,7 +25,7 @@ services.tickKitchens();
 const tick = setInterval(() => services.tickKitchens(), 15_000);
 
 await app.listen({ port: PORT, host: HOST });
-console.info(`[server] StormDesk API listening on http://${HOST}:${PORT} (${production ? "production: serving dist/" : "dev: frontend on http://localhost:5173"})`);
+console.info(`[server] Amicable API listening on http://${HOST}:${PORT} (${production ? "production: serving dist/" : "dev: frontend on http://localhost:5173"})`);
 
 const shutdown = async () => {
   clearInterval(tick);

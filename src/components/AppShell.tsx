@@ -91,7 +91,7 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
 
   return (
     <aside className="sidebar" aria-label="Workspace navigation">
-      <a className="sb-brand" href="/app"><span className="sb-logo"><Icon name="Sparkles" size={16} /></span> StormDesk</a>
+      <a className="sb-brand" href="/app"><span className="sb-logo"><Icon name="Sparkles" size={16} /></span> Amicable</a>
       <div className="biz-switch">
         <label className="sr-only" htmlFor="biz-switch">Business</label>
         <select id="biz-switch" value={business.id} onChange={(e) => switchTo(e.target.value)}>
@@ -144,7 +144,7 @@ function Shell() {
     return () => clearInterval(t);
   }, [b, on, loc.pathname]);
   useEffect(() => {
-    document.title = `${business.name} · StormDesk`;
+    document.title = `${business.name} · Amicable`;
   }, [business.name]);
   const gate = (tool: string | string[], el: React.ReactNode) => ((Array.isArray(tool) ? tool : [tool]).some(on) ? el : <Navigate to="/app/tools" replace />);
   return (

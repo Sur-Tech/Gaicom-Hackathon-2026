@@ -1,4 +1,4 @@
-# Final report — StormDesk (Team Red Stormz)
+# Final report — Amicable (Team Red Stormz)
 
 *Status as of Friday, December 4, 2026 (demo-ready deadline). Branch: `red-stormz-build`.*
 

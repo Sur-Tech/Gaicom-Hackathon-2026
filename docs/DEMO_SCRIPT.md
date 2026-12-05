@@ -19,7 +19,7 @@
 
 ## 0:00–0:30 — The problem (Kitchen window visible)
 
-> "Turano's is a busy local pizza shop. Tonight the phone is ringing, web orders are coming in, and two cooks share one oven. Phone orders go on a paper ticket, web orders on a tablet, and the person on the phone guesses: '20 minutes?' Guess wrong and customers wait at the counter or their pizza goes cold. StormDesk puts the phone, the website and the kitchen on **one queue and one schedule**, so every quote comes from the kitchen's real plan."
+> "Turano's is a busy local pizza shop. Tonight the phone is ringing, web orders are coming in, and two cooks share one oven. Phone orders go on a paper ticket, web orders on a tablet, and the person on the phone guesses: '20 minutes?' Guess wrong and customers wait at the counter or their pizza goes cold. Amicable puts the phone, the website and the kitchen on **one queue and one schedule**, so every quote comes from the kitchen's real plan."
 
 Point at the board: a rush is already in progress, with orders in the oven, one prepping, a few queued, and one on the pickup shelf.
 

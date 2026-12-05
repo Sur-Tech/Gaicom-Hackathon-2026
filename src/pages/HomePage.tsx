@@ -38,7 +38,7 @@ export default function LandingPage() {
             <span className="badge badge-violet">One AI assistant · any small business</span>
             <h1 style={{ marginTop: 14 }}>The AI front office for small businesses.</h1>
             <p className="lead">
-              StormDesk gives restaurants, contractors, salons, agents and shops an AI assistant that handles paperwork, answers customers and keeps
+              Amicable gives restaurants, contractors, salons, agents and shops an AI assistant that handles paperwork, answers customers and keeps
               the day organized — with only the tools your business actually needs.
             </p>
             <div className="lp-cta">
@@ -118,7 +118,7 @@ export default function LandingPage() {
         </div>
       </section>
 
-      <footer className="lp-foot">StormDesk · Gaicom Hackathon 2026 · Team Red Stormz</footer>
+      <footer className="lp-foot">Amicable · Gaicom Hackathon 2026 · Team Red Stormz</footer>
     </div>
   );
 }
