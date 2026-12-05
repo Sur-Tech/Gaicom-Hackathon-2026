@@ -229,7 +229,7 @@ export class Platform {
 
   private issuesFor(businessId: string, tool: ToolDef, config: Record<string, unknown>): string[] {
     const issues: string[] = [];
-    if (tool.hardRequires?.includes("ai") && !this.aiAvailable()) issues.push("AI isn't configured on this server yet (GROQ_API_KEY).");
+    if (tool.hardRequires?.includes("ai") && !this.aiAvailable()) issues.push("AI isn't configured on this server yet (GEMINI_API_KEY or GROQ_API_KEY).");
     for (const f of tool.setup) {
       const v = config[f.key];
       if (f.required && (v === undefined || v === null || (typeof v === "string" && !v.trim()))) issues.push(`Fill in "${f.label}".`);

@@ -1,4 +1,4 @@
-// One place where the platform talks to the AI model (Groq). Every AI feature (assistant,
+// One place where the platform talks to the AI model (Gemini or Groq). Every AI feature (assistant,
 // receptionist, website chat, document analysis, writers) goes through this class, so model
 // choice, retries, error handling and per-business usage logging are consistent.
 //
@@ -48,7 +48,7 @@ export interface ModelClient {
 export class AIUnavailableError extends Error {
   status = 503;
   constructor() {
-    super("AI features aren't configured on this server yet (GROQ_API_KEY is not set). Everything else still works.");
+    super("AI features aren't configured on this server yet (set GEMINI_API_KEY or GROQ_API_KEY). Everything else still works.");
   }
 }
 
@@ -135,13 +135,72 @@ export function completeInput(input: unknown, schema: Record<string, unknown> | 
   return obj;
 }
 
+/** A provider that speaks the OpenAI chat-completions format (Groq, Gemini). */
+interface ProviderConfig {
+  name: string;
+  url: string;
+  /** Extra request fields for a model (reasoning effort, token limit name). */
+  extra: (model: string, req: ModelRequest) => Record<string, unknown>;
+  /** Adjust tool schemas to what the provider accepts. */
+  schema?: (s: Record<string, unknown>) => Record<string, unknown>;
+}
+
+const GROQ: ProviderConfig = {
+  name: "Groq",
+  url: GROQ_URL,
+  extra: (model, req) => ({ max_completion_tokens: req.max_tokens, ...(model.startsWith("openai/gpt-oss") ? { reasoning_effort: req.effort ?? "low" } : {}) }),
+};
+
+// ---------- Gemini (Google), through its OpenAI-compatible endpoint ----------
+
+const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+/** Retry model when the main one fails (and the one that reads images if the main can't). */
+export const DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.6-flash";
+
+/**
+ * Gemini accepts a subset of JSON Schema for tools: no type arrays (["string","null"]),
+ * no null in enums, no additionalProperties. Rewrite those (nullable: true instead).
+ */
+export function geminiSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (k === "additionalProperties" || k === "strict") continue;
+    if (k === "type" && Array.isArray(v)) {
+      const types = v.filter((t) => t !== "null");
+      out.type = types[0] ?? "string";
+      if (types.length < v.length) out.nullable = true;
+    } else if (k === "enum" && Array.isArray(v)) {
+      out.enum = v.filter((x) => x !== null);
+    } else if (k === "properties" && v && typeof v === "object") {
+      out.properties = Object.fromEntries(Object.entries(v as Record<string, Record<string, unknown>>).map(([p, s]) => [p, geminiSchema(s)]));
+    } else if (k === "items" && v && typeof v === "object" && !Array.isArray(v)) {
+      out.items = geminiSchema(v as Record<string, unknown>);
+    } else out[k] = v;
+  }
+  return out;
+}
+
+const GEMINI: ProviderConfig = {
+  name: "Gemini",
+  url: GEMINI_URL,
+  extra: (_model, req) => ({ max_tokens: req.max_tokens, reasoning_effort: req.effort ?? "low" }),
+  schema: geminiSchema,
+};
+
 export class GroqClient implements ModelClient {
+  protected provider: ProviderConfig = GROQ;
+
   constructor(
     private apiKey: string,
     readonly model = DEFAULT_GROQ_MODEL,
     readonly visionModel = DEFAULT_GROQ_VISION_MODEL,
     private timeoutMs = 90_000,
   ) {}
+
+  get name(): string {
+    return this.provider.name;
+  }
 
   async create(req: ModelRequest): Promise<ModelResponse> {
     const hasImage = req.messages.some((m) => Array.isArray(m.content) && m.content.some((b) => b.type === "image"));
@@ -162,32 +221,36 @@ export class GroqClient implements ModelClient {
 
   private async call(model: string, req: ModelRequest): Promise<ModelResponse> {
     const schemas = new Map((req.tools ?? []).map((t) => [t.name, t.input_schema]));
+    const fixSchema = this.provider.schema ?? ((s: Record<string, unknown>) => s);
     const body: Record<string, unknown> = {
       model,
       messages: toOpenAIMessages(req.system, req.messages),
-      max_completion_tokens: req.max_tokens,
+      ...this.provider.extra(model, req),
     };
     if (req.tools?.length) {
-      body.tools = req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.input_schema } }));
+      body.tools = req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: fixSchema(t.input_schema) } }));
       body.tool_choice = req.tool_choice?.type === "tool" ? { type: "function", function: { name: req.tool_choice.name } } : "auto";
     }
-    if (model.startsWith("openai/gpt-oss")) body.reasoning_effort = req.effort ?? "low";
 
-    const res = await fetch(GROQ_URL, {
+    const res = await fetch(this.provider.url, {
       method: "POST",
       headers: { Authorization: `Bearer ${this.apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
-    const json = (await res.json().catch(() => null)) as OAIResponse | null;
-    if (!res.ok) throw new GroqHTTPError(res.status, json?.error?.code ?? null, `HTTP ${res.status}: ${json?.error?.message ?? "no body"}`);
+    // Gemini wraps errors in a list; Groq sends one object.
+    const raw = (await res.json().catch(() => null)) as OAIResponse | OAIResponse[] | null;
+    const json = Array.isArray(raw) ? raw[0] ?? null : raw;
+    if (!res.ok) throw new GroqHTTPError(res.status, json?.error?.code ? String(json.error.code) : null, `${this.provider.name} HTTP ${res.status}: ${json?.error?.message ?? "no body"}`);
     const choice = json?.choices?.[0];
     if (!choice) throw new GroqHTTPError(502, null, "empty response");
 
     const content: ContentBlock[] = [];
     const text = choice.message.content?.trim();
     if (text) content.push({ type: "text", text });
-    for (const c of choice.message.tool_calls ?? []) {
+    for (const [i, c] of (choice.message.tool_calls ?? []).entries()) {
+      // Some providers leave the call id out; tool results still need one to point at.
+      if (!c.id) c.id = `call_${Date.now().toString(36)}_${i}`;
       let input: unknown;
       try {
         input = c.function.arguments ? JSON.parse(c.function.arguments) : {};
@@ -210,6 +273,28 @@ export class GroqClient implements ModelClient {
   }
 }
 
+export class GeminiClient extends GroqClient {
+  protected override provider: ProviderConfig = GEMINI;
+
+  constructor(apiKey: string, model = DEFAULT_GEMINI_MODEL, fallbackModel = DEFAULT_GEMINI_FALLBACK_MODEL, timeoutMs = 90_000) {
+    super(apiKey, model, fallbackModel, timeoutMs);
+  }
+}
+
+/** Tries the main provider; if it fails (rate limit, outage, bad answer), the backup answers. */
+export class FallbackClient implements ModelClient {
+  constructor(readonly primary: ModelClient & { name?: string }, readonly backup: ModelClient & { name?: string }) {}
+
+  async create(req: ModelRequest): Promise<ModelResponse> {
+    try {
+      return await this.primary.create(req);
+    } catch (err) {
+      console.warn(`[ai] ${this.primary.name ?? "main AI"} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); using ${this.backup.name ?? "the backup"}`);
+      return await this.backup.create(req);
+    }
+  }
+}
+
 // ---------- the AI service used by features ----------
 
 export interface AIOptions {
@@ -218,10 +303,25 @@ export interface AIOptions {
   db?: DB | null;
 }
 
-function clientFromEnv(): ModelClient | null {
-  const key = process.env.GROQ_API_KEY?.trim();
-  if (!key) return null;
-  return new GroqClient(key, process.env.GROQ_MODEL?.trim() || DEFAULT_GROQ_MODEL, process.env.GROQ_VISION_MODEL?.trim() || DEFAULT_GROQ_VISION_MODEL);
+/**
+ * Picks the AI from the environment. GEMINI_API_KEY → Gemini; GROQ_API_KEY → Groq. With both,
+ * AI_PROVIDER (gemini | groq, default gemini) chooses the main one and the other is the backup.
+ */
+export function clientFromEnv(env: Record<string, string | undefined> = process.env): ModelClient | null {
+  const geminiKey = env.GEMINI_API_KEY?.trim();
+  const groqKey = env.GROQ_API_KEY?.trim();
+  const gemini = geminiKey ? new GeminiClient(geminiKey, env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL, env.GEMINI_FALLBACK_MODEL?.trim() || DEFAULT_GEMINI_FALLBACK_MODEL) : null;
+  const groq = groqKey ? new GroqClient(groqKey, env.GROQ_MODEL?.trim() || DEFAULT_GROQ_MODEL, env.GROQ_VISION_MODEL?.trim() || DEFAULT_GROQ_VISION_MODEL) : null;
+  const [main, backup] = env.AI_PROVIDER?.trim().toLowerCase() === "groq" ? [groq, gemini] : [gemini, groq];
+  if (main && backup) return new FallbackClient(main, backup);
+  return main ?? backup;
+}
+
+/** Which AI answers (for the startup log). */
+export function providerName(client: ModelClient | null): string {
+  if (!client) return "none";
+  if (client instanceof FallbackClient) return `${(client.primary as GroqClient).name} (backup: ${(client.backup as GroqClient).name})`;
+  return (client as GroqClient).name ?? "custom";
 }
 
 export class AI {

@@ -95,7 +95,7 @@ export function AiOffNote({ available }: { available: boolean }) {
   if (available) return null;
   return (
     <Note tone="warn">
-      <b>AI is not connected on this server.</b> The administrator needs to set <code>GROQ_API_KEY</code>. Everything else here still works.
+      <b>AI is not connected on this server.</b> The administrator needs to set <code>GEMINI_API_KEY</code> or <code>GROQ_API_KEY</code>. Everything else here still works.
     </Note>
   );
 }

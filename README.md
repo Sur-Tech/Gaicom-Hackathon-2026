@@ -52,7 +52,7 @@ Also see [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) (three-minute judging demo
 - **Backend:** Fastify 5, `@fastify/static`, `@fastify/cookie`, zod 4 validation.
 - **Database:** SQLite through Node's built-in `node:sqlite`, in WAL mode. No database server to install.
 - **Real-time updates:** Server-Sent Events, for the kitchen board and customer order pages.
-- **AI:** Groq (`openai/gpt-oss-120b` by default; `qwen/qwen3.8-27b` reads images and is the automatic retry model) through its OpenAI-compatible API, using a tool-calling loop. Set `GROQ_API_KEY` in `.env`.
+- **AI:** Google Gemini (`gemini-3.8-flash` by default, `gemini-3.6-flash` as the retry model) or Groq (`openai/gpt-oss-120b`; `qwen/qwen3.8-27b` reads images and is the retry model), both through their OpenAI-compatible APIs, using a tool-calling loop. Set `GEMINI_API_KEY` and/or `GROQ_API_KEY` in `.env`. With both, Gemini answers first and Groq takes over if Gemini fails or hits a rate limit (`AI_PROVIDER=groq` swaps them).
 - **Frontend:** React 19, React Router 7, Vite 8; plain CSS, with no UI framework.
 - **Voice (simulator):** the browser's Web Speech API, for recognition and speech output.
 - **Tests:** Vitest 5.
@@ -106,7 +106,9 @@ All are documented in [`.env.example`](.env.example). Never commit `.env`.
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `GROQ_API_KEY` | For AI features | Groq API key. Without it, everything else works and AI features say they're off. |
+| `GEMINI_API_KEY` | For AI features (or Groq) | Google Gemini API key (aistudio.google.com/apikey). The main AI when set. |
+| `GROQ_API_KEY` | For AI features (or Gemini) | Groq API key. The AI on its own, or Gemini's backup. Also powers the Orpheus voice. With neither key, everything else works and AI features say they're off. |
+| `AI_PROVIDER` | No | `gemini` (default) or `groq`: which one answers first when both keys are set. |
 | `GROQ_MODEL` / `GROQ_VISION_MODEL` | No | Override the models (defaults `openai/gpt-oss-120b` and `qwen/qwen3.8-27b`). |
 | `PORT` | No | API port, default `3001`. |
 | `HOST` | No | Listening interface, default `127.0.0.1`. Use `0.0.0.0` so a phone or tablet on the same Wi-Fi can open the app. |
@@ -183,7 +185,7 @@ Amicable is the business's AI right-hand, and you can talk to it hands-free. Cli
 - **It runs the dashboard for you.** It opens pages ("show me the kitchen"), opens records (a customer, an invoice, a document, an order) and moves orders along ("mark order 412 as ready"). It can also take menu items off or put them back, and work with tasks, customers and documents. Each action appears straight away on screen, with a toast saying what was done.
 - **It asks before anything risky.** Taking an item off the menu, or cancelling an order, returns a question first. The server only acts after a clear "yes" in your *next* message, so the model can't skip the question.
 - **It only states numbers it looked up.** Every figure comes from a tool result. It doesn't track ingredient stock, so "are we low on anything?" gets an honest answer based on sold-out menu items.
-- **Simple commands use no AI at all.** "Yes", "show me X / open X" and "mark order N ready" run directly on the server. That makes them instant, and they don't count against the Groq rate limit.
+- **Simple commands use no AI at all.** "Yes", "show me X / open X" and "mark order N ready" run directly on the server. That makes them instant, and they don't count against the AI rate limit.
 - **Wake word, like Siri:** it's on by default; switch it off with the ear icon in the panel or under **My Business → Amicable's voice**. Just say "Hey Amicable" (or "Hey Amicable, show me the kitchen") on any page while the tab is open. The screen edges glow, a chime plays, and it answers "Yeah?" in its voice, then listens; "that's all" puts it back to waiting.
 - **A human voice:** replies are spoken by a natural voice made on the server, and keys never reach the browser. The voices, best first:
   1. **Your own cloned voice.** Add `ELEVENLABS_API_KEY` to `.env`, then go to **My Business → Amicable's voice**. Record about a minute of yourself reading the script shown there, or upload a file, confirm it's your voice, and that's it. Cloning needs ElevenLabs' Starter plan.
@@ -238,7 +240,7 @@ To use it on a tablet, set `HOST=0.0.0.0` and open `http://<laptop-ip>:3001/app/
 
 ## Testing the phone simulator
 
-1. Put your key in `.env`: `GROQ_API_KEY=...`, then restart the server.
+1. Put your key in `.env`: `GEMINI_API_KEY=...` (or `GROQ_API_KEY=...`), then restart the server.
 2. Open **`/b/<business-slug>/call`** (for the demo restaurant, `/b/amicable/call`) in Chrome or Edge (best Web Speech support) and press **Call**. Allow microphone access.
 3. Talk naturally: *"Hi, can I get a large pepperoni with mushrooms… name's Dev."* The agent asks about anything missing (size, crust), reads the order back with the total, and gives the shared wait time. It places the order only after a clear "yes".
 4. The **Captured by the receptionist** panel shows the draft and then the placed order, with links to the customer's tracking page and to the kitchen.
@@ -317,7 +319,7 @@ npm test
 
 ## Known limitations
 
-- **Phone:** only the browser simulator; Twilio is documented but not built. A live AI call needs `GROQ_API_KEY`, and the automated tests use a scripted model.
+- **Phone:** only the browser simulator; Twilio is documented but not built. A live AI call needs `GEMINI_API_KEY` or `GROQ_API_KEY`, and the automated tests use a scripted model.
 - **Pickup only, pay at the counter.** There is no online payment and no delivery.
 - **Sample data:** not Turano's real menu or prices; the realty listings and contacts are fictional too.
 - **SMS promotions:** consent (opt-in time and source) and the `sms_messages` table exist, but no sending: no Twilio SMS, no campaign screen, no STOP handler yet.
