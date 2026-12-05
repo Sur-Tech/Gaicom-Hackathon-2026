@@ -4777,7 +4777,6 @@ import fs4 from "node:fs";
 import Fastify from "fastify";
 import cookie from "@fastify/cookie";
 import multipart from "@fastify/multipart";
-import fastifyStatic from "@fastify/static";
 
 // server/ai/customerAgent.ts
 import crypto8 from "node:crypto";
@@ -7889,6 +7888,7 @@ async function buildApp(deps) {
   restaurantRoutes(app, s);
   publicRoutes(app, s, agent, { ordersPer10Min: deps.ordersPer10Min ?? 30 });
   if (deps.staticDir && fs4.existsSync(path3.join(deps.staticDir, "index.html"))) {
+    const { default: fastifyStatic } = await import("@fastify/static");
     await app.register(fastifyStatic, { root: path3.resolve(deps.staticDir), wildcard: false });
     app.setNotFoundHandler((req, reply) => {
       if (req.url.startsWith("/api/")) return reply.status(404).send({ error: "Not found." });
@@ -7909,8 +7909,7 @@ async function boot() {
   process.env.DATABASE_FILE = DB_FILE;
   process.env.UPLOADS_DIR = UPLOADS_DIR;
   if (!fs5.existsSync(DB_FILE)) {
-    const seed = new URL("./_seed.js", import.meta.url).href;
-    await import(seed);
+    await import("./_seed.js");
   }
   const db = openDb(DB_FILE);
   const ai = new AI({ db });

@@ -5,7 +5,6 @@ import fs from "node:fs";
 import Fastify, { type FastifyInstance } from "fastify";
 import cookie from "@fastify/cookie";
 import multipart from "@fastify/multipart";
-import fastifyStatic from "@fastify/static";
 import type { Services } from "./services";
 import { CustomerAgent, AgentError } from "./ai/customerAgent";
 import { Assistant } from "./ai/assistant";
@@ -137,6 +136,9 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
   publicRoutes(app, s, agent, { ordersPer10Min: deps.ordersPer10Min ?? 30 });
 
   if (deps.staticDir && fs.existsSync(path.join(deps.staticDir, "index.html"))) {
+    // Loaded only when this server serves the built pages itself (not on Vercel, whose
+    // module loader can't require one of its ES-module dependencies).
+    const { default: fastifyStatic } = await import("@fastify/static");
     await app.register(fastifyStatic, { root: path.resolve(deps.staticDir), wildcard: false });
     app.setNotFoundHandler((req, reply) => {
       if (req.url.startsWith("/api/")) return reply.status(404).send({ error: "Not found." });

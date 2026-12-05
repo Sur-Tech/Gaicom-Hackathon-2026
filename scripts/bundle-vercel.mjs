@@ -6,5 +6,5 @@
 import { build } from "esbuild";
 
 const common = { bundle: true, platform: "node", format: "esm", target: "node22", packages: "external", logLevel: "info", legalComments: "none" };
-await build({ ...common, entryPoints: ["server/vercel.ts"], outfile: "api/index.js" });
+await build({ ...common, entryPoints: ["server/vercel.ts"], outfile: "api/index.js", external: ["./_seed.js"] });
 await build({ ...common, entryPoints: ["server/seedDemo.ts"], outfile: "api/_seed.js" });

@@ -21,10 +21,10 @@ async function boot() {
   process.env.DATABASE_FILE = DB_FILE;
   process.env.UPLOADS_DIR = UPLOADS_DIR;
   if (!fs.existsSync(DB_FILE)) {
-    // The seed is a separate bundle (vercel.json ships it with the function); it seeds
-    // DATABASE_FILE and closes it.
-    const seed = new URL("./_seed.js", import.meta.url).href;
-    await import(seed);
+    // The seed is a separate bundle next to api/index.js (a literal import, so Vercel's file
+    // tracing ships it with the function); it seeds DATABASE_FILE and closes it.
+    // @ts-expect-error api/_seed.js only exists beside the built bundle
+    await import("./_seed.js");
   }
   const db = openDb(DB_FILE);
   const ai = new AI({ db });
