@@ -457,7 +457,8 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       if (page) return { name: "navigate", input: { page } };
     }
     // Weather / "how busy tonight": answered from live data on the server (no model call, nothing invented).
-    if (/\b(weather|rain|snow|temperature|how busy|busy tonight|crowd|rush|how slammed)\b/.test(said) && said.split(" ").length <= 16 && !/\b(email|call|text|task|remind)\b/.test(said)) {
+    const tonight = /\b(how'?s|how is|what'?s|what is|how does|how do)\b.*\b(tonight|this evening|dinner rush|the night)\b.*\b(look|looking|shaping up|going to be|gonna be|seem)\b/.test(said);
+    if ((tonight || /\b(weather|rain|snow|temperature|how busy|busy tonight|crowd|rush|how slammed)\b/.test(said)) && said.split(" ").length <= 16 && !/\b(email|call|text|task|remind|order for|reorder)\b/.test(said)) {
       return { name: "today_outlook", input: { crowd: this.on(bid, "kitchen_display") || this.on(bid, "menu") } };
     }
     const ord = said.match(/^mark (?:order )?(?:number )?#?(\d+) (?:as )?(ready|completed|complete|picked up|preparing|baking|in the oven)$/);

@@ -502,7 +502,7 @@ var GEMINI = {
   schema: geminiSchema
 };
 var GroqClient = class {
-  constructor(apiKey, model = DEFAULT_GROQ_MODEL, visionModel = DEFAULT_GROQ_VISION_MODEL, timeoutMs = 9e4) {
+  constructor(apiKey, model = DEFAULT_GROQ_MODEL, visionModel = DEFAULT_GROQ_VISION_MODEL, timeoutMs = 25e3) {
     this.apiKey = apiKey;
     this.model = model;
     this.visionModel = visionModel;
@@ -577,7 +577,7 @@ var GroqClient = class {
   }
 };
 var GeminiClient = class extends GroqClient {
-  constructor(apiKey, model = DEFAULT_GEMINI_MODEL, fallbackModel = DEFAULT_GEMINI_FALLBACK_MODEL, timeoutMs = 9e4, extraModels = GEMINI_SPARE_MODELS) {
+  constructor(apiKey, model = DEFAULT_GEMINI_MODEL, fallbackModel = DEFAULT_GEMINI_FALLBACK_MODEL, timeoutMs = 25e3, extraModels = GEMINI_SPARE_MODELS) {
     super(apiKey, model, fallbackModel, timeoutMs);
     this.extraModels = extraModels;
   }
@@ -603,7 +603,7 @@ var GeminiClient = class extends GroqClient {
         const status = err instanceof GroqHTTPError ? err.status : 0;
         const retryable = !(err instanceof GroqHTTPError) || err.code === "tool_use_failed" || status === 429 || status >= 500;
         if (status === 429) {
-          const wait = Number(/retry in ([\d.]+)s/i.exec(err instanceof Error ? err.message : "")?.[1]) || 60;
+          const wait = Number(/retry in ([\d.]+)s/i.exec(err instanceof Error ? err.message : "")?.[1]) || 3600;
           this.coolUntil.set(m, Date.now() + wait * 1e3);
         }
         if (!retryable) throw err;
@@ -613,7 +613,7 @@ var GeminiClient = class extends GroqClient {
     throw last;
   }
 };
-var GEMINI_SPARE_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash"];
+var GEMINI_SPARE_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
 var FallbackClient = class {
   constructor(primary, backup) {
     this.primary = primary;

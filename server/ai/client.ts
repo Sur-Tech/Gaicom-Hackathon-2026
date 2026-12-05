@@ -204,7 +204,7 @@ export class GroqClient implements ModelClient {
     private apiKey: string,
     readonly model = DEFAULT_GROQ_MODEL,
     readonly visionModel = DEFAULT_GROQ_VISION_MODEL,
-    private timeoutMs = 90_000,
+    private timeoutMs = 25_000,
   ) {}
 
   get name(): string {
@@ -288,7 +288,7 @@ export class GeminiClient extends GroqClient {
   /** Models that hit their quota, and until when to skip them. */
   private coolUntil = new Map<string, number>();
 
-  constructor(apiKey: string, model = DEFAULT_GEMINI_MODEL, fallbackModel = DEFAULT_GEMINI_FALLBACK_MODEL, timeoutMs = 90_000, private extraModels: string[] = GEMINI_SPARE_MODELS) {
+  constructor(apiKey: string, model = DEFAULT_GEMINI_MODEL, fallbackModel = DEFAULT_GEMINI_FALLBACK_MODEL, timeoutMs = 25_000, private extraModels: string[] = GEMINI_SPARE_MODELS) {
     super(apiKey, model, fallbackModel, timeoutMs);
   }
 
@@ -310,7 +310,8 @@ export class GeminiClient extends GroqClient {
         const status = err instanceof GroqHTTPError ? err.status : 0;
         const retryable = !(err instanceof GroqHTTPError) || err.code === "tool_use_failed" || status === 429 || status >= 500;
         if (status === 429) {
-          const wait = Number(/retry in ([\d.]+)s/i.exec(err instanceof Error ? err.message : "")?.[1]) || 60;
+          // Per-minute limits say "retry in Xs"; without that it's the daily quota: skip for an hour.
+          const wait = Number(/retry in ([\d.]+)s/i.exec(err instanceof Error ? err.message : "")?.[1]) || 3600;
           this.coolUntil.set(m, Date.now() + wait * 1000);
         }
         if (!retryable) throw err;
@@ -322,7 +323,7 @@ export class GeminiClient extends GroqClient {
 }
 
 /** Extra Gemini models to fall back on when the main ones are rate-limited (each has its own quota). */
-export const GEMINI_SPARE_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash"];
+export const GEMINI_SPARE_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
 
 /** Tries the main provider; if it fails (rate limit, outage, bad answer), the backup answers. */
 export class FallbackClient implements ModelClient {
