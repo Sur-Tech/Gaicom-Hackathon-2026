@@ -91,7 +91,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const now = Date.now();
   if (now - lastTick > 15_000) {
     lastTick = now;
-    try { services.tickKitchens(); } catch (err) { console.warn("[kitchen] tick failed:", err); }
+    // With cloud storage a real business's regular orders are placed on its own requests (after
+    // it's loaded fresh, then saved); the tick only handles the demo, which is never synced.
+    const cloudOn = !!(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+    const isDemo = (bid: string) => (services.db.prepare("SELECT is_demo FROM businesses WHERE id = ?").get(bid) as { is_demo: number } | undefined)?.is_demo === 1;
+    try { services.tickKitchens((bid) => !cloudOn || isDemo(bid)); } catch (err) { console.warn("[kitchen] tick failed:", err); }
   }
   res.setHeader("x-amicable-instance", INSTANCE);
   app.server.emit("request", req, res);

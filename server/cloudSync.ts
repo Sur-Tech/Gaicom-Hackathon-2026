@@ -325,7 +325,13 @@ export class CloudSync implements CloudHooks {
         }
         return;
       }
-      if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return;
+      if (["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+        // A regular pickup order placed itself while answering this read.
+        const placed = (req as FastifyRequest & { standingPlaced?: boolean }).standingPlaced;
+        const bid = placed ? /^\/api\/b\/([0-9a-f-]{36})\//i.exec(req.url)?.[1] : null;
+        if (bid) await this.save(bid);
+        return;
+      }
       const body = (req.body ?? {}) as { email?: unknown; token?: unknown };
       if (path === "/api/auth/forgot" && typeof body.email === "string") {
         const u = this.db.prepare("SELECT id FROM users WHERE email = ?").get(body.email.trim().toLowerCase()) as { id: string } | undefined;

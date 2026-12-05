@@ -196,6 +196,13 @@ kitchen.recompute("seed");
   // A supplier, and two earlier reorder emails on the same weekday as today, so Amicable has a
   // learned habit to offer in the demo ("You usually reorder mozzarella on Saturdays...").
   asOf(at(-30, "09:00"), () => ws.createCustomer({ name: "Jersey Dairy", email: "orders@jerseydairy.example", notes: "Supplier: mozzarella and dairy", source: "manual" }));
+  // Team and suppliers Amicable can email or call by name or role.
+  asOf(at(-30, "09:05"), () => {
+    s.contacts.create(P, { kind: "supplier", name: "Jersey Dairy", role: "Mozzarella and dairy supplier", phone: "(555) 010-4410", email: "orders@jerseydairy.example", notes: "Reorder mozzarella in 20 lb lots." });
+    s.contacts.create(P, { kind: "supplier", name: "Riverton Produce", role: "Produce supplier", phone: "(555) 010-3377", email: "sales@rivertonproduce.example", notes: "Weekly produce delivery." });
+    s.contacts.create(P, { kind: "supplier", name: "BoxCo", role: "Pizza box supplier", phone: "(555) 010-9021", email: "orders@boxco.example", notes: null });
+    s.contacts.create(P, { kind: "staff", name: "Sam Rivera", role: "Kitchen manager", phone: "(555) 010-5512", email: "sam@amicable.example", notes: null });
+  });
   {
     const reorder = (daysAgo: number) => ({ item: "mozzarella", qty: 20, unit: "pounds", supplier: "Jersey Dairy", at: at(-daysAgo, "09:30"), weekday: new Date(at(-daysAgo, "12:00")).getUTCDay() });
     const emails = [14, 7].map((d) => ({ to: "Jersey Dairy", at: at(-d, "09:30"), greeting: "Hi {name} team,", closing: "Thanks, / Alex" }));

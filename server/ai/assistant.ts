@@ -13,7 +13,8 @@ import { ServiceError } from "../restaurant/orders";
 import { TOOLS, TOOL_BY_ID, toolsForCategories } from "../../shared/platform";
 import { formatCents, priceCart, type CartLineInput } from "../../shared/pricing";
 import { SIZES } from "../../shared/menu";
-import { formatDateTime, localDate, startOfLocalDay, zonedToEpoch } from "../../shared/time";
+import { formatClock, formatDateTime, localDate, startOfLocalDay, zonedToEpoch } from "../../shared/time";
+import { describeDays, parseClock, parseDays } from "../restaurant/standing";
 import { buildDashboard, buildInsights, briefingFacts, insightFacts } from "../insights";
 import { getSetting, setSetting } from "../db";
 import type { Menu } from "../../shared/menu";
@@ -96,6 +97,9 @@ export function quickReply(done: { name: string; out: Record<string, unknown> }[
     else if (name === "send_email") lines.push(`Sent. ${out.to_name ?? out.to} has it.`);
     else if (name === "make_call") lines.push(`Calling ${out.to_name ?? out.to} now.`);
     else if (name === "take_order") lines.push(`Done. Order ${out.order_number} for ${out.customer} is in the kitchen, ready around ${out.ready_at}.`);
+    else if (name === "schedule_regular_order" && out.already_set_up) lines.push(`That's already set up: ${out.plan}.`);
+    else if (name === "schedule_regular_order") lines.push(`Done. ${out.saved}.${out.placed_now ? ` ${out.placed_now}` : out.next_pickup ? ` The first one goes to the kitchen before pickup on ${out.next_pickup}.` : ""}`);
+    else if (name === "cancel_regular_order") lines.push(`Done, I stopped the regular order: ${out.stopped}.`);
     else return null;
   }
   // No "What's next?" on every line: a person just says it's done and waits.
@@ -308,6 +312,24 @@ export class Assistant {
             notes: { type: ["string", "null"] },
           }),
         },
+        {
+          name: "schedule_regular_order", strict: true,
+          description: "Set up a regular (repeating) pickup order: the same items for a customer on set days at a set time, e.g. 'every Friday at 6 PM John picks up 2 large pepperonis'. Call it straight away (phone optional: pass null, never ask for it). It reads the plan back and saves it only after the owner says yes; each pickup day the order then goes to the kitchen on its own 30 minutes before the pickup time.",
+          input_schema: obj({
+            customer_name: { type: "string" },
+            phone: { type: ["string", "null"] },
+            items: { type: "array", items: obj({ item: { type: "string", description: "Menu item name" }, size: { type: ["string", "null"], enum: [...SIZES, null] }, quantity: { type: "integer" } }) },
+            days: { type: "array", items: { type: "string" }, description: "Pickup days: day names (\"Friday\"), or \"weekdays\", \"weekends\", \"every day\"" },
+            pickup_time: { type: "string", description: "Pickup time, e.g. \"6 PM\" or \"18:00\"" },
+            notes: { type: ["string", "null"] },
+          }),
+        },
+        { name: "list_regular_orders", strict: true, description: "The regular (repeating) pickup orders that are set up: customer, items, days, time and the next pickup.", input_schema: obj({}) },
+        {
+          name: "cancel_regular_order", strict: true,
+          description: "Stop a regular pickup order, found by the customer's name (or words from it). Needs the owner's yes first. Orders already sent to the kitchen stay.",
+          input_schema: obj({ customer_name: { type: "string" } }),
+        },
       );
     }
     if (this.on(bid, "menu")) {
@@ -438,7 +460,8 @@ Rules
 - Generated contracts and paperwork are drafts, not legal advice. Bookkeeping help is not tax or accounting advice.
 - LEGAL GUARDRAIL: legal and compliance paperwork (contracts and service agreements, policies, licenses, permits, insurance, tax documents) is never created, changed or deleted on your own judgment. You may read and summarize it. For any change, call the tool: it asks the owner for explicit permission for that exact action, every time. An earlier yes, a standing preference or "just handle it" never counts as permission.
 - You run the whole dashboard: orders, menu, tasks, customers, bookings, documents, invoices, expenses, contacts and business details, plus opening any page (navigate, with a filter when they ask for a narrowed list).
-- Emails and calls only happen through you (send_email, make_call). For staff and suppliers, use the saved contacts (list_contacts); "our cheese supplier" means the supplier whose role or notes say cheese.
+- Emails and calls only happen through you (send_email, make_call). For staff and suppliers, use the saved contacts (list_contacts); "our cheese supplier" means the supplier whose role or notes say cheese. To email or call someone by name, call send_email or make_call with their name straight away: those tools find the address or number themselves (contacts and customers), so don't decide someone has no email or phone before trying.
+- A repeating pickup order ("John picks up 2 large pepperonis every Friday at 6", "set up a regular order") is schedule_regular_order, never a task or reminder. Show or stop them with list_regular_orders and cancel_regular_order.
 - To repeat something ("replicate last Friday's order", "same follow-up for the flour vendor"), call find_past_actions first, then redo it with the normal tool, changing only what they asked.
 - When the owner tells you about their team, suppliers or business details, save them (save_contact, update_business_profile). When they correct you, save the correction with remember.
 - If they ask for something a turned-off tool would do, say which tool to turn on in the AI Tools library (use recommend_tools).
@@ -693,6 +716,25 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     };
   }
 
+  /** Menu lines for items as the owner names them ("2 large pepperoni"), priced. */
+  private cartFrom(bid: string, items: { item: string; size: string | null; quantity: number }[] | null | undefined):
+    { lines: CartLineInput[]; priced: Extract<ReturnType<typeof priceCart>, { ok: true }> } | { error?: string; problems?: unknown } {
+    const menu = this.s.orders(bid).getMenuOrNull();
+    if (!menu) return { error: "There's no menu set up yet." };
+    const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
+    const lines: CartLineInput[] = [];
+    for (const it of items ?? []) {
+      const want = norm(String(it.item ?? "")).replace(/(pizza|pie)s?$/, "").replace(/s$/, "").trim();
+      const m = menu.items.find((x) => norm(x.name).includes(want) || x.aliases.some((a) => norm(a) === want || want.includes(norm(a))));
+      if (!m) return { error: `Nothing on the menu matches "${it.item}".` };
+      lines.push({ itemId: m.id, size: (it.size ?? null) as CartLineInput["size"], crust: null, extraToppings: [], quantity: Math.max(1, Math.round(Number(it.quantity) || 1)), notes: null });
+    }
+    if (!lines.length) return { error: "Which items should the order have?" };
+    const priced = priceCart(menu, lines);
+    if (!priced.ok) return { problems: priced.errors };
+    return { lines, priced };
+  }
+
   /** A staff member, supplier or customer with an email address / phone number, by name, role or the address itself. */
   private recipient(bid: string, want: string, need: "email" | "phone"): { address: string; name: string | null } | null {
     const ws = this.s.workspace(bid);
@@ -777,19 +819,9 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       case "take_order": {
         const i = input as { customer_name: string; phone: string | null; items: { item: string; size: string | null; quantity: number }[]; notes: string | null };
         const orders = this.s.orders(bid);
-        const menu = orders.getMenuOrNull();
-        if (!menu) return { ok: false, error: "There's no menu set up yet." };
-        const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
-        const lines: CartLineInput[] = [];
-        for (const it of i.items ?? []) {
-          const want = norm(String(it.item ?? "")).replace(/(pizza|pie)s?$/, "").replace(/s$/, "").trim();
-          const m = menu.items.find((x) => norm(x.name).includes(want) || x.aliases.some((a) => norm(a) === want || want.includes(norm(a))));
-          if (!m) return { ok: false, error: `Nothing on the menu matches "${it.item}".` };
-          lines.push({ itemId: m.id, size: (it.size ?? null) as CartLineInput["size"], crust: null, extraToppings: [], quantity: Math.max(1, Math.round(Number(it.quantity) || 1)), notes: null });
-        }
-        if (!lines.length) return { ok: false, error: "Which items should the order have?" };
-        const priced = priceCart(menu, lines);
-        if (!priced.ok) return { ok: false, problems: priced.errors };
+        const cart = this.cartFrom(bid, i.items);
+        if (!("priced" in cart)) return { ok: false, ...cart };
+        const { lines, priced } = cart;
         const who = String(i.customer_name ?? "").trim() || "a walk-in";
         const summary = priced.lines.map((l) => `${l.quantity} ${l.label}`).join(", ");
         const key = crypto.createHash("sha256").update(`${who}|${summary}`).digest("hex").slice(0, 16);
@@ -801,6 +833,57 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         this.s.platform.logActivity(bid, actor, "order", `Took order #${res.order.number} for ${who}: ${summary}`, "/app/kitchen");
         actions.push({ kind: "order", label: `Order #${res.order.number} for ${who}`, link: "/app/kitchen" });
         return { ok: true, order_number: res.order.number, customer: who, ready_at: ready, total_with_tax: formatCents(res.order.totalCents) };
+      }
+      case "schedule_regular_order": {
+        const i = input as { customer_name: string; phone: string | null; items: { item: string; size: string | null; quantity: number }[]; days: string[]; pickup_time: string; notes: string | null };
+        const who = String(i.customer_name ?? "").trim();
+        if (!who) return { ok: false, error: "Who is the regular order for?" };
+        const weekdays = parseDays(i.days ?? []);
+        if (!weekdays.length) return { ok: false, error: "Which days should it be picked up? (e.g. Friday, weekdays)" };
+        const pickupTime = parseClock(i.pickup_time);
+        if (!pickupTime) return { ok: false, error: `"${i.pickup_time}" isn't a time I understand. What time is the pickup?` };
+        const cart = this.cartFrom(bid, i.items);
+        if (!("priced" in cart)) return { ok: false, ...cart };
+        const { lines, priced } = cart;
+        const summary = priced.lines.map((l) => `${l.quantity} ${l.label}`).join(", ");
+        const clock = formatClock(zonedToEpoch(localDate(this.s.clock(), tz), pickupTime, tz), tz);
+        const plan = `${summary} for ${who}, ${describeDays(weekdays)} at ${clock} (${formatCents(priced.totalCents)} with tax each time)`;
+        const same = this.s.standing.list(bid).find((x) => x.customerName.toLowerCase() === who.toLowerCase() && x.summary === summary && x.pickupTime === pickupTime && x.weekdays.join(",") === weekdays.join(","));
+        if (same) return { ok: true, already_set_up: true, plan: this.s.standing.describe(bid, same) };
+        const key = crypto.createHash("sha256").update(`${who}|${summary}|${weekdays.join(",")}|${pickupTime}`).digest("hex").slice(0, 16);
+        const gate = this.needsYes(sess, name, input, key, `Regular order: ${plan}.`, [who, clock, ...priced.lines.map((l) => l.label)]);
+        if (gate) return { ...gate, ask: `I'll set up ${plan}. Each time, it goes to the kitchen 30 minutes before pickup. Should I set it up?` };
+        const so = this.s.standing.create(bid, { customerName: who, phone: i.phone?.trim() || null, lines, summary, weekdays, pickupTime, notes: i.notes?.trim() || null, createdBy: actor });
+        // If the first pickup is in the next 30 minutes, it goes to the kitchen right now.
+        const placed = this.s.standing.placeDue(bid).find((p) => p.standing.id === so.id);
+        const next = this.s.standing.nextPickup(bid, { ...so, lastPlacedFor: placed ? localDate(this.s.clock(), tz) : so.lastPlacedFor });
+        this.s.platform.logActivity(bid, actor, "order", `Set up a regular order: ${plan}`, "/app/kitchen");
+        actions.push({ kind: "order", label: `Regular order for ${who}, ${describeDays(weekdays)} at ${clock}`, link: "/app/kitchen" });
+        return {
+          ok: true, saved: plan, next_pickup: next ? formatDateTime(next, tz) : null,
+          ...(placed ? { placed_now: `Today's pickup was due soon, so order #${placed.orderNumber} is already in the kitchen.` } : {}),
+        };
+      }
+      case "list_regular_orders": {
+        const list = this.s.standing.list(bid);
+        return { ok: true, regular_orders: list.map((x) => this.s.standing.describe(bid, x)), ...(list.length ? {} : { note: "No regular orders are set up." }) };
+      }
+      case "cancel_regular_order": {
+        const i = input as { customer_name: string };
+        const q = String(i.customer_name ?? "").toLowerCase().trim();
+        const list = this.s.standing.list(bid);
+        const hits = list.filter((x) => x.customerName.toLowerCase() === q);
+        const found = hits.length ? hits : list.filter((x) => q && (x.customerName.toLowerCase().includes(q) || q.includes(x.customerName.toLowerCase())));
+        if (!found.length) return { ok: false, error: `There's no regular order for "${i.customer_name}".`, regular_orders: list.map((x) => this.s.standing.describe(bid, x)) };
+        if (found.length > 1) return { ok: false, error: "More than one regular order matches. Which one?", matches: found.map((x) => this.s.standing.describe(bid, x)) };
+        const so = found[0];
+        const desc = this.s.standing.describe(bid, so);
+        const gate = this.needsYes(sess, name, input, `stop:${so.id}`, `Stop the regular order: ${desc}?`, [so.customerName]);
+        if (gate) return { ...gate, ask: `Stop the regular order: ${desc}? Should I stop it?` };
+        this.s.standing.stop(bid, so.id);
+        this.s.platform.logActivity(bid, actor, "order", `Stopped the regular order for ${so.customerName}: ${so.summary}`, "/app/kitchen");
+        actions.push({ kind: "order", label: `Stopped the regular order for ${so.customerName}`, link: "/app/kitchen" });
+        return { ok: true, stopped: desc };
       }
       case "set_order_status": {
         const i = input as { order_number: number; status: OrderStatus };
@@ -1045,7 +1128,14 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       case "list_contacts": {
         const i = input as { kind: ContactKind | null; query: string };
         const list = this.s.contacts.list(bid, { kind: i.kind ?? undefined, q: i.query });
-        return { ok: true, contacts: list.map((c) => ({ name: c.name, kind: c.kind, role: c.role, phone: c.phone, email: c.email, notes: c.notes })), ...(list.length ? {} : { note: "Nobody saved yet. Offer to add them." }) };
+        const contacts = list.map((c) => ({ name: c.name, kind: c.kind as string, role: c.role, phone: c.phone, email: c.email, notes: c.notes }));
+        // Someone not saved as a contact may still be on the customer list with an email or phone.
+        if (!list.length && i.query?.trim()) {
+          for (const c of ws.listCustomers({ q: i.query.trim(), limit: 5 })) {
+            if (c.email || c.phone) contacts.push({ name: c.name, kind: "customer", role: null, phone: c.phone, email: c.email, notes: c.notes });
+          }
+        }
+        return { ok: true, contacts, ...(contacts.length ? {} : { note: "Nobody saved by that name. Ask the owner for their email or phone, then offer to save them." }) };
       }
       case "save_contact": {
         const i = input as { name: string; kind: ContactKind; role: string | null; phone: string | null; email: string | null; notes: string | null };

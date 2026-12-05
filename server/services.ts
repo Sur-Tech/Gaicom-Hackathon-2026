@@ -11,6 +11,7 @@ import { AI } from "./ai/client";
 import { MemoryStore } from "./ai/memory";
 import { VoiceService } from "./ai/tts";
 import { OrderService } from "./restaurant/orders";
+import { StandingOrders } from "./restaurant/standing";
 import { WeatherService } from "./weather";
 import { Contacts } from "./contacts";
 import { OutboundLog } from "./outbound";
@@ -53,6 +54,8 @@ export class Services {
   /** What Amicable learns from the owner's habits and the business data. */
   readonly learning: Learning;
   readonly caller: Caller;
+  /** Regular pickup orders ("every Friday at 6 PM") that place themselves. */
+  readonly standing: StandingOrders;
   readonly clock: () => number;
   /** "orders" (businessId, orderIds) whenever any restaurant's orders or plan change. */
   readonly events = new EventEmitter();
@@ -73,6 +76,7 @@ export class Services {
     this.contacts = new Contacts(this.db, this.clock);
     this.outbound = new OutboundLog(this.db, this.clock);
     this.caller = opts.caller ?? Caller.fromEnv();
+    this.standing = new StandingOrders(this.db, (bid) => this.orders(bid), (bid, summary) => this.platform.logActivity(bid, "Amicable", "order", summary, "/app/kitchen"), this.clock);
     this.weather = new WeatherService(this.db, this.platform, opts.weatherFetch ?? fetch, this.clock);
     this.platform.hooks = {
       toolIssues: (bid, toolId) => {
@@ -120,8 +124,18 @@ export class Services {
     this.orderServices.delete(businessId);
   }
 
-  /** Re-plan every restaurant with an active kitchen (time passing changes the plan). */
-  tickKitchens(): void {
+  /**
+   * Place due regular orders, then re-plan every restaurant with an active kitchen (time passing
+   * changes the plan). placeStanding picks the businesses whose regular orders this tick places.
+   */
+  tickKitchens(placeStanding: (bid: string) => boolean = () => true): void {
+    for (const bid of this.standing.businessesWithStanding().filter(placeStanding)) {
+      try {
+        this.standing.placeDue(bid);
+      } catch (err) {
+        console.error(`[scheduler] regular orders failed for ${bid.slice(0, 8)}:`, err);
+      }
+    }
     const rows = this.db
       .prepare("SELECT DISTINCT business_id FROM orders WHERE status IN ('confirmed','scheduled','preparing','baking')")
       .all() as { business_id: string }[];

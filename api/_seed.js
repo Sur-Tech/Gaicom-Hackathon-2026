@@ -350,6 +350,27 @@ CREATE TABLE IF NOT EXISTS outbound_log (
 CREATE INDEX IF NOT EXISTS idx_outbound_business ON outbound_log(business_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_outbound_provider ON outbound_log(provider_id);
 
+-- Regular (standing) pickup orders: "a large pepperoni for John every Friday at 6 PM". Each
+-- pickup day the order goes to the kitchen on its own a little before the pickup time.
+CREATE TABLE IF NOT EXISTS standing_orders (
+  id               TEXT PRIMARY KEY,
+  business_id      TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  customer_name    TEXT NOT NULL,
+  phone            TEXT,
+  lines_json       TEXT NOT NULL,
+  summary          TEXT NOT NULL,
+  weekdays         TEXT NOT NULL,             -- "0,4": 0 = Monday \u2026 6 = Sunday
+  pickup_time      TEXT NOT NULL,             -- "18:00", the business's local time
+  notes            TEXT,
+  active           INTEGER NOT NULL DEFAULT 1,
+  last_placed_for  TEXT,                      -- local date of the last pickup sent to the kitchen
+  last_order_number INTEGER,
+  created_by       TEXT,
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_standing_business ON standing_orders(business_id, active);
+
 -- ---------- restaurant pack ----------
 CREATE TABLE IF NOT EXISTS orders (
   id               TEXT PRIMARY KEY,
@@ -1890,6 +1911,9 @@ function addDays(date, n) {
 function weekdayOf(date) {
   const [y, m, d] = date.split("-").map(Number);
   return (new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7;
+}
+function formatClock(t, tz) {
+  return new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz }).format(t);
 }
 
 // server/workspace.ts
@@ -4157,6 +4181,129 @@ var OrderService = class {
   }
 };
 
+// server/restaurant/standing.ts
+import crypto8 from "node:crypto";
+var LEAD_MS = 30 * 6e4;
+var STALE_MS = 60 * 6e4;
+var DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+var toStanding = (r) => ({
+  id: r.id,
+  customerName: r.customer_name,
+  phone: r.phone,
+  lines: JSON.parse(r.lines_json),
+  summary: r.summary,
+  weekdays: r.weekdays.split(",").filter(Boolean).map(Number),
+  pickupTime: r.pickup_time,
+  notes: r.notes,
+  active: r.active === 1,
+  lastPlacedFor: r.last_placed_for,
+  lastOrderNumber: r.last_order_number,
+  createdAt: r.created_at
+});
+function describeDays(weekdays) {
+  const k = weekdays.join(",");
+  if (k === "0,1,2,3,4,5,6") return "every day";
+  if (k === "0,1,2,3,4") return "every weekday";
+  if (k === "5,6") return "every weekend";
+  const names = weekdays.map((d) => DAY_NAMES[d]);
+  return `every ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0]}`;
+}
+var StandingOrders = class {
+  constructor(db2, orders, log, clock2 = Date.now) {
+    this.db = db2;
+    this.orders = orders;
+    this.log = log;
+    this.clock = clock2;
+  }
+  db;
+  orders;
+  log;
+  clock;
+  tz(bid) {
+    return this.db.prepare("SELECT timezone FROM businesses WHERE id = ?").get(bid)?.timezone ?? "America/New_York";
+  }
+  list(bid, opts = {}) {
+    const rows = this.db.prepare(`SELECT * FROM standing_orders WHERE business_id = ?${opts.includeStopped ? "" : " AND active = 1"} ORDER BY customer_name COLLATE NOCASE, created_at`).all(bid);
+    return rows.map(toStanding);
+  }
+  get(bid, id) {
+    const r = this.db.prepare("SELECT * FROM standing_orders WHERE business_id = ? AND id = ?").get(bid, id);
+    return r ? toStanding(r) : null;
+  }
+  create(bid, input) {
+    const id = crypto8.randomUUID();
+    const now = this.clock();
+    const tz = this.tz(bid);
+    const today2 = localDate(now, tz);
+    const skipToday = zonedToEpoch(today2, input.pickupTime, tz) <= now ? today2 : null;
+    this.db.prepare("INSERT INTO standing_orders (id, business_id, customer_name, phone, lines_json, summary, weekdays, pickup_time, notes, active, last_placed_for, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)").run(id, bid, input.customerName.slice(0, 60), input.phone, JSON.stringify(input.lines), input.summary.slice(0, 300), input.weekdays.join(","), input.pickupTime, input.notes?.slice(0, 200) ?? null, skipToday, input.createdBy, now, now);
+    return this.get(bid, id);
+  }
+  stop(bid, id) {
+    return this.db.prepare("UPDATE standing_orders SET active = 0, updated_at = ? WHERE business_id = ? AND id = ? AND active = 1").run(this.clock(), bid, id).changes > 0;
+  }
+  /** When the next pickup is (epoch ms), counting today if it isn't placed yet and not past. */
+  nextPickup(bid, so) {
+    if (!so.weekdays.length) return null;
+    const tz = this.tz(bid);
+    const now = this.clock();
+    const today2 = localDate(now, tz);
+    for (let i = 0; i < 8; i++) {
+      const date = addDays(today2, i);
+      if (!so.weekdays.includes(weekdayOf(date))) continue;
+      if (date === so.lastPlacedFor) continue;
+      const at2 = zonedToEpoch(date, so.pickupTime, tz);
+      if (at2 > now) return at2;
+    }
+    return null;
+  }
+  describe(bid, so) {
+    const tz = this.tz(bid);
+    const next = this.nextPickup(bid, so);
+    const when = `${describeDays(so.weekdays)} at ${formatClock(zonedToEpoch(localDate(this.clock(), tz), so.pickupTime, tz), tz)}`;
+    return `${so.summary} for ${so.customerName}, ${when}${next ? ` (next: ${new Intl.DateTimeFormat("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: tz }).format(next)})` : ""}`;
+  }
+  /** Send every pickup that's due to the kitchen. Returns what was placed. */
+  placeDue(bid) {
+    const list = this.list(bid);
+    if (!list.length) return [];
+    const tz = this.tz(bid);
+    const now = this.clock();
+    const today2 = localDate(now, tz);
+    const wd = localParts(now, tz).weekday;
+    const placed = [];
+    for (const so of list) {
+      if (!so.weekdays.includes(wd) || so.lastPlacedFor === today2) continue;
+      const pickupAt = zonedToEpoch(today2, so.pickupTime, tz);
+      if (now < pickupAt - LEAD_MS || now > pickupAt + STALE_MS) continue;
+      const claimed = this.db.prepare("UPDATE standing_orders SET last_placed_for = ?, updated_at = ? WHERE id = ? AND (last_placed_for IS NULL OR last_placed_for <> ?)").run(today2, now, so.id, today2).changes;
+      if (!claimed) continue;
+      const clock2 = formatClock(pickupAt, tz);
+      try {
+        const res = this.orders(bid).createOrder({
+          source: "phone",
+          customerName: so.customerName,
+          phone: so.phone,
+          lines: so.lines,
+          notes: `Regular order, pickup ${clock2}${so.notes ? `. ${so.notes}` : ""}`,
+          idempotencyKey: `standing-${so.id}-${today2}`
+        });
+        this.db.prepare("UPDATE standing_orders SET last_order_number = ? WHERE id = ?").run(res.order.number, so.id);
+        if (res.created) this.log(bid, `Placed the regular order #${res.order.number} for ${so.customerName} (pickup ${clock2}): ${so.summary}`);
+        placed.push({ standing: { ...so, lastPlacedFor: today2, lastOrderNumber: res.order.number }, orderNumber: res.order.number });
+      } catch (err) {
+        console.warn(`[standing] couldn't place the regular order for ${so.customerName}:`, err instanceof Error ? err.message : err);
+        this.log(bid, `Couldn't place the regular order for ${so.customerName} (pickup ${clock2}): ${err instanceof Error ? err.message : "error"}`);
+      }
+    }
+    return placed;
+  }
+  /** Every business with a regular order (for the kitchen tick). */
+  businessesWithStanding() {
+    return this.db.prepare("SELECT DISTINCT business_id FROM standing_orders WHERE active = 1").all().map((r) => r.business_id);
+  }
+};
+
 // server/weather.ts
 var DEFAULT_PLACE = { name: "Millburn, NJ", lat: 40.7248, lon: -74.3046 };
 var STATES = {
@@ -4337,7 +4484,7 @@ function crowdTip(hours, weather) {
 }
 
 // server/contacts.ts
-import crypto8 from "node:crypto";
+import crypto9 from "node:crypto";
 var CONTACT_KINDS = ["staff", "supplier", "other"];
 var toContact = (r) => ({ id: r.id, kind: r.kind, name: r.name, role: r.role, phone: r.phone, email: r.email, notes: r.notes, createdAt: r.created_at, updatedAt: r.updated_at });
 var clean3 = (v, max) => {
@@ -4400,7 +4547,7 @@ var Contacts = class {
   }
   create(bid, input) {
     const v = this.validate(input);
-    const id = crypto8.randomUUID();
+    const id = crypto9.randomUUID();
     const now = this.clock();
     this.db.prepare("INSERT INTO contacts (id, business_id, kind, name, role, phone, email, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id, bid, v.kind, v.name, v.role, v.phone, v.email, v.notes, now, now);
     return this.get(bid, id);
@@ -4428,7 +4575,7 @@ var Contacts = class {
 };
 
 // server/outbound.ts
-import crypto9 from "node:crypto";
+import crypto10 from "node:crypto";
 var toEntry = (r) => ({
   id: r.id,
   channel: r.channel,
@@ -4452,7 +4599,7 @@ var OutboundLog = class {
   db;
   clock;
   add(bid, e) {
-    const id = crypto9.randomUUID();
+    const id = crypto10.randomUUID();
     const now = this.clock();
     this.db.prepare(
       "INSERT INTO outbound_log (id, business_id, channel, to_address, to_name, subject, body, status, provider_id, detail, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -4478,13 +4625,13 @@ var OutboundLog = class {
 };
 function twilioSignature(authToken, url, params) {
   const data = url + Object.keys(params).sort().map((k) => k + params[k]).join("");
-  return crypto9.createHmac("sha1", authToken).update(data, "utf8").digest("base64");
+  return crypto10.createHmac("sha1", authToken).update(data, "utf8").digest("base64");
 }
 function validTwilioSignature(authToken, url, params, given) {
   if (!given) return false;
   const want = Buffer.from(twilioSignature(authToken, url, params));
   const got = Buffer.from(given);
-  return want.length === got.length && crypto9.timingSafeEqual(want, got);
+  return want.length === got.length && crypto10.timingSafeEqual(want, got);
 }
 
 // server/mailer.ts
@@ -4819,6 +4966,8 @@ var Services = class {
   /** What Amicable learns from the owner's habits and the business data. */
   learning;
   caller;
+  /** Regular pickup orders ("every Friday at 6 PM") that place themselves. */
+  standing;
   clock;
   /** "orders" (businessId, orderIds) whenever any restaurant's orders or plan change. */
   events = new EventEmitter2();
@@ -4838,6 +4987,7 @@ var Services = class {
     this.contacts = new Contacts(this.db, this.clock);
     this.outbound = new OutboundLog(this.db, this.clock);
     this.caller = opts.caller ?? Caller.fromEnv();
+    this.standing = new StandingOrders(this.db, (bid) => this.orders(bid), (bid, summary) => this.platform.logActivity(bid, "Amicable", "order", summary, "/app/kitchen"), this.clock);
     this.weather = new WeatherService(this.db, this.platform, opts.weatherFetch ?? fetch, this.clock);
     this.platform.hooks = {
       toolIssues: (bid, toolId) => {
@@ -4881,8 +5031,18 @@ var Services = class {
   forgetBusiness(businessId) {
     this.orderServices.delete(businessId);
   }
-  /** Re-plan every restaurant with an active kitchen (time passing changes the plan). */
-  tickKitchens() {
+  /**
+   * Place due regular orders, then re-plan every restaurant with an active kitchen (time passing
+   * changes the plan). placeStanding picks the businesses whose regular orders this tick places.
+   */
+  tickKitchens(placeStanding = () => true) {
+    for (const bid of this.standing.businessesWithStanding().filter(placeStanding)) {
+      try {
+        this.standing.placeDue(bid);
+      } catch (err) {
+        console.error(`[scheduler] regular orders failed for ${bid.slice(0, 8)}:`, err);
+      }
+    }
     const rows = this.db.prepare("SELECT DISTINCT business_id FROM orders WHERE status IN ('confirmed','scheduled','preparing','baking')").all();
     for (const r of rows) {
       try {
@@ -5065,6 +5225,12 @@ kitchen.recompute("seed");
     [-2, 6500, "Riverton Gazette", "Coupon ad", "Marketing & Advertising"]
   ]) asOf(at(d, "10:00"), () => ws.createExpense({ spentAt: at(d, "10:00"), amountCents: amt, vendor, description: desc, category: cat }));
   asOf(at(-30, "09:00"), () => ws.createCustomer({ name: "Jersey Dairy", email: "orders@jerseydairy.example", notes: "Supplier: mozzarella and dairy", source: "manual" }));
+  asOf(at(-30, "09:05"), () => {
+    s.contacts.create(P, { kind: "supplier", name: "Jersey Dairy", role: "Mozzarella and dairy supplier", phone: "(555) 010-4410", email: "orders@jerseydairy.example", notes: "Reorder mozzarella in 20 lb lots." });
+    s.contacts.create(P, { kind: "supplier", name: "Riverton Produce", role: "Produce supplier", phone: "(555) 010-3377", email: "sales@rivertonproduce.example", notes: "Weekly produce delivery." });
+    s.contacts.create(P, { kind: "supplier", name: "BoxCo", role: "Pizza box supplier", phone: "(555) 010-9021", email: "orders@boxco.example", notes: null });
+    s.contacts.create(P, { kind: "staff", name: "Sam Rivera", role: "Kitchen manager", phone: "(555) 010-5512", email: "sam@amicable.example", notes: null });
+  });
   {
     const reorder = (daysAgo) => ({ item: "mozzarella", qty: 20, unit: "pounds", supplier: "Jersey Dairy", at: at(-daysAgo, "09:30"), weekday: new Date(at(-daysAgo, "12:00")).getUTCDay() });
     const emails = [14, 7].map((d) => ({ to: "Jersey Dairy", at: at(-d, "09:30"), greeting: "Hi {name} team,", closing: "Thanks, / Alex" }));

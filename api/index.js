@@ -1,6 +1,6 @@
 // server/vercel.ts
 import fs5 from "node:fs";
-import crypto14 from "node:crypto";
+import crypto15 from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 
 // server/db.ts
@@ -354,6 +354,27 @@ CREATE TABLE IF NOT EXISTS outbound_log (
 );
 CREATE INDEX IF NOT EXISTS idx_outbound_business ON outbound_log(business_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_outbound_provider ON outbound_log(provider_id);
+
+-- Regular (standing) pickup orders: "a large pepperoni for John every Friday at 6 PM". Each
+-- pickup day the order goes to the kitchen on its own a little before the pickup time.
+CREATE TABLE IF NOT EXISTS standing_orders (
+  id               TEXT PRIMARY KEY,
+  business_id      TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  customer_name    TEXT NOT NULL,
+  phone            TEXT,
+  lines_json       TEXT NOT NULL,
+  summary          TEXT NOT NULL,
+  weekdays         TEXT NOT NULL,             -- "0,4": 0 = Monday \u2026 6 = Sunday
+  pickup_time      TEXT NOT NULL,             -- "18:00", the business's local time
+  notes            TEXT,
+  active           INTEGER NOT NULL DEFAULT 1,
+  last_placed_for  TEXT,                      -- local date of the last pickup sent to the kitchen
+  last_order_number INTEGER,
+  created_by       TEXT,
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_standing_business ON standing_orders(business_id, active);
 
 -- ---------- restaurant pack ----------
 CREATE TABLE IF NOT EXISTS orders (
@@ -4332,6 +4353,154 @@ var OrderService = class {
   }
 };
 
+// server/restaurant/standing.ts
+import crypto8 from "node:crypto";
+var LEAD_MS = 30 * 6e4;
+var STALE_MS = 60 * 6e4;
+var DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+var toStanding = (r) => ({
+  id: r.id,
+  customerName: r.customer_name,
+  phone: r.phone,
+  lines: JSON.parse(r.lines_json),
+  summary: r.summary,
+  weekdays: r.weekdays.split(",").filter(Boolean).map(Number),
+  pickupTime: r.pickup_time,
+  notes: r.notes,
+  active: r.active === 1,
+  lastPlacedFor: r.last_placed_for,
+  lastOrderNumber: r.last_order_number,
+  createdAt: r.created_at
+});
+function parseClock(v) {
+  const m = /^\s*(\d{1,2})(?::?(\d{2}))?\s*([ap])?\.?\s*m?\.?\s*$/i.exec(String(v ?? ""));
+  if (!m) return null;
+  let h = Number(m[1]);
+  const min = Number(m[2] ?? 0);
+  const ap = m[3]?.toLowerCase();
+  if (ap === "p" && h < 12) h += 12;
+  if (ap === "a" && h === 12) h = 0;
+  if (h > 23 || min > 59) return null;
+  return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+}
+function parseDays(days) {
+  const out = /* @__PURE__ */ new Set();
+  for (const raw of days ?? []) {
+    const d = String(raw).toLowerCase().trim();
+    if (/^(every ?day|daily|all)$/.test(d)) [0, 1, 2, 3, 4, 5, 6].forEach((x) => out.add(x));
+    else if (/^week ?days?$/.test(d)) [0, 1, 2, 3, 4].forEach((x) => out.add(x));
+    else if (/^week ?ends?$/.test(d)) [5, 6].forEach((x) => out.add(x));
+    else {
+      const i = DAY_NAMES.findIndex((n) => n.toLowerCase().startsWith(d.slice(0, 3)) && d.length >= 2);
+      if (i >= 0) out.add(i);
+    }
+  }
+  return [...out].sort((a, b) => a - b);
+}
+function describeDays(weekdays) {
+  const k = weekdays.join(",");
+  if (k === "0,1,2,3,4,5,6") return "every day";
+  if (k === "0,1,2,3,4") return "every weekday";
+  if (k === "5,6") return "every weekend";
+  const names = weekdays.map((d) => DAY_NAMES[d]);
+  return `every ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0]}`;
+}
+var StandingOrders = class {
+  constructor(db, orders, log, clock = Date.now) {
+    this.db = db;
+    this.orders = orders;
+    this.log = log;
+    this.clock = clock;
+  }
+  db;
+  orders;
+  log;
+  clock;
+  tz(bid) {
+    return this.db.prepare("SELECT timezone FROM businesses WHERE id = ?").get(bid)?.timezone ?? "America/New_York";
+  }
+  list(bid, opts = {}) {
+    const rows = this.db.prepare(`SELECT * FROM standing_orders WHERE business_id = ?${opts.includeStopped ? "" : " AND active = 1"} ORDER BY customer_name COLLATE NOCASE, created_at`).all(bid);
+    return rows.map(toStanding);
+  }
+  get(bid, id2) {
+    const r = this.db.prepare("SELECT * FROM standing_orders WHERE business_id = ? AND id = ?").get(bid, id2);
+    return r ? toStanding(r) : null;
+  }
+  create(bid, input) {
+    const id2 = crypto8.randomUUID();
+    const now = this.clock();
+    const tz = this.tz(bid);
+    const today = localDate(now, tz);
+    const skipToday = zonedToEpoch(today, input.pickupTime, tz) <= now ? today : null;
+    this.db.prepare("INSERT INTO standing_orders (id, business_id, customer_name, phone, lines_json, summary, weekdays, pickup_time, notes, active, last_placed_for, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)").run(id2, bid, input.customerName.slice(0, 60), input.phone, JSON.stringify(input.lines), input.summary.slice(0, 300), input.weekdays.join(","), input.pickupTime, input.notes?.slice(0, 200) ?? null, skipToday, input.createdBy, now, now);
+    return this.get(bid, id2);
+  }
+  stop(bid, id2) {
+    return this.db.prepare("UPDATE standing_orders SET active = 0, updated_at = ? WHERE business_id = ? AND id = ? AND active = 1").run(this.clock(), bid, id2).changes > 0;
+  }
+  /** When the next pickup is (epoch ms), counting today if it isn't placed yet and not past. */
+  nextPickup(bid, so) {
+    if (!so.weekdays.length) return null;
+    const tz = this.tz(bid);
+    const now = this.clock();
+    const today = localDate(now, tz);
+    for (let i = 0; i < 8; i++) {
+      const date = addDays(today, i);
+      if (!so.weekdays.includes(weekdayOf(date))) continue;
+      if (date === so.lastPlacedFor) continue;
+      const at = zonedToEpoch(date, so.pickupTime, tz);
+      if (at > now) return at;
+    }
+    return null;
+  }
+  describe(bid, so) {
+    const tz = this.tz(bid);
+    const next = this.nextPickup(bid, so);
+    const when = `${describeDays(so.weekdays)} at ${formatClock(zonedToEpoch(localDate(this.clock(), tz), so.pickupTime, tz), tz)}`;
+    return `${so.summary} for ${so.customerName}, ${when}${next ? ` (next: ${new Intl.DateTimeFormat("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: tz }).format(next)})` : ""}`;
+  }
+  /** Send every pickup that's due to the kitchen. Returns what was placed. */
+  placeDue(bid) {
+    const list = this.list(bid);
+    if (!list.length) return [];
+    const tz = this.tz(bid);
+    const now = this.clock();
+    const today = localDate(now, tz);
+    const wd = localParts(now, tz).weekday;
+    const placed = [];
+    for (const so of list) {
+      if (!so.weekdays.includes(wd) || so.lastPlacedFor === today) continue;
+      const pickupAt = zonedToEpoch(today, so.pickupTime, tz);
+      if (now < pickupAt - LEAD_MS || now > pickupAt + STALE_MS) continue;
+      const claimed = this.db.prepare("UPDATE standing_orders SET last_placed_for = ?, updated_at = ? WHERE id = ? AND (last_placed_for IS NULL OR last_placed_for <> ?)").run(today, now, so.id, today).changes;
+      if (!claimed) continue;
+      const clock = formatClock(pickupAt, tz);
+      try {
+        const res = this.orders(bid).createOrder({
+          source: "phone",
+          customerName: so.customerName,
+          phone: so.phone,
+          lines: so.lines,
+          notes: `Regular order, pickup ${clock}${so.notes ? `. ${so.notes}` : ""}`,
+          idempotencyKey: `standing-${so.id}-${today}`
+        });
+        this.db.prepare("UPDATE standing_orders SET last_order_number = ? WHERE id = ?").run(res.order.number, so.id);
+        if (res.created) this.log(bid, `Placed the regular order #${res.order.number} for ${so.customerName} (pickup ${clock}): ${so.summary}`);
+        placed.push({ standing: { ...so, lastPlacedFor: today, lastOrderNumber: res.order.number }, orderNumber: res.order.number });
+      } catch (err) {
+        console.warn(`[standing] couldn't place the regular order for ${so.customerName}:`, err instanceof Error ? err.message : err);
+        this.log(bid, `Couldn't place the regular order for ${so.customerName} (pickup ${clock}): ${err instanceof Error ? err.message : "error"}`);
+      }
+    }
+    return placed;
+  }
+  /** Every business with a regular order (for the kitchen tick). */
+  businessesWithStanding() {
+    return this.db.prepare("SELECT DISTINCT business_id FROM standing_orders WHERE active = 1").all().map((r) => r.business_id);
+  }
+};
+
 // server/weather.ts
 var DEFAULT_PLACE = { name: "Millburn, NJ", lat: 40.7248, lon: -74.3046 };
 var STATES = {
@@ -4512,7 +4681,7 @@ function crowdTip(hours, weather) {
 }
 
 // server/contacts.ts
-import crypto8 from "node:crypto";
+import crypto9 from "node:crypto";
 var CONTACT_KINDS = ["staff", "supplier", "other"];
 var toContact = (r) => ({ id: r.id, kind: r.kind, name: r.name, role: r.role, phone: r.phone, email: r.email, notes: r.notes, createdAt: r.created_at, updatedAt: r.updated_at });
 var clean3 = (v, max) => {
@@ -4575,7 +4744,7 @@ var Contacts = class {
   }
   create(bid, input) {
     const v = this.validate(input);
-    const id2 = crypto8.randomUUID();
+    const id2 = crypto9.randomUUID();
     const now = this.clock();
     this.db.prepare("INSERT INTO contacts (id, business_id, kind, name, role, phone, email, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id2, bid, v.kind, v.name, v.role, v.phone, v.email, v.notes, now, now);
     return this.get(bid, id2);
@@ -4603,7 +4772,7 @@ var Contacts = class {
 };
 
 // server/outbound.ts
-import crypto9 from "node:crypto";
+import crypto10 from "node:crypto";
 var toEntry = (r) => ({
   id: r.id,
   channel: r.channel,
@@ -4627,7 +4796,7 @@ var OutboundLog = class {
   db;
   clock;
   add(bid, e) {
-    const id2 = crypto9.randomUUID();
+    const id2 = crypto10.randomUUID();
     const now = this.clock();
     this.db.prepare(
       "INSERT INTO outbound_log (id, business_id, channel, to_address, to_name, subject, body, status, provider_id, detail, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -4653,13 +4822,13 @@ var OutboundLog = class {
 };
 function twilioSignature(authToken, url, params) {
   const data = url + Object.keys(params).sort().map((k) => k + params[k]).join("");
-  return crypto9.createHmac("sha1", authToken).update(data, "utf8").digest("base64");
+  return crypto10.createHmac("sha1", authToken).update(data, "utf8").digest("base64");
 }
 function validTwilioSignature(authToken, url, params, given) {
   if (!given) return false;
   const want = Buffer.from(twilioSignature(authToken, url, params));
   const got = Buffer.from(given);
-  return want.length === got.length && crypto9.timingSafeEqual(want, got);
+  return want.length === got.length && crypto10.timingSafeEqual(want, got);
 }
 
 // server/mailer.ts
@@ -4994,6 +5163,8 @@ var Services = class {
   /** What Amicable learns from the owner's habits and the business data. */
   learning;
   caller;
+  /** Regular pickup orders ("every Friday at 6 PM") that place themselves. */
+  standing;
   clock;
   /** "orders" (businessId, orderIds) whenever any restaurant's orders or plan change. */
   events = new EventEmitter2();
@@ -5013,6 +5184,7 @@ var Services = class {
     this.contacts = new Contacts(this.db, this.clock);
     this.outbound = new OutboundLog(this.db, this.clock);
     this.caller = opts.caller ?? Caller.fromEnv();
+    this.standing = new StandingOrders(this.db, (bid) => this.orders(bid), (bid, summary) => this.platform.logActivity(bid, "Amicable", "order", summary, "/app/kitchen"), this.clock);
     this.weather = new WeatherService(this.db, this.platform, opts.weatherFetch ?? fetch, this.clock);
     this.platform.hooks = {
       toolIssues: (bid, toolId) => {
@@ -5056,8 +5228,18 @@ var Services = class {
   forgetBusiness(businessId) {
     this.orderServices.delete(businessId);
   }
-  /** Re-plan every restaurant with an active kitchen (time passing changes the plan). */
-  tickKitchens() {
+  /**
+   * Place due regular orders, then re-plan every restaurant with an active kitchen (time passing
+   * changes the plan). placeStanding picks the businesses whose regular orders this tick places.
+   */
+  tickKitchens(placeStanding = () => true) {
+    for (const bid of this.standing.businessesWithStanding().filter(placeStanding)) {
+      try {
+        this.standing.placeDue(bid);
+      } catch (err) {
+        console.error(`[scheduler] regular orders failed for ${bid.slice(0, 8)}:`, err);
+      }
+    }
     const rows = this.db.prepare("SELECT DISTINCT business_id FROM orders WHERE status IN ('confirmed','scheduled','preparing','baking')").all();
     for (const r of rows) {
       try {
@@ -5077,7 +5259,7 @@ import cookie from "@fastify/cookie";
 import multipart from "@fastify/multipart";
 
 // server/ai/customerAgent.ts
-import crypto10 from "node:crypto";
+import crypto11 from "node:crypto";
 
 // server/security.ts
 var RateLimiter = class {
@@ -5369,7 +5551,7 @@ ${caps.faq.trim()}`);
     const ws = this.s.workspace(bid);
     const conversationId = ws.startConversation(channel === "phone" ? "phone" : "chat", { contact: callerNumber });
     ws.addMessage(conversationId, "assistant", caps.greeting);
-    const id2 = crypto10.randomUUID();
+    const id2 = crypto11.randomUUID();
     const s = {
       id: id2,
       bid,
@@ -5756,7 +5938,7 @@ Via ${actor.toLowerCase()}.`,
   }
   /** Test helper: a session without the model. */
   _testSession(bid, channel, callerNumber = null) {
-    const id2 = crypto10.randomUUID();
+    const id2 = crypto11.randomUUID();
     const conversationId = this.s.workspace(bid).startConversation(channel === "phone" ? "phone" : "chat", { contact: callerNumber });
     const s = {
       id: id2,
@@ -5787,7 +5969,7 @@ Via ${actor.toLowerCase()}.`,
 };
 
 // server/ai/assistant.ts
-import crypto11 from "node:crypto";
+import crypto12 from "node:crypto";
 
 // server/insights.ts
 var DAY2 = 864e5;
@@ -6136,6 +6318,9 @@ ${draft}
     else if (name === "send_email") lines.push(`Sent. ${out.to_name ?? out.to} has it.`);
     else if (name === "make_call") lines.push(`Calling ${out.to_name ?? out.to} now.`);
     else if (name === "take_order") lines.push(`Done. Order ${out.order_number} for ${out.customer} is in the kitchen, ready around ${out.ready_at}.`);
+    else if (name === "schedule_regular_order" && out.already_set_up) lines.push(`That's already set up: ${out.plan}.`);
+    else if (name === "schedule_regular_order") lines.push(`Done. ${out.saved}.${out.placed_now ? ` ${out.placed_now}` : out.next_pickup ? ` The first one goes to the kitchen before pickup on ${out.next_pickup}.` : ""}`);
+    else if (name === "cancel_regular_order") lines.push(`Done, I stopped the regular order: ${out.stopped}.`);
     else return null;
   }
   return lines.length ? lines.join(" ") : null;
@@ -6163,10 +6348,10 @@ var PAGES = {
 };
 var TTL = 2 * 60 * 60 * 1e3;
 var obj = (properties) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
-var PROCESS_SECRET = crypto11.randomBytes(32).toString("hex");
+var PROCESS_SECRET = crypto12.randomBytes(32).toString("hex");
 var carrySign = (payload) => {
   const env = process.env.SESSION_SECRET?.trim();
-  return crypto11.createHmac("sha256", env && env.length >= 16 ? `amicable-carry|${env}` : PROCESS_SECRET).update(payload).digest("base64url");
+  return crypto12.createHmac("sha256", env && env.length >= 16 ? `amicable-carry|${env}` : PROCESS_SECRET).update(payload).digest("base64url");
 };
 var Assistant = class {
   constructor(s) {
@@ -6182,7 +6367,7 @@ var Assistant = class {
       if (found && found.userId === userId && found.bid === bid) return found;
     }
     const c = carry ? this.readCarry(carry, userId, bid) : null;
-    const sid = c && id2 && /^[0-9a-f-]{36}$/i.test(id2) && !this.sessions.has(id2) ? id2 : crypto11.randomUUID();
+    const sid = c && id2 && /^[0-9a-f-]{36}$/i.test(id2) && !this.sessions.has(id2) ? id2 : crypto12.randomUUID();
     const messages = c ? c.h.map((t) => ({ role: t.r === "u" ? "user" : "assistant", content: t.c })) : [];
     const prevReply = c ? [...c.h].reverse().find((t) => t.r === "a")?.c ?? "" : "";
     const s = { id: sid, userId, bid, messages, turns: [], pending: c?.p ? { ...c.p, turn: 0 } : null, turn: 0, lastUserText: "", prevReply, offer: c?.o ?? null, busy: false, lastActivity: now };
@@ -6233,7 +6418,7 @@ ${c}`.slice(-1200);
     if (!payload || !sig) return null;
     const want = Buffer.from(carrySign(payload));
     const got = Buffer.from(sig);
-    if (want.length !== got.length || !crypto11.timingSafeEqual(want, got)) return null;
+    if (want.length !== got.length || !crypto12.timingSafeEqual(want, got)) return null;
     try {
       const c = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
       return c.u === userId && c.b === bid && c.e > this.s.clock() && Array.isArray(c.h) ? c : null;
@@ -6350,6 +6535,26 @@ ${c}`.slice(-1200);
             items: { type: "array", items: obj({ item: { type: "string", description: "Menu item name" }, size: { type: ["string", "null"], enum: [...SIZES, null] }, quantity: { type: "integer" } }) },
             notes: { type: ["string", "null"] }
           })
+        },
+        {
+          name: "schedule_regular_order",
+          strict: true,
+          description: "Set up a regular (repeating) pickup order: the same items for a customer on set days at a set time, e.g. 'every Friday at 6 PM John picks up 2 large pepperonis'. Call it straight away (phone optional: pass null, never ask for it). It reads the plan back and saves it only after the owner says yes; each pickup day the order then goes to the kitchen on its own 30 minutes before the pickup time.",
+          input_schema: obj({
+            customer_name: { type: "string" },
+            phone: { type: ["string", "null"] },
+            items: { type: "array", items: obj({ item: { type: "string", description: "Menu item name" }, size: { type: ["string", "null"], enum: [...SIZES, null] }, quantity: { type: "integer" } }) },
+            days: { type: "array", items: { type: "string" }, description: 'Pickup days: day names ("Friday"), or "weekdays", "weekends", "every day"' },
+            pickup_time: { type: "string", description: 'Pickup time, e.g. "6 PM" or "18:00"' },
+            notes: { type: ["string", "null"] }
+          })
+        },
+        { name: "list_regular_orders", strict: true, description: "The regular (repeating) pickup orders that are set up: customer, items, days, time and the next pickup.", input_schema: obj({}) },
+        {
+          name: "cancel_regular_order",
+          strict: true,
+          description: "Stop a regular pickup order, found by the customer's name (or words from it). Needs the owner's yes first. Orders already sent to the kitchen stay.",
+          input_schema: obj({ customer_name: { type: "string" } })
         }
       );
     }
@@ -6501,7 +6706,8 @@ Rules
 - Generated contracts and paperwork are drafts, not legal advice. Bookkeeping help is not tax or accounting advice.
 - LEGAL GUARDRAIL: legal and compliance paperwork (contracts and service agreements, policies, licenses, permits, insurance, tax documents) is never created, changed or deleted on your own judgment. You may read and summarize it. For any change, call the tool: it asks the owner for explicit permission for that exact action, every time. An earlier yes, a standing preference or "just handle it" never counts as permission.
 - You run the whole dashboard: orders, menu, tasks, customers, bookings, documents, invoices, expenses, contacts and business details, plus opening any page (navigate, with a filter when they ask for a narrowed list).
-- Emails and calls only happen through you (send_email, make_call). For staff and suppliers, use the saved contacts (list_contacts); "our cheese supplier" means the supplier whose role or notes say cheese.
+- Emails and calls only happen through you (send_email, make_call). For staff and suppliers, use the saved contacts (list_contacts); "our cheese supplier" means the supplier whose role or notes say cheese. To email or call someone by name, call send_email or make_call with their name straight away: those tools find the address or number themselves (contacts and customers), so don't decide someone has no email or phone before trying.
+- A repeating pickup order ("John picks up 2 large pepperonis every Friday at 6", "set up a regular order") is schedule_regular_order, never a task or reminder. Show or stop them with list_regular_orders and cancel_regular_order.
 - To repeat something ("replicate last Friday's order", "same follow-up for the flour vendor"), call find_past_actions first, then redo it with the normal tool, changing only what they asked.
 - When the owner tells you about their team, suppliers or business details, save them (save_contact, update_business_profile). When they correct you, save the correction with remember.
 - If they ask for something a turned-off tool would do, say which tool to turn on in the AI Tools library (use recommend_tools).
@@ -6752,6 +6958,23 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       note: "Nothing has changed yet. Ask the owner this question, and call this tool again only after they clearly say yes."
     };
   }
+  /** Menu lines for items as the owner names them ("2 large pepperoni"), priced. */
+  cartFrom(bid, items) {
+    const menu = this.s.orders(bid).getMenuOrNull();
+    if (!menu) return { error: "There's no menu set up yet." };
+    const norm2 = (x) => x.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
+    const lines = [];
+    for (const it of items ?? []) {
+      const want = norm2(String(it.item ?? "")).replace(/(pizza|pie)s?$/, "").replace(/s$/, "").trim();
+      const m = menu.items.find((x) => norm2(x.name).includes(want) || x.aliases.some((a) => norm2(a) === want || want.includes(norm2(a))));
+      if (!m) return { error: `Nothing on the menu matches "${it.item}".` };
+      lines.push({ itemId: m.id, size: it.size ?? null, crust: null, extraToppings: [], quantity: Math.max(1, Math.round(Number(it.quantity) || 1)), notes: null });
+    }
+    if (!lines.length) return { error: "Which items should the order have?" };
+    const priced = priceCart(menu, lines);
+    if (!priced.ok) return { problems: priced.errors };
+    return { lines, priced };
+  }
   /** A staff member, supplier or customer with an email address / phone number, by name, role or the address itself. */
   recipient(bid, want, need) {
     const ws = this.s.workspace(bid);
@@ -6837,22 +7060,12 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       case "take_order": {
         const i = input;
         const orders = this.s.orders(bid);
-        const menu = orders.getMenuOrNull();
-        if (!menu) return { ok: false, error: "There's no menu set up yet." };
-        const norm2 = (x) => x.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
-        const lines = [];
-        for (const it of i.items ?? []) {
-          const want = norm2(String(it.item ?? "")).replace(/(pizza|pie)s?$/, "").replace(/s$/, "").trim();
-          const m = menu.items.find((x) => norm2(x.name).includes(want) || x.aliases.some((a) => norm2(a) === want || want.includes(norm2(a))));
-          if (!m) return { ok: false, error: `Nothing on the menu matches "${it.item}".` };
-          lines.push({ itemId: m.id, size: it.size ?? null, crust: null, extraToppings: [], quantity: Math.max(1, Math.round(Number(it.quantity) || 1)), notes: null });
-        }
-        if (!lines.length) return { ok: false, error: "Which items should the order have?" };
-        const priced = priceCart(menu, lines);
-        if (!priced.ok) return { ok: false, problems: priced.errors };
+        const cart = this.cartFrom(bid, i.items);
+        if (!("priced" in cart)) return { ok: false, ...cart };
+        const { lines, priced } = cart;
         const who = String(i.customer_name ?? "").trim() || "a walk-in";
         const summary = priced.lines.map((l) => `${l.quantity} ${l.label}`).join(", ");
-        const key2 = crypto11.createHash("sha256").update(`${who}|${summary}`).digest("hex").slice(0, 16);
+        const key2 = crypto12.createHash("sha256").update(`${who}|${summary}`).digest("hex").slice(0, 16);
         const gate = this.needsYes(sess, name, input, key2, `Order for ${who}: ${summary}, ${formatCents(priced.totalCents)} with tax.`, [who, ...priced.lines.map((l) => l.label)]);
         if (gate) return { ...gate, ask: `That's ${summary} for ${who}, ${formatCents(priced.totalCents)} with tax. Should I send it to the kitchen?` };
         const res = orders.createOrder({ source: "phone", customerName: who, phone: i.phone, notes: i.notes, lines, idempotencyKey: `amicable-${sess.id}-${key2}` });
@@ -6861,6 +7074,58 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         this.s.platform.logActivity(bid, actor, "order", `Took order #${res.order.number} for ${who}: ${summary}`, "/app/kitchen");
         actions.push({ kind: "order", label: `Order #${res.order.number} for ${who}`, link: "/app/kitchen" });
         return { ok: true, order_number: res.order.number, customer: who, ready_at: ready2, total_with_tax: formatCents(res.order.totalCents) };
+      }
+      case "schedule_regular_order": {
+        const i = input;
+        const who = String(i.customer_name ?? "").trim();
+        if (!who) return { ok: false, error: "Who is the regular order for?" };
+        const weekdays = parseDays(i.days ?? []);
+        if (!weekdays.length) return { ok: false, error: "Which days should it be picked up? (e.g. Friday, weekdays)" };
+        const pickupTime = parseClock(i.pickup_time);
+        if (!pickupTime) return { ok: false, error: `"${i.pickup_time}" isn't a time I understand. What time is the pickup?` };
+        const cart = this.cartFrom(bid, i.items);
+        if (!("priced" in cart)) return { ok: false, ...cart };
+        const { lines, priced } = cart;
+        const summary = priced.lines.map((l) => `${l.quantity} ${l.label}`).join(", ");
+        const clock = formatClock(zonedToEpoch(localDate(this.s.clock(), tz), pickupTime, tz), tz);
+        const plan = `${summary} for ${who}, ${describeDays(weekdays)} at ${clock} (${formatCents(priced.totalCents)} with tax each time)`;
+        const same = this.s.standing.list(bid).find((x) => x.customerName.toLowerCase() === who.toLowerCase() && x.summary === summary && x.pickupTime === pickupTime && x.weekdays.join(",") === weekdays.join(","));
+        if (same) return { ok: true, already_set_up: true, plan: this.s.standing.describe(bid, same) };
+        const key2 = crypto12.createHash("sha256").update(`${who}|${summary}|${weekdays.join(",")}|${pickupTime}`).digest("hex").slice(0, 16);
+        const gate = this.needsYes(sess, name, input, key2, `Regular order: ${plan}.`, [who, clock, ...priced.lines.map((l) => l.label)]);
+        if (gate) return { ...gate, ask: `I'll set up ${plan}. Each time, it goes to the kitchen 30 minutes before pickup. Should I set it up?` };
+        const so = this.s.standing.create(bid, { customerName: who, phone: i.phone?.trim() || null, lines, summary, weekdays, pickupTime, notes: i.notes?.trim() || null, createdBy: actor });
+        const placed = this.s.standing.placeDue(bid).find((p) => p.standing.id === so.id);
+        const next = this.s.standing.nextPickup(bid, { ...so, lastPlacedFor: placed ? localDate(this.s.clock(), tz) : so.lastPlacedFor });
+        this.s.platform.logActivity(bid, actor, "order", `Set up a regular order: ${plan}`, "/app/kitchen");
+        actions.push({ kind: "order", label: `Regular order for ${who}, ${describeDays(weekdays)} at ${clock}`, link: "/app/kitchen" });
+        return {
+          ok: true,
+          saved: plan,
+          next_pickup: next ? formatDateTime(next, tz) : null,
+          ...placed ? { placed_now: `Today's pickup was due soon, so order #${placed.orderNumber} is already in the kitchen.` } : {}
+        };
+      }
+      case "list_regular_orders": {
+        const list = this.s.standing.list(bid);
+        return { ok: true, regular_orders: list.map((x) => this.s.standing.describe(bid, x)), ...list.length ? {} : { note: "No regular orders are set up." } };
+      }
+      case "cancel_regular_order": {
+        const i = input;
+        const q = String(i.customer_name ?? "").toLowerCase().trim();
+        const list = this.s.standing.list(bid);
+        const hits = list.filter((x) => x.customerName.toLowerCase() === q);
+        const found = hits.length ? hits : list.filter((x) => q && (x.customerName.toLowerCase().includes(q) || q.includes(x.customerName.toLowerCase())));
+        if (!found.length) return { ok: false, error: `There's no regular order for "${i.customer_name}".`, regular_orders: list.map((x) => this.s.standing.describe(bid, x)) };
+        if (found.length > 1) return { ok: false, error: "More than one regular order matches. Which one?", matches: found.map((x) => this.s.standing.describe(bid, x)) };
+        const so = found[0];
+        const desc = this.s.standing.describe(bid, so);
+        const gate = this.needsYes(sess, name, input, `stop:${so.id}`, `Stop the regular order: ${desc}?`, [so.customerName]);
+        if (gate) return { ...gate, ask: `Stop the regular order: ${desc}? Should I stop it?` };
+        this.s.standing.stop(bid, so.id);
+        this.s.platform.logActivity(bid, actor, "order", `Stopped the regular order for ${so.customerName}: ${so.summary}`, "/app/kitchen");
+        actions.push({ kind: "order", label: `Stopped the regular order for ${so.customerName}`, link: "/app/kitchen" });
+        return { ok: true, stopped: desc };
       }
       case "set_order_status": {
         const i = input;
@@ -6988,7 +7253,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       case "draft_document": {
         const i = input;
         if (LEGAL_DOC_TYPES.has(i.doc_type)) {
-          const key2 = crypto11.createHash("sha256").update(`${i.doc_type}|${i.instructions}`).digest("hex").slice(0, 16);
+          const key2 = crypto12.createHash("sha256").update(`${i.doc_type}|${i.instructions}`).digest("hex").slice(0, 16);
           const gate = this.needsYes(sess, name, input, key2, `Draft a ${DOC_TYPES[i.doc_type].label.toLowerCase()} (${String(i.instructions).slice(0, 140)}).`, [], { legal: true });
           if (gate) return gate;
         }
@@ -7045,7 +7310,7 @@ ${body}`;
         if (!this.s.mailer.configured) {
           return { ok: false, not_connected: true, draft, say: `Here's the email to ${who}. Email isn't connected yet, so I can't send it. Add the SMTP settings to connect it, or copy the draft for now.`, error: `Email sending isn't connected (missing on the server: ${Mailer.missingEnv().join(", ") || "SMTP settings"}). The draft is shown to the owner.` };
         }
-        const key2 = crypto11.createHash("sha256").update(`${toEmail}|${subject}|${body}`).digest("hex").slice(0, 16);
+        const key2 = crypto12.createHash("sha256").update(`${toEmail}|${subject}|${body}`).digest("hex").slice(0, 16);
         const gate = this.needsYes(sess, name, { ...i, body }, key2, `Email to ${who}: "${subject}".`, [who, subject]);
         if (gate) return { ...gate, draft, ask: `Here's the email to ${who}, about "${subject}". Want me to send it?` };
         let messageId = null;
@@ -7094,7 +7359,7 @@ ${body}`;
         }
         const digits = number.replace(/^\+1/, "").replace(/\D/g, "");
         const spoken = digits.length === 10 ? `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}` : number;
-        const key2 = crypto11.createHash("sha256").update(`${number}|${message}`).digest("hex").slice(0, 16);
+        const key2 = crypto12.createHash("sha256").update(`${number}|${message}`).digest("hex").slice(0, 16);
         const gate = this.needsYes(sess, name, { to: number, message }, key2, `Call ${who ?? spoken}?`, [who ?? "", spoken, digits.slice(-4)]);
         if (gate) return { ...gate, ask: `I'll call ${who ? `${who} at ` : ""}${spoken} and say: "${message}" Should I dial?` };
         let call;
@@ -7115,7 +7380,13 @@ ${body}`;
       case "list_contacts": {
         const i = input;
         const list = this.s.contacts.list(bid, { kind: i.kind ?? void 0, q: i.query });
-        return { ok: true, contacts: list.map((c) => ({ name: c.name, kind: c.kind, role: c.role, phone: c.phone, email: c.email, notes: c.notes })), ...list.length ? {} : { note: "Nobody saved yet. Offer to add them." } };
+        const contacts = list.map((c) => ({ name: c.name, kind: c.kind, role: c.role, phone: c.phone, email: c.email, notes: c.notes }));
+        if (!list.length && i.query?.trim()) {
+          for (const c of ws.listCustomers({ q: i.query.trim(), limit: 5 })) {
+            if (c.email || c.phone) contacts.push({ name: c.name, kind: "customer", role: null, phone: c.phone, email: c.email, notes: c.notes });
+          }
+        }
+        return { ok: true, contacts, ...contacts.length ? {} : { note: "Nobody saved by that name. Ask the owner for their email or phone, then offer to save them." } };
       }
       case "save_contact": {
         const i = input;
@@ -7209,7 +7480,7 @@ ${body}`;
         const legal = LEGAL_CATEGORIES.has(d.category) || !!patch.category && LEGAL_CATEGORIES.has(patch.category);
         if (legal) {
           const what = [patch.title && `rename it to "${patch.title}"`, patch.category && `move it to ${patch.category}`, i.expires_on && `set it to expire ${i.expires_on}`].filter(Boolean).join(", ");
-          const key2 = crypto11.createHash("sha256").update(`${d.id}|${JSON.stringify(patch)}`).digest("hex").slice(0, 16);
+          const key2 = crypto12.createHash("sha256").update(`${d.id}|${JSON.stringify(patch)}`).digest("hex").slice(0, 16);
           const gate = this.needsYes(sess, name, input, key2, `"${d.title}" (${d.category}): ${what}.`, [], { legal: true });
           if (gate) return gate;
         }
@@ -7393,7 +7664,7 @@ var epoch = z.number().int().min(0).max(864e10);
 import { z as z2 } from "zod";
 
 // server/googleAuth.ts
-import crypto12 from "node:crypto";
+import crypto13 from "node:crypto";
 var GoogleAuthError = class extends Error {
 };
 var AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -7417,7 +7688,7 @@ function safeNext(next) {
   return typeof next === "string" && next.length <= 500 && /^\/(?![/\\])/.test(next) && !/[\\\r\n]/.test(next) ? next : "/app";
 }
 var b64url = (buf) => buf.toString("base64url");
-var random = (bytes = 32) => b64url(crypto12.randomBytes(bytes));
+var random = (bytes = 32) => b64url(crypto13.randomBytes(bytes));
 var GoogleSignIn = class {
   constructor(config, fetchFn = fetch, clock = Date.now) {
     this.config = config;
@@ -7428,12 +7699,12 @@ var GoogleSignIn = class {
   fetchFn;
   clock;
   /** Signs the pending-login cookie. New on each start-up: a restart only cancels logins in progress. */
-  cookieKey = crypto12.randomBytes(32);
+  cookieKey = crypto13.randomBytes(32);
   keys = null;
   /** Start a login: the Google URL to redirect to, and the cookie value that must come back with it. */
   begin(next) {
     const pending = { state: random(), nonce: random(), verifier: random(48), next: safeNext(next), expires: this.clock() + 10 * 6e4 };
-    const challenge = b64url(crypto12.createHash("sha256").update(pending.verifier).digest());
+    const challenge = b64url(crypto13.createHash("sha256").update(pending.verifier).digest());
     const url = new URL(AUTH_URL);
     url.search = new URLSearchParams({
       client_id: this.config.clientId,
@@ -7482,8 +7753,8 @@ var GoogleSignIn = class {
     const header = parseJson(h);
     if (header.alg !== "RS256" || typeof header.kid !== "string") throw new GoogleAuthError("unexpected ID token algorithm");
     const jwk = await this.keyFor(header.kid);
-    const key2 = crypto12.createPublicKey({ key: jwk, format: "jwk" });
-    if (!crypto12.verify("RSA-SHA256", Buffer.from(`${h}.${p}`), key2, Buffer.from(sig, "base64url"))) {
+    const key2 = crypto13.createPublicKey({ key: jwk, format: "jwk" });
+    if (!crypto13.verify("RSA-SHA256", Buffer.from(`${h}.${p}`), key2, Buffer.from(sig, "base64url"))) {
       throw new GoogleAuthError("bad ID token signature");
     }
     const c = parseJson(p);
@@ -7517,13 +7788,13 @@ var GoogleSignIn = class {
   }
   sealCookie(p) {
     const body = b64url(Buffer.from(JSON.stringify(p)));
-    return `${body}.${b64url(crypto12.createHmac("sha256", this.cookieKey).update(body).digest())}`;
+    return `${body}.${b64url(crypto13.createHmac("sha256", this.cookieKey).update(body).digest())}`;
   }
   openCookie(value) {
     if (!value || value.length > 2e3) return null;
     const [body, mac] = value.split(".");
     if (!body || !mac) return null;
-    const expected = b64url(crypto12.createHmac("sha256", this.cookieKey).update(body).digest());
+    const expected = b64url(crypto13.createHmac("sha256", this.cookieKey).update(body).digest());
     if (!safeEqual(mac, expected)) return null;
     try {
       const p = JSON.parse(Buffer.from(body, "base64url").toString());
@@ -7543,7 +7814,7 @@ function parseJson(part) {
 function safeEqual(a, b) {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
-  return x.length === y.length && crypto12.timingSafeEqual(x, y);
+  return x.length === y.length && crypto13.timingSafeEqual(x, y);
 }
 
 // server/alerts.ts
@@ -8774,7 +9045,17 @@ async function buildApp(deps) {
   });
   app.addHook("preHandler", async (req) => {
     if (deps.cloud) await deps.cloud.beforeHandler(req);
-    if (req.routeOptions.url?.startsWith("/api/b/:bid") && !req.routeOptions.url.startsWith("/api/b/:bid/hooks/")) await loadBusiness(req);
+    if (req.routeOptions.url?.startsWith("/api/b/:bid") && !req.routeOptions.url.startsWith("/api/b/:bid/hooks/")) {
+      await loadBusiness(req);
+      const bid = req.params.bid;
+      if (bid) {
+        try {
+          if (s.standing.placeDue(bid).length) req.standingPlaced = true;
+        } catch (err) {
+          console.error("[standing] placing regular orders failed:", err);
+        }
+      }
+    }
   });
   if (deps.cloud) {
     const cloud = deps.cloud;
@@ -8831,7 +9112,7 @@ async function buildApp(deps) {
 }
 
 // server/cloudSync.ts
-import crypto13 from "node:crypto";
+import crypto14 from "node:crypto";
 var BUCKET = "amicable";
 var FRESH_MS = 3e3;
 function cloudFromEnv(db, onReplaced) {
@@ -8841,8 +9122,8 @@ function cloudFromEnv(db, onReplaced) {
   console.info("[cloud] Supabase storage on: registered businesses persist across instances");
   return new CloudSync(db, url, key2, onReplaced);
 }
-var sha = (s) => crypto13.createHash("sha256").update(s).digest("hex").slice(0, 32);
-var sha256 = (s) => crypto13.createHash("sha256").update(s).digest("hex");
+var sha = (s) => crypto14.createHash("sha256").update(s).digest("hex").slice(0, 32);
+var sha256 = (s) => crypto14.createHash("sha256").update(s).digest("hex");
 var CloudSync = class {
   constructor(db, url, key2, onReplaced) {
     this.db = db;
@@ -8874,7 +9155,7 @@ var CloudSync = class {
   }
   async get(path4) {
     try {
-      const bust = `cb=${Date.now().toString(36)}${crypto13.randomBytes(4).toString("hex")}`;
+      const bust = `cb=${Date.now().toString(36)}${crypto14.randomBytes(4).toString("hex")}`;
       const res = await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path4}?${bust}`, { headers: this.headers(), signal: AbortSignal.timeout(6e3) });
       if (!res.ok) return null;
       return await res.json();
@@ -9107,7 +9388,12 @@ var CloudSync = class {
         }
         return;
       }
-      if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return;
+      if (["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+        const placed = req.standingPlaced;
+        const bid = placed ? /^\/api\/b\/([0-9a-f-]{36})\//i.exec(req.url)?.[1] : null;
+        if (bid) await this.save(bid);
+        return;
+      }
       const body = req.body ?? {};
       if (path4 === "/api/auth/forgot" && typeof body.email === "string") {
         const u = this.db.prepare("SELECT id FROM users WHERE email = ?").get(body.email.trim().toLowerCase());
@@ -9150,10 +9436,10 @@ var DB_FILE = process.env.DATABASE_FILE ?? "/tmp/amicable-demo.db";
 var UPLOADS_DIR = process.env.UPLOADS_DIR ?? "/tmp/amicable-uploads";
 var ready = null;
 var lastTick = 0;
-var INSTANCE = crypto14.randomBytes(4).toString("hex");
+var INSTANCE = crypto15.randomBytes(4).toString("hex");
 var SEED_WINDOW_MS = 15 * 6e4;
 async function seedSameEverywhere() {
-  const realUUID = crypto14.randomUUID;
+  const realUUID = crypto15.randomUUID;
   const realNow = Date.now;
   const now = Math.floor(realNow() / SEED_WINDOW_MS) * SEED_WINDOW_MS;
   let a = 795548988;
@@ -9171,13 +9457,13 @@ async function seedSameEverywhere() {
     const h = b.toString("hex");
     return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
   };
-  crypto14.randomUUID = uuid2;
+  crypto15.randomUUID = uuid2;
   Date.now = () => now;
   syncBuiltinESMExports();
   try {
     await import("./_seed.js");
   } finally {
-    crypto14.randomUUID = realUUID;
+    crypto15.randomUUID = realUUID;
     Date.now = realNow;
     syncBuiltinESMExports();
   }
@@ -9213,8 +9499,10 @@ async function handler(req, res) {
   const now = Date.now();
   if (now - lastTick > 15e3) {
     lastTick = now;
+    const cloudOn = !!(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+    const isDemo = (bid) => services.db.prepare("SELECT is_demo FROM businesses WHERE id = ?").get(bid)?.is_demo === 1;
     try {
-      services.tickKitchens();
+      services.tickKitchens((bid) => !cloudOn || isDemo(bid));
     } catch (err) {
       console.warn("[kitchen] tick failed:", err);
     }

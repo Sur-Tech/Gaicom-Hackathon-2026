@@ -107,7 +107,19 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
   app.addHook("preHandler", async (req) => {
     if (deps.cloud) await deps.cloud.beforeHandler(req);
     // Provider webhooks (Twilio) aren't signed-in people: they prove themselves with a signature.
-    if (req.routeOptions.url?.startsWith("/api/b/:bid") && !req.routeOptions.url.startsWith("/api/b/:bid/hooks/")) await loadBusiness(req);
+    if (req.routeOptions.url?.startsWith("/api/b/:bid") && !req.routeOptions.url.startsWith("/api/b/:bid/hooks/")) {
+      await loadBusiness(req);
+      // Regular pickup orders that came due go to the kitchen now (the business was just loaded
+      // fresh, and a placed order marks the request so cloud storage saves it, even on a GET).
+      const bid = (req.params as { bid?: string }).bid;
+      if (bid) {
+        try {
+          if (s.standing.placeDue(bid).length) (req as typeof req & { standingPlaced?: boolean }).standingPlaced = true;
+        } catch (err) {
+          console.error("[standing] placing regular orders failed:", err);
+        }
+      }
+    }
   });
   if (deps.cloud) {
     const cloud = deps.cloud;

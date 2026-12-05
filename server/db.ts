@@ -359,6 +359,27 @@ CREATE TABLE IF NOT EXISTS outbound_log (
 CREATE INDEX IF NOT EXISTS idx_outbound_business ON outbound_log(business_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_outbound_provider ON outbound_log(provider_id);
 
+-- Regular (standing) pickup orders: "a large pepperoni for John every Friday at 6 PM". Each
+-- pickup day the order goes to the kitchen on its own a little before the pickup time.
+CREATE TABLE IF NOT EXISTS standing_orders (
+  id               TEXT PRIMARY KEY,
+  business_id      TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  customer_name    TEXT NOT NULL,
+  phone            TEXT,
+  lines_json       TEXT NOT NULL,
+  summary          TEXT NOT NULL,
+  weekdays         TEXT NOT NULL,             -- "0,4": 0 = Monday … 6 = Sunday
+  pickup_time      TEXT NOT NULL,             -- "18:00", the business's local time
+  notes            TEXT,
+  active           INTEGER NOT NULL DEFAULT 1,
+  last_placed_for  TEXT,                      -- local date of the last pickup sent to the kitchen
+  last_order_number INTEGER,
+  created_by       TEXT,
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_standing_business ON standing_orders(business_id, active);
+
 -- ---------- restaurant pack ----------
 CREATE TABLE IF NOT EXISTS orders (
   id               TEXT PRIMARY KEY,
