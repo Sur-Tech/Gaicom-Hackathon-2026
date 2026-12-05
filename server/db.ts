@@ -31,6 +31,18 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 
+-- Sign-in providers linked to an account ("google" + Google's stable account id, "sub").
+-- A separate table, so database files made before Google sign-in need no migration.
+CREATE TABLE IF NOT EXISTS oauth_accounts (
+  provider    TEXT NOT NULL,
+  subject     TEXT NOT NULL,
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  email       TEXT NOT NULL,
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (provider, subject)
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_user ON oauth_accounts(user_id);
+
 CREATE TABLE IF NOT EXISTS businesses (
   id            TEXT PRIMARY KEY,
   slug          TEXT NOT NULL UNIQUE,

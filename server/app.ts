@@ -19,12 +19,17 @@ import { accountRoutes } from "./routes/account";
 import { workspaceRoutes } from "./routes/workspace";
 import { restaurantRoutes } from "./routes/restaurant";
 import { publicRoutes } from "./routes/public";
+import { GoogleSignIn, type GoogleConfig } from "./googleAuth";
 
 export interface AppDeps {
   services: Services;
   /** Serve the built frontend from this folder (production). */
   staticDir?: string | null;
   secureCookies?: boolean;
+  /** "Sign in with Google" settings (from .env); null or missing turns it off. */
+  google?: GoogleConfig | null;
+  /** Tests only: stands in for the network calls to Google. */
+  googleFetch?: typeof fetch;
   logger?: boolean;
   /** Website orders allowed per IP per 10 minutes. */
   ordersPer10Min?: number;
@@ -125,7 +130,8 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
 
   app.get("/api/health", async () => ({ ok: true, aiAvailable: s.ai.available }));
 
-  accountRoutes(app, s, assistant, { secureCookies: !!deps.secureCookies });
+  const google = deps.google ? new GoogleSignIn(deps.google, deps.googleFetch ?? fetch, s.clock) : null;
+  accountRoutes(app, s, assistant, { secureCookies: !!deps.secureCookies, google });
   workspaceRoutes(app, s);
   restaurantRoutes(app, s);
   publicRoutes(app, s, agent, { ordersPer10Min: deps.ordersPer10Min ?? 30 });

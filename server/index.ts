@@ -2,6 +2,7 @@ import { openDb } from "./db";
 import { AI } from "./ai/client";
 import { Services } from "./services";
 import { buildApp, parseTrustProxy } from "./app";
+import { googleConfigFromEnv } from "./googleAuth";
 
 const PORT = Number(process.env.PORT ?? 3001);
 const HOST = process.env.HOST ?? "127.0.0.1";
@@ -18,6 +19,7 @@ const { app } = await buildApp({
   services,
   staticDir: production ? "dist" : null,
   secureCookies: process.env.COOKIE_SECURE === "true",
+  google: googleConfigFromEnv(),
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
 });
 

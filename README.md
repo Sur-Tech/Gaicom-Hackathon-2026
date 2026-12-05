@@ -17,6 +17,7 @@ The example customer is **Turano's Pizza Kitchen**. In the app, the demo restaur
 - [Architecture](#architecture)
 - [Installation](#installation)
 - [Environment variables](#environment-variables)
+- [Sign in with Google](#sign-in-with-google)
 - [Database setup](#database-setup)
 - [Development commands](#development-commands)
 - [Running the website](#running-the-website)
@@ -111,8 +112,28 @@ All are documented in [`.env.example`](.env.example). Never commit `.env`.
 | `DATABASE_FILE` | No | SQLite file, default `data/stormdesk.db`. |
 | `UPLOADS_DIR` | No | Folder for uploaded documents, default `data/uploads`. |
 | `COOKIE_SECURE` | No | `true` when served over HTTPS (marks the sign-in cookie Secure). |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` | For Google sign-in | All three turn on "Continue with Google". See [Sign in with Google](#sign-in-with-google). |
 | `DEMO_PASSWORD` | No | Password for the seeded demo accounts, default `demo-pass-2026`. |
 | `TRUST_PROXY` | Behind a proxy | Set when the app runs behind a reverse proxy or hosting load balancer: `1` (one proxy in front) or the proxy addresses, e.g. `10.0.0.0/8`. Without it every visitor looks like the proxy, so one person can trip the rate limits for everyone. Leave it empty when visitors connect directly, or anyone could fake their address. |
+
+## Sign in with Google
+
+Optional. Without these settings the sign-in pages show only email and password.
+
+1. In the [Google Cloud console](https://console.cloud.google.com/apis/credentials), set up the OAuth consent screen, then create an **OAuth client ID** of type **Web application**.
+2. Under **Authorized redirect URIs**, add the callback for how you run the app:
+   - `npm run dev`: `http://localhost:5173/api/auth/google/callback`
+   - `npm start` / `npm run demo`: `http://localhost:3001/api/auth/google/callback`
+3. Put the values in `.env` (never in code) and restart the server:
+   ```
+   GOOGLE_CLIENT_ID=....apps.googleusercontent.com
+   GOOGLE_CLIENT_SECRET=...
+   GOOGLE_REDIRECT_URI=http://localhost:5173/api/auth/google/callback
+   ```
+
+How it works (`server/googleAuth.ts`): the server runs the OAuth authorization-code flow with PKCE. It checks the `state` value against a signed, single-use, 10-minute cookie (CSRF protection), swaps the code for tokens, and verifies the ID token's signature against Google's keys, plus its issuer, audience (must equal `GOOGLE_CLIENT_ID`), expiry and nonce. Only Google-verified emails are accepted. It then starts a normal Amicable session and redirects to a clean URL, so refreshing afterwards does nothing odd.
+
+Accounts: a Google account is matched by its Google ID (stored in `oauth_accounts`), then by email. Signing in with Google as `you@gmail.com` when a password account already uses that email links the two, and the password keeps working. A new Google user gets an account with no password and goes to business setup. To let teammates into the demo businesses, have them sign in with Google once, then add their email under **My Business → Team** while signed in as the demo owner.
 
 ## Database setup
 
