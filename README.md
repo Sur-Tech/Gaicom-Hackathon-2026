@@ -194,6 +194,22 @@ Amicable is the business's AI right-hand, and you can talk to it hands-free. Cli
 
 Voice uses the browser's built-in Web Speech API, so there's nothing to install. It works best in **Chrome or Edge on a laptop with headphones**. The chat page (**Amicable** in the sidebar) is the full text version, with the memory panel.
 
+### What Amicable can do now
+
+| Feature | Needs a key? | What happens without it |
+|---|---|---|
+| **Restaurant dashboard**: greeting, stats, Amicable's take on today, kitchen, weather + expected crowd, needs your attention, notifications | No | — |
+| **Weather** (now, next 12 hours, today's high/low) from Open-Meteo, for the business's city (default Millburn, NJ) | No (free, no key) | The card says weather isn't available; the crowd forecast still works |
+| **Expected crowd**: customers per hour for the rest of today, from past orders on the same weekday, adjusted for weather, with Low/Normal/Busy/Rush and one tip | No | — |
+| **Personalization** under **My Business → Amicable**: what to call you, tone, how chatty, business priorities, email sign-off | No | — |
+| **Email** (`send_email`): Amicable writes the email, shows the draft, reads a one-line summary aloud, and sends only after you say yes. Logged to activity. | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM` (a Gmail app password works) | Shows the draft and says email isn't connected yet |
+| **Phone calls** (`make_call`): one short, one-way message via Twilio. Reads back the number and the exact words, dials only after yes. Logged. | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` | Says calling isn't connected and offers an email |
+| **Desktop notifications + sound**: new order, order waiting too long, item sold out, new customer message, Amicable finished a long task. Turn on under **My Business → Notifications** (the browser asks only when you click the button). Sound and each event can be switched off there. | No | — |
+
+Amicable's tools cover every sidebar page: it can open any of them, and act on kitchen orders, menu availability, tasks, customers, appointments, invoices (create, mark paid/sent/void), expenses, the inbox (who's waiting), finance, weather, crowd, email and calls. It still can't change settings, tool on/off switches, documents' contents, or reply to customers in the inbox for you: it opens those pages instead.
+
+Emails go to an address you say, or to a saved customer's email (add suppliers like "Jersey Dairy" as customers with their email).
+
 ### Demo script (about 90 seconds)
 
 Sign in as the demo owner, click **Amicable** in the bottom-right corner, and wait for the greeting. Then say:
@@ -238,7 +254,7 @@ Safety rails:
 
 ## Configuring real Twilio integration
 
-**Not implemented in this build.** We used the browser simulator, as the spec allows. The phone agent is transport-independent: `CustomerAgent.start(businessId, "phone", callerNumber)` / `turn(sessionId, businessId, text)` / `end(sessionId, businessId)` take text in and give text out. To connect a real phone number:
+Outbound one-way calls from Amicable (`make_call`) are built in: set the three `TWILIO_*` keys in `.env`. **Two-way calls (the AI receptionist answering a real phone) are not implemented in this build.** We used the browser simulator, as the spec allows. The phone agent is transport-independent: `CustomerAgent.start(businessId, "phone", callerNumber)` / `turn(sessionId, businessId, text)` / `end(sessionId, businessId)` take text in and give text out. To connect a real phone number:
 
 1. **Twilio account:** buy a voice-capable number (paid service).
 2. **Public HTTPS URL** for the server (a deployed host or a tunnel), with `COOKIE_SECURE=true`.
