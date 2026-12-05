@@ -8,6 +8,7 @@ import { BUSINESS_CATEGORIES, BUSINESS_SIZES, ROLES, TIMEZONES, WEEKDAYS, type H
 import type { BusinessProfile } from "../../../shared/platformTypes";
 import { VoiceSettings } from "../../components/AmicableVoice";
 import { AmicablePrefsForm } from "../../components/AmicablePrefs";
+import { NotificationSettings } from "../../components/NotificationSettings";
 
 const DAY: Record<string, string> = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday" };
 
@@ -142,6 +143,9 @@ export default function SettingsPage() {
           <Team />
           <Card title="Amicable">
             <AmicablePrefsForm />
+          </Card>
+          <Card title="Notifications">
+            <NotificationSettings />
           </Card>
           <Card title="Amicable's voice">
             <VoiceSettings />

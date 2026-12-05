@@ -12,6 +12,7 @@ import { useBiz, useSession } from "../session";
 import { DEFAULT_RATE, canPlaySound, englishVoices, pickVoice, setVoicePrefs, speakable, ttsAvailable, useHandsFree, voicePrefs, SpeechRecognitionImpl, type TalkPhase } from "../voice";
 import "../styles/memory.css";
 import "../styles/amicable-voice.css";
+import { notify } from "../notify";
 
 interface Action { kind: string; label: string; link?: string }
 interface Reply { sessionId: string; reply: string; actions?: Action[] }
@@ -96,8 +97,11 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
 
   const ask = async (text: string) => {
     let r: Reply;
+    const started = Date.now();
     try {
       r = await api<Reply>(b("/assistant"), { body: { sessionId: sid.current, text, mode: "voice" } });
+      // A long task finished while the owner looked elsewhere: tell them.
+      if (Date.now() - started > 8000 && document.hidden) notify("amicable", "Amicable is done", r.reply.split("```")[0].slice(0, 140));
     } catch (e) {
       const m = e instanceof Error ? e.message : "";
       // The free AI tier allows only so many words a minute; say so kindly instead of reading an error.

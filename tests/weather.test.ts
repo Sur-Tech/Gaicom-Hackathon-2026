@@ -76,3 +76,23 @@ describe("Amicable personalization", () => {
     expect(sys).toMatch(/Cheers, Sam/);
   });
 });
+
+describe("desktop notification alerts", () => {
+  it("reports new orders and customer messages once, by key", async () => {
+    const { alertsSince } = await import("../server/alerts");
+    const env = await makeEnv();
+    const o = await register(env.app, { email: "n@x.example", business: BIZ });
+    const t0 = env.now();
+    env.s.db.prepare(`INSERT INTO orders (id, business_id, number, idempotency_key, payload_hash, source, customer_name, status, subtotal_cents, tax_cents, total_cents, created_at, access_token)
+      VALUES ('n1', ?, 7, 'key-n1-xxxxxxxx', 'h', 'web', 'Dana', 'confirmed', 1500, 0, 1500, ?, 'tok')`).run(o.bid, t0 + 1000);
+    const ws = env.s.workspace(o.bid);
+    const cid = ws.startConversation("chat", { customerName: "Lee" });
+    ws.addMessage(cid, "customer", "Do you have gluten-free crust?");
+    const out = alertsSince(env.s.db, o.bid, t0 - 1, t0 + 2000);
+    expect(out.map((a) => a.key)).toEqual(expect.arrayContaining(["order:7"]));
+    expect(out.find((a) => a.type === "order")).toMatchObject({ title: "New order #7", body: "Dana · $15.00" });
+    expect(out.find((a) => a.type === "message")).toMatchObject({ title: "New message from Lee" });
+    const r = await env.app.inject({ method: "GET", url: `/api/b/${o.bid}/alerts?since=${t0 - 1}`, cookies: o.cookies });
+    expect(r.json().alerts.length).toBeGreaterThan(0);
+  });
+});

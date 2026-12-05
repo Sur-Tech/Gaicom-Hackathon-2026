@@ -14,6 +14,7 @@ import { looksSensitive } from "../ai/memory";
 import { GoogleAuthError, type GoogleSignIn } from "../googleAuth";
 import { MAX_PERSONA, MAX_TTS_CHARS, TTSError } from "../ai/tts";
 import { getPrefs, setPrefs } from "../ai/prefs";
+import { alertsSince } from "../alerts";
 import type {} from "@fastify/multipart";
 
 const GOOGLE_COOKIE = "sd_google";
@@ -273,6 +274,13 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
   const cloneLimit = limiter(5, 60 * 60_000);
   const voiceErr = (err: unknown) => (err instanceof TTSError ? new HttpError(err.status, err.message) : err);
   app.get("/api/b/:bid/voice", async (req) => s.voice.status(ctx(req).business.id));
+  // Events for desktop notifications since a time (the browser polls this).
+  app.get("/api/b/:bid/alerts", async (req) => {
+    const bid = ctx(req).business.id;
+    const now = s.clock();
+    const since = Math.max(Number((req.query as { since?: string }).since) || now - 60_000, now - 24 * 3600_000);
+    return { now, alerts: alertsSince(s.db, bid, since, now) };
+  });
   // How the owner wants Amicable to talk to them.
   app.get("/api/b/:bid/amicable/prefs", async (req) => getPrefs(s.db, ctx(req).business.id));
   app.put("/api/b/:bid/amicable/prefs", async (req) => {

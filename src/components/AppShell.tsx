@@ -8,6 +8,7 @@ import { BizProvider, rememberBusiness, useBiz, useSession } from "../session";
 import { Icon, Spinner } from "./ui";
 import { BrandLogo } from "./BrandLogo";
 import { AmicableVoice } from "./AmicableVoice";
+import { Notifier } from "./Notifier";
 import "../styles/workspace.css";
 
 const Dashboard = lazy(() => import("../pages/app/DashboardPage"));
@@ -205,6 +206,7 @@ function Shell() {
         </main>
       </div>
       <AmicableVoice onChanged={() => setRefresh((n) => n + 1)} />
+      <Notifier />
     </div>
   );
 }
