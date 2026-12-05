@@ -222,7 +222,7 @@ describe("phone receptionist tools (server-enforced rules, no model needed)", ()
   });
 
   it("reports clearly when AI isn't configured", () => {
-    expect(() => agent.start(ctx.bid, "phone", null)).toThrow(/ANTHROPIC_API_KEY/);
+    expect(() => agent.start(ctx.bid, "phone", null)).toThrow(/GROQ_API_KEY/);
   });
 });
 

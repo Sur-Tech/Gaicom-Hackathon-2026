@@ -2,7 +2,7 @@
 
 ## Setup (do this 15 minutes before judging)
 
-1. Put the Anthropic key in `.env` (`ANTHROPIC_API_KEY=…`) and check that `KITCHEN_PIN` is set (demo PIN: `2468`).
+1. Put the Groq key in `.env` (`GROQ_API_KEY=…`) and check that `KITCHEN_PIN` is set (demo PIN: `2468`).
 2. Get a fresh "right now" rush. The seeded orders are timed relative to when the seed runs.
    ```bash
    npm run demo:reset   # deletes only data/demo.db (demo data)

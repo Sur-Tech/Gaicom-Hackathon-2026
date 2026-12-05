@@ -73,7 +73,7 @@ export type ToolCategoryId = (typeof TOOL_CATEGORIES)[number]["id"];
 
 export type Requirement = "ai" | "twilio" | "email_provider" | "sms_provider" | "payments";
 export const REQUIREMENT_LABEL: Record<Requirement, string> = {
-  ai: "Uses AI (Anthropic API key on the server)",
+  ai: "Uses AI (Groq API key on the server)",
   twilio: "A real phone number needs a Twilio account (paid)",
   email_provider: "Needs an email provider connection",
   sms_provider: "Needs an SMS provider (paid)",

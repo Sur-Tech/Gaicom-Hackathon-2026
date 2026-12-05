@@ -41,7 +41,7 @@ Also see [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) (three-minute judging demo
 | **C. Scheduling engine** | Not first-in-first-out. It plans prep stations and oven slots, puts the most urgent promise first, batches identical pizzas, never overfills the oven, and lets a new order cut in only if that won't make anyone else late. |
 | **D. Shared wait-time quotes** | One backend function (`OrderService.quote`) answers the website, the phone agent and the kitchen header, so they always agree. |
 | **E. Kitchen display** | PIN-protected live board: recommended start order, START NEXT, batching hints, oven and prep timeline, one-tap status updates, cook and oven-slot controls, and a pickup shelf. |
-| **F. AI phone receptionist** | Claude-powered agent that takes the order, prices it on the server, quotes the shared wait time, reads it back, and places it only after a clear "yes". Browser voice simulator (speech-to-text and text-to-speech). |
+| **F. AI phone receptionist** | AI agent that takes the order, prices it on the server, quotes the shared wait time, reads it back, and places it only after a clear "yes". Browser voice simulator (speech-to-text and text-to-speech). |
 | Stretch | Upsell suggestion in the cart. SMS promo consent captured at checkout (opt-in only, with STOP wording). The data needed for owner analytics is stored. See [limitations](#known-limitations). |
 
 ## Technology stack
@@ -50,7 +50,7 @@ Also see [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) (three-minute judging demo
 - **Backend:** Fastify 5, `@fastify/static`, `@fastify/cookie`, zod 4 validation.
 - **Database:** SQLite through Node's built-in `node:sqlite`, in WAL mode. No database server to install.
 - **Real-time updates:** Server-Sent Events, for the kitchen board and customer order pages.
-- **AI:** Anthropic Claude (`claude-opus-5-5` by default) through `@anthropic-ai/sdk`, using a tool-calling loop.
+- **AI:** Groq (`openai/gpt-oss-120b` by default; `qwen/qwen3.8-27b` reads images and is the automatic retry model) through its OpenAI-compatible API, using a tool-calling loop. Set `GROQ_API_KEY` in `.env`.
 - **Frontend:** React 19, React Router 7, Vite 8; plain CSS, with no UI framework.
 - **Voice (simulator):** the browser's Web Speech API, for recognition and speech output.
 - **Tests:** Vitest 5.
@@ -66,7 +66,7 @@ Also see [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) (three-minute judging demo
  │ validation (zod) · rate limits · security headers · kitchen session cookie       │
  │                                                                                  │
  │  PhoneAgent (server/phone/agent.ts)                                              │
- │    Claude tool loop → update_order · get_wait_time · place_order · end_call      │
+ │    AI tool loop   → update_order · get_wait_time · place_order · end_call      │
  │                    │                                                             │
  │                    ▼                                                             │
  │  OrderService (server/orders.ts)  ◄── one service for every order source         │
@@ -104,8 +104,8 @@ All are documented in [`.env.example`](.env.example). Never commit `.env`.
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | For the phone agent | Claude API key. Without it, everything else works and the phone page says the receptionist isn't configured. |
-| `ANTHROPIC_MODEL` | No | Overrides the model (default `claude-opus-5-5`). |
+| `GROQ_API_KEY` | For AI features | Groq API key. Without it, everything else works and AI features say they're off. |
+| `GROQ_MODEL` / `GROQ_VISION_MODEL` | No | Override the models (defaults `openai/gpt-oss-120b` and `qwen/qwen3.8-27b`). |
 | `KITCHEN_PIN` | Yes | Staff PIN that unlocks `/kitchen`. |
 | `SESSION_SECRET` | Yes | Signs kitchen session cookies (`openssl rand -hex 32`). |
 | `PORT` | No | API port, default `3001`. |
@@ -161,7 +161,7 @@ To use it on a tablet, set `HOST=0.0.0.0` and open `http://<laptop-ip>:3001/kitc
 
 ## Testing the phone simulator
 
-1. Put your key in `.env`: `ANTHROPIC_API_KEY=...`, then restart the server.
+1. Put your key in `.env`: `GROQ_API_KEY=...`, then restart the server.
 2. Open **`/phone`** in Chrome or Edge (best Web Speech support) and press **Call**. Allow microphone access.
 3. Talk naturally: *"Hi, can I get a large pepperoni with mushrooms… name's Dev."* The agent asks about anything missing (size, crust), reads the order back with the total, and gives the shared wait time. It places the order only after a clear "yes".
 4. The **Captured by the receptionist** panel shows the draft and then the placed order, with links to the customer's tracking page and to the kitchen.
@@ -236,7 +236,7 @@ npm test
 
 ## Known limitations
 
-- **Phone:** only the browser simulator; Twilio is documented but not built. A live Claude call needs `ANTHROPIC_API_KEY`, and the automated tests use a scripted model.
+- **Phone:** only the browser simulator; Twilio is documented but not built. A live AI call needs `GROQ_API_KEY`, and the automated tests use a scripted model.
 - **Pickup only, pay at the counter.** There is no online payment and no delivery.
 - **Sample menu:** not Turano's real menu or prices.
 - **SMS promotions:** consent (opt-in time and source) and the `sms_messages` table exist, but no sending: no Twilio SMS, no campaign screen, no STOP handler yet.
@@ -253,7 +253,7 @@ npm test
 | Website ordering and live order tracking | **Real** |
 | Scheduling engine, shared quotes, ETA revisions, pace learning | **Real** |
 | Kitchen display with live updates and status controls | **Real** |
-| AI phone agent (Claude tool loop, guards, order placement) | **Real**; needs an API key to run live |
+| AI phone agent (AI tool loop, guards, order placement) | **Real**; needs an API key to run live |
 | Phone line | **Mocked**: browser voice simulator instead of a phone number |
 | Payments | Not in scope (pay at the counter) |
 | SMS promotions | **Consent capture only**; sending not built |

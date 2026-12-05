@@ -306,6 +306,6 @@ describe("AI features (scripted model)", () => {
     await app.inject({ method: "POST", url: `/api/b/${bid}/tools/email_assistant/enable`, cookies });
     const r = await app.inject({ method: "POST", url: `/api/b/${bid}/write/email`, cookies, payload: { purpose: "follow-up", context: "Met at open house" } });
     expect(r.statusCode).toBe(503);
-    expect(r.json().error).toMatch(/ANTHROPIC_API_KEY/);
+    expect(r.json().error).toMatch(/GROQ_API_KEY/);
   });
 });

@@ -3,10 +3,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type Anthropic from "@anthropic-ai/sdk";
 import type { FastifyInstance } from "fastify";
 import { openDb, setSetting } from "../server/db";
-import { AI } from "../server/ai/client";
+import { AI, type ModelClient } from "../server/ai/client";
 import { Services } from "../server/services";
 import { buildApp } from "../server/app";
 import { PIZZA_STARTER_MENU } from "../shared/menu";
@@ -18,7 +17,7 @@ export type Block = { type: string; [k: string]: unknown };
 export type Msg = { role: string; content: string | Block[] };
 export type ModelHandler = (params: { system: string; messages: Msg[]; tools?: { name: string }[] }) => { content: Block[]; stop_reason: string };
 
-/** A fake Anthropic client whose replies come from `handler`. Records every request. */
+/** A fake model client whose replies come from `handler`. Records every request. */
 export function scriptedClient(handler: ModelHandler) {
   const calls: { system: string; messages: Msg[]; tools?: { name: string }[] }[] = [];
   let n = 0;
@@ -27,7 +26,7 @@ export function scriptedClient(handler: ModelHandler) {
     const r = handler(params);
     return { id: `msg_${++n}`, type: "message", role: "assistant", usage: { input_tokens: 10, output_tokens: 10 }, ...r };
   };
-  return { client: { beta: { messages: { create } } } as unknown as Anthropic, calls };
+  return { client: { create } as unknown as ModelClient, calls };
 }
 
 export const text = (t: string) => ({ content: [{ type: "text", text: t }], stop_reason: "end_turn" });
@@ -50,7 +49,7 @@ export interface Env {
   now: () => number;
 }
 
-export async function makeEnv(opts: { client?: Anthropic | null; ordersPer10Min?: number } = {}): Promise<Env> {
+export async function makeEnv(opts: { client?: ModelClient | null; ordersPer10Min?: number } = {}): Promise<Env> {
   let now = T0;
   const db = openDb(":memory:");
   const uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), "stormdesk-test-"));

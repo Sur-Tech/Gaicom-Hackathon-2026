@@ -23,7 +23,6 @@
   },
   "homepage": "https://github.com/Sur-Tech/Gaicom-Hackathon-2026#readme",
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.17.0",
     "@fastify/cookie": "^11.1.5",
     "@fastify/multipart": "^10.1.9",
     "@fastify/static": "^11.0.0",

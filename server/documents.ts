@@ -171,15 +171,15 @@ export class DocumentStore {
     const content: ContentBlockParam[] = [];
     const ext = r.stored_name ? path.extname(r.stored_name) : "";
     const kind = ALLOWED[ext]?.kind;
-    if (r.stored_name && (kind === "pdf" || kind === "image")) {
+    if (r.stored_name && kind === "image") {
+      // Photos and scans go to the vision model as images.
       const data = fs.readFileSync(path.join(this.dir(bid), r.stored_name)).toString("base64");
-      content.push(
-        kind === "pdf"
-          ? { type: "document", source: { type: "base64", media_type: "application/pdf", data } }
-          : { type: "image", source: { type: "base64", media_type: r.mime as "image/png" | "image/jpeg" | "image/webp", data } },
-      );
-    } else if (r.text_content) {
-      content.push({ type: "text", text: `<document title="${r.title.replace(/"/g, "'")}">\n${r.text_content.slice(0, 150_000)}\n</document>` });
+      content.push({ type: "image", source: { type: "base64", media_type: r.mime ?? "image/png", data } });
+    } else if (r.text_content?.trim()) {
+      // PDFs, Word files and text files are sent as the text extracted at upload.
+      content.push({ type: "text", text: `<document title="${r.title.replace(/"/g, "'")}">\n${r.text_content.slice(0, 100_000)}\n</document>` });
+    } else if (kind === "pdf") {
+      throw new PlatformError(422, "This PDF has no selectable text (it looks like a scan). Upload it as a photo (PNG or JPG) so the AI can read it.");
     } else {
       throw new PlatformError(422, "There's no readable text in this document.");
     }
