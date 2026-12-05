@@ -12,6 +12,8 @@ import { tx } from "../db";
 import { writeBriefing } from "../ai/writers";
 import { looksSensitive } from "../ai/memory";
 import { GoogleAuthError, type GoogleSignIn } from "../googleAuth";
+import { MAX_PERSONA, MAX_TTS_CHARS, TTSError } from "../ai/tts";
+import type {} from "@fastify/multipart";
 
 const GOOGLE_COOKIE = "sd_google";
 const GOOGLE_COOKIE_PATH = "/api/auth/google";
@@ -262,6 +264,50 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
     const c = ctx(req);
     const body = parse(z.object({ sessionId: z.string().max(80).nullish() }), req.body ?? {});
     return assistant.greet(c.user.id, c.user.name, c.business.id, body.sessionId ?? null);
+  });
+
+  // ---------- Amicable's voice and personality ----------
+
+  const ttsLimit = limiter(90, 60_000);
+  const cloneLimit = limiter(5, 60 * 60_000);
+  const voiceErr = (err: unknown) => (err instanceof TTSError ? new HttpError(err.status, err.message) : err);
+  app.get("/api/b/:bid/voice", async (req) => s.voice.status(ctx(req).business.id));
+  app.post("/api/b/:bid/tts", async (req, reply) => {
+    const c = ctx(req);
+    ttsLimit(req, "tts");
+    const body = parse(z.object({ text: z.string().min(1).max(MAX_TTS_CHARS) }), req.body);
+    const out = await s.voice.speak(c.business.id, body.text);
+    if (!out) return reply.status(204).send();
+    return reply.header("Content-Type", out.type).header("Cache-Control", "private, max-age=3600").send(out.audio);
+  });
+  app.put("/api/b/:bid/voice/persona", async (req) => {
+    requireRole(req, "manager");
+    const c = ctx(req);
+    const body = parse(z.object({ persona: z.string().max(MAX_PERSONA) }), req.body);
+    if (looksSensitive(body.persona)) throw new HttpError(400, "That looks like it contains a password or account number. Leave those out.");
+    s.voice.setPersona(c.business.id, body.persona);
+    return s.voice.status(c.business.id);
+  });
+  app.post("/api/b/:bid/voice/clone", async (req) => {
+    requireRole(req, "manager");
+    const c = ctx(req);
+    cloneLimit(req, "clone");
+    const file = await req.file();
+    if (!file) throw new HttpError(400, "Record or choose a voice sample first.");
+    const buffer = await file.toBuffer();
+    if (file.file.truncated) throw new HttpError(413, "Voice samples can be up to 10 MB.");
+    if (!/^audio\/|^video\/webm/.test(file.mimetype)) throw new HttpError(400, "That isn't an audio file.");
+    const field = (k: string) => String((file.fields[k] as { value?: unknown } | undefined)?.value ?? "");
+    if (field("consent") !== "yes") throw new HttpError(400, "Please confirm this is your voice, or that you have the speaker's permission.");
+    try {
+      return await s.voice.clone(c.business.id, { name: field("name") || `${c.user.name}'s voice`, filename: file.filename, buffer, mime: file.mimetype, by: c.user.id });
+    } catch (err) {
+      throw voiceErr(err);
+    }
+  });
+  app.delete("/api/b/:bid/voice/clone", async (req) => {
+    requireRole(req, "manager");
+    return s.voice.removeClone(ctx(req).business.id);
   });
 
   // ---------- what the assistant remembers (the signed-in person's own notes, this business only) ----------

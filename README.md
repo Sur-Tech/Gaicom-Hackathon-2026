@@ -184,7 +184,12 @@ Amicable is the business's AI right-hand, and you can talk to it hands-free. Cli
 - **It asks before anything risky.** Taking an item off the menu, or cancelling an order, returns a question first. The server only acts after a clear "yes" in your *next* message, so the model can't skip the question.
 - **It only states numbers it looked up.** Every figure comes from a tool result. It doesn't track ingredient stock, so "are we low on anything?" gets an honest answer based on sold-out menu items.
 - **Simple commands use no AI at all.** "Yes", "show me X / open X" and "mark order N ready" run directly on the server. That makes them instant, and they don't count against the Groq rate limit.
-- **Voice and speed:** pick these under **My Business → Amicable's voice**. They're saved in this browser.
+- **Wake word, like Siri:** turn on the ear icon in the panel, or the switch in **My Business → Amicable's voice**. Then just say "Amicable" (or "Hey Amicable, show me the kitchen") on any page while the tab is open. A chime plays and it listens; "that's all" puts it back to waiting.
+- **A human voice:** replies are spoken by a natural voice made on the server, and keys never reach the browser. The voices, best first:
+  1. **Your own cloned voice.** Add `ELEVENLABS_API_KEY` to `.env`, then go to **My Business → Amicable's voice**. Record about a minute of yourself reading the script shown there, or upload a file, confirm it's your voice, and that's it. Cloning needs ElevenLabs' Starter plan.
+  2. **Groq's Orpheus voice**, on the existing `GROQ_API_KEY`. Accept the model's terms once in the Groq console. Pick a voice with `GROQ_TTS_VOICE`.
+  3. **The browser's built-in voice**, as the fallback. You can pick the voice and speed in Settings.
+- **Personality:** write how Amicable should come across (for example "laid-back, calls me boss, hypes up good days") under **My Business → Amicable's voice**. It changes tone and style only. The safety rules always win.
 - **Typing works too:** you can type in the same panel. In browsers without speech recognition (Firefox, for example), the panel switches to typing and says so.
 
 Voice uses the browser's built-in Web Speech API, so there's nothing to install. It works best in **Chrome or Edge on a laptop with headphones**. The chat page (**Amicable** in the sidebar) is the full text version, with the memory panel.

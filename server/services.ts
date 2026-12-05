@@ -9,6 +9,7 @@ import { Workspace } from "./workspace";
 import { DocumentStore } from "./documents";
 import { AI } from "./ai/client";
 import { MemoryStore } from "./ai/memory";
+import { VoiceService } from "./ai/tts";
 import { OrderService } from "./restaurant/orders";
 import { getSetting } from "./db";
 
@@ -17,6 +18,8 @@ export interface ServicesOptions {
   ai: AI;
   uploadsDir: string;
   clock?: () => number;
+  /** Amicable's speaking voice (defaults to the keys in the environment). */
+  voice?: VoiceService;
 }
 
 export class Services {
@@ -27,6 +30,7 @@ export class Services {
   readonly docs: DocumentStore;
   /** What the AI assistant remembers about each person, per business. */
   readonly memory: MemoryStore;
+  readonly voice: VoiceService;
   readonly clock: () => number;
   /** "orders" (businessId, orderIds) whenever any restaurant's orders or plan change. */
   readonly events = new EventEmitter();
@@ -41,6 +45,7 @@ export class Services {
     this.platform = new Platform(this.db, this.clock, () => this.ai.available);
     this.docs = new DocumentStore(this.db, opts.uploadsDir, this.ai, this.clock);
     this.memory = new MemoryStore(this.db, this.ai, this.clock);
+    this.voice = opts.voice ?? VoiceService.fromEnv(this.db, fetch, this.clock);
     this.platform.hooks = {
       toolIssues: (bid, toolId) => {
         if (toolId === "online_ordering" || toolId === "menu") {

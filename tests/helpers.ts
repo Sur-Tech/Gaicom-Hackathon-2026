@@ -1,6 +1,7 @@
 // Test helpers: an in-memory platform with a controllable clock, a scripted stand-in
 // for the language model, and shortcuts for creating businesses over the real HTTP API.
 import fs from "node:fs";
+import { VoiceService } from "../server/ai/tts";
 import os from "node:os";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
@@ -51,13 +52,16 @@ export interface Env {
 }
 
 export async function makeEnv(
-  opts: { client?: ModelClient | null; ordersPer10Min?: number; trustProxy?: number | string[] | false; google?: GoogleConfig | null; googleFetch?: typeof fetch } = {},
+  opts: { client?: ModelClient | null; voice?: (db: ReturnType<typeof openDb>, clock: () => number) => VoiceService; ordersPer10Min?: number; trustProxy?: number | string[] | false; google?: GoogleConfig | null; googleFetch?: typeof fetch } = {},
 ): Promise<Env> {
   let now = T0;
   const db = openDb(":memory:");
   const uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), "stormdesk-test-"));
   const ai = new AI({ client: opts.client ?? null, db });
-  const s = new Services({ db, ai, uploadsDir, clock: () => now });
+  const clock = () => now;
+  // Tests never reach a real speech service unless they bring their own.
+  const voice = opts.voice ? opts.voice(db, clock) : new VoiceService(db, { groqModel: "x", groqVoice: "x" }, (() => { throw new Error("no network in tests"); }) as unknown as typeof fetch, clock);
+  const s = new Services({ db, ai, uploadsDir, clock, voice });
   const { app } = await buildApp({
     services: s, ordersPer10Min: opts.ordersPer10Min ?? 1000, trustProxy: opts.trustProxy, google: opts.google, googleFetch: opts.googleFetch,
   });
