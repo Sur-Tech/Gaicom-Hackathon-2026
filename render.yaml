@@ -1,0 +1,31 @@
+# Render Blueprint: one always-on Node web service running Amicable (Fastify API + built React app).
+# Render dashboard → New → Blueprint → pick this repo. Paste the keys marked sync: false when asked.
+# The free plan has no lasting disk, so the demo data is reseeded fresh on every start.
+services:
+  - type: web
+    name: amicable
+    runtime: node
+    plan: free
+    branch: feat/amicable-polish
+    buildCommand: npm ci && npm run build
+    startCommand: npm run render:start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATABASE_FILE
+        value: data/demo.db
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: AI_PROVIDER
+        value: ""
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: ELEVENLABS_API_KEY
+        sync: false
