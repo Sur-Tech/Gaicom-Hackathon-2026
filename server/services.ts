@@ -12,6 +12,7 @@ import { MemoryStore } from "./ai/memory";
 import { VoiceService } from "./ai/tts";
 import { OrderService } from "./restaurant/orders";
 import { WeatherService } from "./weather";
+import { Mailer } from "./mailer";
 import { getSetting } from "./db";
 
 export interface ServicesOptions {
@@ -23,6 +24,8 @@ export interface ServicesOptions {
   voice?: VoiceService;
   /** Weather lookups (defaults to Open-Meteo over the network). */
   weatherFetch?: typeof fetch;
+  /** Outgoing email (defaults to SMTP settings in the environment; unconfigured = drafts only). */
+  mailer?: Mailer;
 }
 
 export class Services {
@@ -36,6 +39,7 @@ export class Services {
   readonly voice: VoiceService;
   /** Weather and the expected-crowd forecast (Open-Meteo, no key needed). */
   readonly weather: WeatherService;
+  readonly mailer: Mailer;
   readonly clock: () => number;
   /** "orders" (businessId, orderIds) whenever any restaurant's orders or plan change. */
   readonly events = new EventEmitter();
@@ -51,6 +55,7 @@ export class Services {
     this.docs = new DocumentStore(this.db, opts.uploadsDir, this.ai, this.clock);
     this.memory = new MemoryStore(this.db, this.ai, this.clock);
     this.voice = opts.voice ?? VoiceService.fromEnv(this.db, fetch, this.clock);
+    this.mailer = opts.mailer ?? Mailer.fromEnv();
     this.weather = new WeatherService(this.db, this.platform, opts.weatherFetch ?? fetch, this.clock);
     this.platform.hooks = {
       toolIssues: (bid, toolId) => {

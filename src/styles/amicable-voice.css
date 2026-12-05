@@ -167,3 +167,4 @@
 @media (prefers-reduced-motion: reduce) {
   .amv-core, .amv-orb::before, .amv-orb::after, .amv-bars i, .amv-dots i, .amv-fab, .amv-panel, .amv-toast, .amv-glow i { animation: none !important; }
 }
+.amv-draft { margin: 0; padding: 10px 12px; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 0.84rem; line-height: 1.5; color: var(--text, #fff); border-radius: 10px; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line-2, rgba(255, 255, 255, 0.12)); }

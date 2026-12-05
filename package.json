@@ -8,7 +8,7 @@
     "start": "NODE_ENV=production tsx --env-file-if-exists=.env server/index.ts",
     "demo": "npm run build && DATABASE_FILE=data/demo.db npm run seed:demo && DATABASE_FILE=data/demo.db npm start",
     "seed:demo": "tsx --env-file-if-exists=.env server/seedDemo.ts",
-    "test": "vitest run",
+    "test": "vitest run --experimental.fsModuleCache=false",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit -p .",
     "demo:reset": "rm -f data/demo.db data/demo.db-wal data/demo.db-shm"
@@ -32,6 +32,7 @@
     "fastify": "^5.12.8",
     "lucide-react": "^1.87.0",
     "mammoth": "^1.13.0",
+    "nodemailer": "^10.6.3",
     "react": "^19.3.1",
     "react-apexcharts": "^2.2.1",
     "react-dom": "^19.3.1",
@@ -42,6 +43,7 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.11",
+    "@types/nodemailer": "^8.0.2",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",

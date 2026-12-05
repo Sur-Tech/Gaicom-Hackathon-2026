@@ -36,6 +36,12 @@ function setWake(on: boolean) {
 }
 
 /** Natural-voice audio for one piece of text from the server, or null for the browser voice. */
+/** The draft (email, call message) in a reply: shown on screen, never read aloud. */
+function draftOf(reply: string): string | null {
+  const m = /```[a-z]*\n?([\s\S]*?)```/.exec(reply ?? "");
+  return m ? m[1].trim() : null;
+}
+
 async function fetchVoice(url: string, text: string, around: { prev?: string; next?: string } = {}): Promise<Blob | null> {
   const res = await fetch(url, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, ...around }) });
   if (res.status !== 200) return null;
@@ -205,6 +211,7 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
                 {talk.saying ? <Spoken text={talk.reply} current={talk.saying} /> : speakable(talk.reply)}
               </p>
             )}
+            {draftOf(talk.reply) && <pre className="amv-draft" aria-label="Draft">{draftOf(talk.reply)}</pre>}
             {talk.phase === "thinking" && <p className="amv-dots" aria-label="Thinking"><i /><i /><i /></p>}
           </div>
 

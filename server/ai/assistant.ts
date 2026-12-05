@@ -40,7 +40,7 @@ interface AssistantSession {
 }
 
 export interface AssistantAction {
-  kind: "task" | "customer" | "document" | "invoice" | "appointment" | "memory" | "navigate" | "order" | "menu";
+  kind: "task" | "customer" | "document" | "invoice" | "appointment" | "memory" | "navigate" | "order" | "menu" | "email" | "call";
   label: string;
   link: string;
 }
@@ -65,13 +65,18 @@ export function recent<M extends { role: string; content: unknown }>(messages: M
 /** In voice mode, a successful simple action is spoken straight from the result. */
 export function quickReply(done: { name: string; out: Record<string, unknown> }[]): string | null {
   const lines: string[] = [];
+  // A draft (email, call script) is shown in a ``` block: on screen, but not read aloud.
+  const withDraft = (say: string, draft: unknown) => (typeof draft === "string" && draft ? `${say}\n\n\`\`\`\n${draft}\n\`\`\`` : say);
   for (const { name, out } of done) {
-    if (out.needs_confirmation && typeof out.ask === "string") return out.ask;
+    if (out.needs_confirmation && typeof out.ask === "string") return withDraft(out.ask, out.draft);
+    if (typeof out.say === "string") return withDraft(out.say, out.draft);
     if (out.ok !== true) return null;
     if (typeof out.already === "string") lines.push(out.already);
     else if (name === "navigate" || name === "open_record") lines.push(`Sure, here's ${out.opened}.`);
     else if (name === "set_order_status") lines.push(`Done. Order ${out.order} for ${out.customer} is ${out.now}.`);
     else if (name === "set_menu_item_available") lines.push(`Done, ${out.done}.`);
+    else if (name === "send_email") lines.push(`Sent. ${out.to_name ?? out.to} has it.`);
+    else if (name === "make_call") lines.push(`Calling ${out.to_name ?? out.to} now.`);
     else return null;
   }
   // No "What's next?" on every line: a person just says it's done and waits.
@@ -143,6 +148,15 @@ export class Assistant {
         input_schema: obj({ kind: { type: "string", enum: ["customer", "invoice", "document", "order"] }, query: { type: "string", description: "Name, number or title words" } }),
       },
     ];
+    t.push({
+      name: "send_email", strict: true,
+      description: "Write and send an email for the owner (supplier reorder, customer follow-up, catering thank-you, staff schedule note). Call it straight away with the full email: it shows the draft and asks the owner; it sends only after they say yes. Write a proper email: clear subject, greeting, short body in the business's voice, and the owner's sign-off.",
+      input_schema: obj({
+        to: { type: "string", description: "An email address, or a customer/supplier name saved in Customers" },
+        subject: { type: "string" },
+        body: { type: "string", description: "The full email text: greeting, body and sign-off" },
+      }),
+    });
     t.push({ name: "get_weather", strict: true, description: "Weather where the business is: now, the next 12 hours (temperature, conditions, rain chance) and today's high/low.", input_schema: obj({}) });
     if (this.on(bid, "kitchen_display") || this.on(bid, "menu")) {
       t.push({ name: "get_expected_crowd", strict: true, description: "Expected customers per hour for the rest of today (Low/Normal/Busy/Rush), from past orders on the same weekday, adjusted for the weather, plus a staffing tip.", input_schema: obj({}) });
@@ -268,7 +282,7 @@ Rules
 - Ask for missing details instead of guessing (a price, a date). Keep questions short.
 - Weather or "how busy will it be / tonight": call get_weather and get_expected_crowd, then answer in a sentence or two with the rush window and one practical tip.
 - Ingredient stock levels aren't tracked in this app. If asked what's low or running out, check sold-out menu items (list_menu) and the kitchen, and say stock counts aren't tracked yet.
-- For emails, posts and short messages, write the draft in your reply, clearly as a draft. This platform can't send email or texts.
+- To email someone, call send_email right away with the complete email (it shows the draft and asks for a yes). Never say an email was sent unless send_email returned ok. For posts and texts, write the draft in your reply. This platform can't send texts.
 - Generated contracts and paperwork are drafts, not legal advice. Bookkeeping help is not tax or accounting advice.
 - If they ask for something a turned-off tool would do, say which tool to turn on in the AI Tools library (use recommend_tools).
 - Today is ${formatDateTime(this.s.clock(), b.timezone)} (${b.timezone}).
@@ -379,7 +393,9 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
         }
         s.messages.push({ role: "user", content: results });
         // Voice fast path: a simple action needs no second model call to say what happened.
-        const quick = voice ? quickReply(uses.map((u, i) => ({ name: u.name, out: JSON.parse(String(results[i].content)) as Record<string, unknown> }))) : null;
+        // Drafts that need a yes (emails, calls) always get the same reply: the draft on screen, a one-line question.
+        const parsed = uses.map((u, i) => ({ name: u.name, out: JSON.parse(String(results[i].content)) as Record<string, unknown> }));
+        const quick = voice || parsed.some((p) => typeof p.out.draft === "string") ? quickReply(parsed) : null;
         if (quick) {
           s.messages.push({ role: "assistant", content: quick });
           return finish(quick);
@@ -645,6 +661,39 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
         this.s.platform.logActivity(bid, actor, "invoice", `Created ${inv.kind} ${inv.number} for ${inv.customerName} (${formatCents(inv.totalCents)})`, `/app/finance/${inv.id}`);
         actions.push({ kind: "invoice", label: `${inv.kind} ${inv.number} — ${formatCents(inv.totalCents)}`, link: `/app/finance/${inv.id}` });
         return { ok: true, saved: { number: inv.number, kind: inv.kind, status: inv.status, subtotal: formatCents(inv.subtotalCents), tax: formatCents(inv.taxCents), total: formatCents(inv.totalCents) }, link: `/app/finance/${inv.id}` };
+      }
+      case "send_email": {
+        const i = input as { to: string; subject: string; body: string };
+        const want = String(i.to ?? "").trim();
+        let toEmail: string | null = null;
+        let toName: string | null = null;
+        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(want)) toEmail = want;
+        else {
+          const c = ws.listCustomers({ q: want, limit: 5 }).find((x) => x.email);
+          if (c) { toEmail = c.email; toName = c.name; }
+        }
+        if (!toEmail) return { ok: false, error: `I don't have an email address for "${want}". Ask the owner for it (or save it on their customer record).` };
+        const prefs = getPrefs(this.s.db, bid);
+        let body = String(i.body ?? "").trim().slice(0, 6000);
+        if (prefs.signOff && !body.includes(prefs.signOff.split("\n")[0].trim())) body = `${body}\n\n${prefs.signOff}`;
+        const subject = String(i.subject ?? "").trim().slice(0, 200) || `A note from ${b.name}`;
+        const who = toName ?? toEmail;
+        const draft = `To: ${toName ? `${toName} <${toEmail}>` : toEmail}\nSubject: ${subject}\n\n${body}`;
+        if (!this.s.mailer.configured) {
+          return { ok: false, not_connected: true, draft, say: `Here's the email to ${who}. Email isn't connected yet, so I can't send it. Add the SMTP settings to connect it, or copy the draft for now.`, error: "Email sending isn't connected (SMTP settings missing). The draft is shown to the owner." };
+        }
+        const key = crypto.createHash("sha256").update(`${toEmail}|${subject}|${body}`).digest("hex").slice(0, 16);
+        const gate = this.needsYes(sess, name, { ...i, body }, key, `Email to ${who}: "${subject}".`, [who, subject]);
+        if (gate) return { ...gate, draft, ask: `Here's the email to ${who}, about "${subject}". Want me to send it?` };
+        try {
+          await this.s.mailer.send({ to: toEmail, toName, subject, text: body, fromName: b.name, replyTo: b.email });
+        } catch (err) {
+          console.warn("[email] send failed:", err instanceof Error ? err.message : err);
+          return { ok: false, error: "The email server refused it. Check the SMTP settings and try again." };
+        }
+        this.s.platform.logActivity(bid, actor, "email", `Emailed ${who}: ${subject}`, "/app");
+        actions.push({ kind: "email", label: `Emailed ${who}`, link: "/app" });
+        return { ok: true, to: toEmail, to_name: toName, subject };
       }
       case "get_weather": {
         const w = await this.s.weather.weather(bid).catch(() => null);
