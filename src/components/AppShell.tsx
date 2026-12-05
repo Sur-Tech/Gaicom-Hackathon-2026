@@ -6,6 +6,7 @@ import { Menu as MenuIcon } from "lucide-react";
 import { api } from "../api";
 import { BizProvider, rememberBusiness, useBiz, useSession } from "../session";
 import { Icon, Spinner } from "./ui";
+import { BrandLogo } from "./BrandLogo";
 
 const Dashboard = lazy(() => import("../pages/app/DashboardPage"));
 const Assistant = lazy(() => import("../pages/app/AssistantPage"));
@@ -100,7 +101,7 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
 
   return (
     <aside className="sidebar" aria-label="Workspace navigation">
-      <a className="sb-brand" href="/app"><img className="brand-logo on-dark" src="/amicable-logo.png" alt="Amicable" /></a>
+      <a className="sb-brand" href="/app"><BrandLogo className="on-dark" /></a>
       <div className="biz-switch">
         <label className="sr-only" htmlFor="biz-switch">Business</label>
         <select id="biz-switch" value={business.id} onChange={(e) => switchTo(e.target.value)}>
