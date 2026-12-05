@@ -83,9 +83,9 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
     },
   ];
 
-  const switchTo = (id: string) => {
+  const switchTo = async (id: string) => {
     if (id === "__new") return navigate("/onboarding/new");
-    rememberBusiness(id);
+    await rememberBusiness(id);
     const b = me?.businesses.find((x) => x.id === id);
     window.location.assign(b && b.onboarding !== "done" ? `/onboarding/${id}` : "/app");
   };

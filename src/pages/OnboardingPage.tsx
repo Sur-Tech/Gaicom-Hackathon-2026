@@ -48,7 +48,7 @@ export default function OnboardingPage() {
     e.preventDefault();
     const b = await run(() => api<BusinessProfile>("/api/businesses", { body: { name, timezone: TIMEZONES.includes(tz) ? tz : "America/New_York" } }));
     if (!b) return;
-    rememberBusiness(b.id);
+    await rememberBusiness(b.id);
     await refresh();
     navigate(`/onboarding/${b.id}`, { replace: true });
   };
@@ -76,8 +76,8 @@ export default function OnboardingPage() {
   const finish = async () => {
     const r = await run(() => api(`/api/b/${business!.id}/onboarding`, { body: { step: "done" } }));
     if (r === undefined) return;
+    await rememberBusiness(business!.id);
     await refresh();
-    rememberBusiness(business!.id);
     navigate("/app");
   };
 

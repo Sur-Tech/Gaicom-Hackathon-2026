@@ -250,6 +250,9 @@ button.list-item { width: 100%; border: 0; background: none; text-align: left; c
 .auth-form .b-lg { width: 100%; }
 .auth-form .switch { color: var(--c-ink-2); }
 .auth-form .switch a { font-weight: 600; text-decoration: none; }
+.auth-form .auth-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.auth-form .auth-row a { font-weight: 600; text-decoration: none; font-size: 0.92rem; }
+.auth-form .note code { font-size: 0.85em; }
 .auth-mobile-brand { display: none; }
 @media (max-width: 900px) {
   .auth-split { grid-template-columns: 1fr; }
