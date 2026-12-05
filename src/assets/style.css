@@ -1,13 +1,13 @@
-/* BizAgent, black and white. Colors, fonts, radius, buttons, tabs, tables and alerts come from
+/* BizAgent, black and red. Colors, fonts, radius, buttons, tabs, tables and alerts come from
    .streamlit/config.toml. This file only adds what the theme can't do.
    Selectors: data-testid attributes, st-key-NAME classes (from st.container(key=...)) and our own ba- classes.
    Never put angle brackets in this file: it is injected as HTML and they break it. */
 @import url("https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap");
 :root {
-  --paper: #FFFFFF; --surface: #FAFAFA; --hover: #F2F2F2; --fill: #EBEBEB;
-  --line: #EAEAEA; --line-strong: #D4D4D4;
-  --ink: #000000; --text: #111111; --muted: #666666; --faint: #999999;
-  --error: #B42318;
+  --paper: #0D0909; --surface: #0A0707; --hover: #1A1110; --fill: #241614;
+  --line: #2A1A18; --line-strong: #3A2522;
+  --ink: #F3ECEA; --text: #E8DEDB; --muted: #9C8C88; --faint: #6E605C;
+  --red: #EF3B2D; --red-soft: rgba(239, 59, 45, 0.14); --error: #FF6B5E;
   --serif: "Newsreader", Georgia, "Times New Roman", serif;
 }
 
@@ -59,15 +59,15 @@
 div[class*="st-key-line_"] { border-top: 1px solid var(--line); padding-top: 12px; }
 div[class*="st-key-line_"] .ba-row { border-top: none; padding: 0; }
 
-/* urgency: black dot + bold, never red */
+/* urgency: a red dot + bold */
 .ba-urgent { font-weight: 600; color: var(--ink); white-space: nowrap; }
-.ba-urgent::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ink); margin-right: 6px; vertical-align: 2px; }
+.ba-urgent::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--red); box-shadow: 0 0 8px var(--red); margin-right: 6px; vertical-align: 2px; }
 
 /* status pills: outline = new, grey = in progress, black = ready */
 .ba-pill { display: inline-flex; align-items: center; height: 22px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; border: 1px solid var(--line-strong); color: var(--muted); background: var(--paper); }
-.ba-pill.outline { border-color: var(--ink); color: var(--ink); }
+.ba-pill.outline { border-color: var(--red); color: var(--ink); }
 .ba-pill.grey { background: var(--fill); border-color: var(--fill); color: var(--ink); }
-.ba-pill.black { background: var(--ink); border-color: var(--ink); color: #FFFFFF; }
+.ba-pill.black { background: var(--red); border-color: var(--red); color: #FFFFFF; }
 .ba-done { color: var(--muted); text-decoration: line-through; }
 
 /* empty state: one calm sentence, then the next step */
@@ -76,7 +76,7 @@ div[class*="st-key-line_"] .ba-row { border-top: none; padding: 0; }
 
 /* boxed items: approvals, kitchen tickets, saved automations */
 div[class*="st-key-box_"] { border: 1px solid var(--line); border-radius: 10px; padding: 20px 24px; background: var(--paper); }
-div[class*="st-key-box_ticket_in_progress"] { border-color: var(--ink); }
+div[class*="st-key-box_ticket_in_progress"] { border-color: var(--red); }
 .ba-item-title { font-size: 15px; font-weight: 500; line-height: 1.45; color: var(--text); }
 .ba-item-meta { font-size: 13px; color: var(--muted); margin: 4px 0 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .ba-item-meta b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -118,6 +118,7 @@ div[class*="st-key-go_"] button p { font-size: 16px; font-weight: 600; }
 div[class*="st-key-nav_"] [data-testid="stPageLink"] a { padding: 4px 12px; border-radius: 6px; background: transparent; }
 div[class*="st-key-nav_"] [data-testid="stPageLink"] a:hover { background: var(--hover); }
 div[class*="st-key-nav_"] [data-testid="stPageLink"] p { font-size: 15px; color: var(--muted); }
+div[class*="st-key-nav_on_"] [data-testid="stPageLink"] a { background: var(--red-soft); box-shadow: inset 2px 0 0 var(--red); }
 div[class*="st-key-nav_on_"] [data-testid="stPageLink"] p { font-weight: 600; color: var(--ink); }
 div[class*="st-key-sidenav"] { gap: 2px; }
 .ba-side-foot { font-size: 13px; line-height: 1.5; color: var(--muted); padding: 0 12px; }
@@ -125,6 +126,55 @@ div[class*="st-key-sidenav"] { gap: 2px; }
 /* picked options in a multiselect: grey chips, not black ones */
 [data-testid="stMultiSelect"] [data-tag] { background-color: var(--fill); color: var(--ink); }
 [data-testid="stMultiSelect"] [data-tag] * { color: var(--ink); }
+
+/* --- black and red: motion ---------------------------------------------------------- */
+@keyframes ba-up { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes ba-pulse { 0% { box-shadow: 0 0 0 0 rgba(239, 59, 45, 0.6); } 70% { box-shadow: 0 0 0 9px rgba(239, 59, 45, 0); } 100% { box-shadow: 0 0 0 0 rgba(239, 59, 45, 0); } }
+@keyframes ba-beam { from { transform: translateX(-40%); } to { transform: translateX(140%); } }
+@keyframes ba-sweep { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes ba-glow { 0%, 100% { border-color: var(--red); box-shadow: 0 0 0 1px var(--red), 0 0 24px rgba(239, 59, 45, 0.35); } 50% { border-color: var(--line); box-shadow: none; } }
+@keyframes ba-orb { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(0.8); opacity: 0.6; } }
+
+.ba-header, .ba-hero, .ba-rows, .ba-empty, div[class*="st-key-box_"], div[class*="st-key-cc_panel"] { animation: ba-up 0.5s ease both; }
+div[class*="st-key-cc_panel"] { animation-delay: 0.15s; }
+
+/* home hero: faint grid, a red beam crossing it, a live dot */
+.ba-hero { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; padding: 36px 32px 32px; margin-bottom: 32px; background: radial-gradient(120% 140% at 0% 0%, rgba(239, 59, 45, 0.16), transparent 55%), var(--paper); }
+.ba-hero-grid { position: absolute; inset: 0; background-image: linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px); background-size: 40px 40px; opacity: 0.35; mask-image: linear-gradient(90deg, black, transparent 80%); -webkit-mask-image: linear-gradient(90deg, black, transparent 80%); }
+.ba-hero-beam { position: absolute; top: 0; left: 0; width: 45%; height: 2px; background: linear-gradient(90deg, transparent, var(--red), transparent); animation: ba-beam 3.5s linear infinite; }
+.ba-hero .ba-title { position: relative; font-size: 34px; }
+.ba-live { position: relative; display: inline-flex; align-items: center; gap: 8px; font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); margin-bottom: 12px; }
+.ba-live i { width: 8px; height: 8px; border-radius: 50%; background: var(--red); animation: ba-pulse 1.8s infinite; }
+
+/* metrics: a red line sweeps in under the strip, numbers rise in one by one */
+.ba-metrics { position: relative; border-bottom-color: var(--line); }
+.ba-metrics::after { content: ""; position: absolute; left: 0; bottom: -1px; width: 100%; height: 1px; background: linear-gradient(90deg, var(--red), transparent); transform-origin: left; animation: ba-sweep 1.2s ease both; }
+.ba-metric { animation: ba-up 0.6s ease both; }
+.ba-metric:nth-child(2) { animation-delay: 0.08s; } .ba-metric:nth-child(3) { animation-delay: 0.16s; } .ba-metric:nth-child(4) { animation-delay: 0.24s; }
+.ba-metric.urgent .ba-metric-value { color: var(--red); }
+
+/* control center panel */
+div[class*="st-key-cc_panel"] { border: 1px solid var(--line); border-radius: 12px; padding: 20px 24px; background: linear-gradient(180deg, rgba(239, 59, 45, 0.06), transparent 40%), var(--paper); position: relative; }
+div[class*="st-key-cc_panel"]:focus-within { border-color: rgba(239, 59, 45, 0.6); box-shadow: 0 0 0 1px rgba(239, 59, 45, 0.25); transition: border-color 0.2s, box-shadow 0.2s; }
+.ba-cc-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 17px; color: var(--ink); }
+.ba-cc-orb { width: 12px; height: 12px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #FF8A7F, var(--red) 60%, #7A140C); box-shadow: 0 0 14px var(--red); animation: ba-orb 2.4s ease-in-out infinite; }
+.ba-cc-sub { font-size: 13px; color: var(--muted); margin-top: 4px; }
+.ba-chip { display: inline-flex; align-items: center; height: 22px; padding: 0 10px; border-radius: 999px; font-size: 12px; color: var(--muted); border: 1px solid var(--line-strong); }
+.ba-chip.hot { color: #FFFFFF; background: var(--red); border-color: var(--red); }
+div[class*="st-key-cc_log"] { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+div[class*="st-key-cc_log"] [data-testid="stChatMessage"] { animation: ba-up 0.35s ease both; }
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) { background: var(--red-soft); border: 1px solid rgba(239, 59, 45, 0.3); }
+
+/* boxes, buttons: hover lifts a little; new approval cards glow red */
+div[class*="st-key-box_"] { transition: border-color 0.2s, transform 0.2s; }
+div[class*="st-key-box_"]:hover { border-color: var(--line-strong); transform: translateY(-1px); }
+div[class*="st-key-box_approval_new_"] { animation: ba-up 0.5s ease both, ba-glow 1.6s ease 0.4s 3; }
+[data-testid="stBaseButton-primary"] { box-shadow: 0 6px 20px -8px rgba(239, 59, 45, 0.7); transition: transform 0.15s, box-shadow 0.15s; }
+[data-testid="stBaseButton-primary"]:hover { transform: translateY(-1px); box-shadow: 0 10px 24px -8px rgba(239, 59, 45, 0.9); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
 
 /* narrow windows */
 @media (max-width: 760px) {

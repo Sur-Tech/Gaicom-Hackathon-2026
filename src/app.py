@@ -16,7 +16,7 @@ import streamlit as st
 from sqlalchemy import func, select
 
 from src import ui
-from src.core import approvals, db, events, registry  # importable because `uv sync` installs this repo
+from src.core import approvals, control, db, events, registry  # importable because `uv sync` installs this repo
 from src.core.llm import LLMError, ask
 
 ASSETS = Path(__file__).parent / "assets"
@@ -174,7 +174,10 @@ def command_center() -> None:
     n = snapshot(business.id)
     pending = approvals.list_approvals(business.id)
     d = date.today()
-    ui.page_header(ui.greeting(), f"{business.name} · {ui.day(d)}")
+    st.markdown(
+        '<div class="ba-hero"><div class="ba-hero-grid"></div><div class="ba-hero-beam"></div>'
+        f'<div class="ba-live"><i></i>Live · {escape(business.name)} · {escape(ui.day(d))}</div>'
+        f'<div class="ba-title">{escape(ui.greeting())}</div></div>', unsafe_allow_html=True)
 
     # The day in words: plain sentences, or the AI briefing once it has been written.
     brief_key = f"ai_brief_{business.id}_{d.isoformat()}"
@@ -223,11 +226,79 @@ def command_center() -> None:
                   urgent=bool(next_bill and (next_bill.due_date - d).days <= 1)),
     ])
 
+    control_center(pending)
+    ui.gap(40)
+
     left, right = st.columns([3, 2], gap="large")
     with left:
         approvals_section(pending)
     with right:
         upcoming_section(n)
+
+
+CC_EXAMPLES = ["What needs me today?", "Are we low on anything?", "Draft reorders for what's low",
+               "Show me the bills"]
+
+
+def control_center(pending: list[db.Approval]) -> None:
+    """The AI control center: one chat that can read every module, open pages and draft actions."""
+    bid = business.id
+    hist_key, auto_key = f"cc_history_{bid}", f"cc_auto_{bid}"
+    history: list[dict] = st.session_state.setdefault(hist_key, [])
+    with st.container(key="cc_panel"):
+        top, toggle = st.columns([3, 1], vertical_alignment="center")
+        top.markdown(
+            '<div class="ba-cc-head"><span class="ba-cc-orb"></span><b>Control center</b>'
+            f'<span class="ba-chip">{escape(business.name)}</span>'
+            f'<span class="ba-chip{" hot" if pending else ""}">{plural(len(pending), "waiting", "waiting")}</span>'
+            '</div><div class="ba-cc-sub">Ask about anything, or tell it what to do. '
+            'Money stuff always lands in your approvals.</div>', unsafe_allow_html=True)
+        auto = toggle.toggle("Auto-apply AI actions", key=auto_key,
+                             help="The assistant may approve requests that cost nothing or stay under your "
+                                  "auto-approve limit. Bigger ones still wait for you.")
+        if history:
+            with st.container(height=320, key="cc_log"):
+                for m in history:
+                    with st.chat_message(m["role"]):
+                        st.markdown(m["content"])
+                        if m.get("tools"):
+                            st.markdown('<div class="ba-used">used: ' + escape(", ".join(dict.fromkeys(m["tools"])))
+                                        + "</div>", unsafe_allow_html=True)
+            picked = None
+        else:
+            picked = st.pills("Try", CC_EXAMPLES, key=f"cc_pick_{bid}_{len(history)}", label_visibility="collapsed")
+        question = st.chat_input("Ask or tell the assistant…", key=f"cc_input_{bid}") or picked
+        if history and st.button("Clear chat", type="tertiary", key="cc_clear"):
+            st.session_state[hist_key] = []
+            st.rerun()
+    if not question:
+        return
+    with st.spinner("Working across your business…"):
+        try:
+            reply = control.run(bid, question, history=[{"role": m["role"], "content": m["content"]}
+                                                        for m in history], auto_apply=auto)
+        except LLMError as e:
+            st.session_state["flash_error"] = str(e)
+            st.rerun()
+    history += [{"role": "user", "content": question},
+                {"role": "assistant", "content": reply.text, "tools": [c.name for c in reply.tool_calls]}]
+    sc = reply.screen
+    st.session_state[f"cc_new_{bid}"] = sc.new_approvals
+    notes = []
+    if sc.new_approvals:
+        notes.append(f"{plural(len(sc.new_approvals), 'new request')} in your approvals")
+    if sc.applied:
+        notes.append(f"{plural(len(sc.applied), 'request')} auto-applied")
+    if sc.rejected:
+        notes.append(f"{len(sc.rejected)} rejected")
+    if notes:
+        st.session_state["flash"] = ui.sentence(", ".join(notes)) + "."
+    if sc.page and sc.page != "home" and sc.page in PAGE_BY_NAME:
+        if sc.filter:
+            st.session_state[f"filter_{sc.page}"] = sc.filter
+        st.session_state["page_flash"] = "Opened by the assistant" + (f" · filter: {sc.filter}" if sc.filter else "")
+        st.switch_page(PAGE_BY_NAME[sc.page])
+    st.rerun()
 
 
 @st.dialog("Edit before you decide", width="large")
@@ -253,7 +324,7 @@ def edit_dialog(approval_id: int) -> None:
     if "message" in p:
         changes["message"] = st.text_area("Email", p["message"], height=220)
     if st.button("Save changes", type="primary"):
-        approvals.update(approval_id, summary=summary, payload=changes, amount=amount)
+        approvals.update(approval_id, summary=summary, payload=changes, amount=amount, business_id=business.id)
         st.session_state["flash"] = "Saved. It’s still waiting for your OK."
         st.rerun()
 
@@ -268,10 +339,17 @@ def approvals_section(pending: list[db.Approval]) -> None:
         ui.empty_state("Nothing needs your approval.",
                        "When a reorder or a bill payment is drafted, it will wait here for you.")
         return
+    if len(pending) > 1:
+        total = sum(float((a.payload or {}).get("amount") or 0) for a in pending)
+        if st.button(f"Approve all {len(pending)}" + (f" · {money(total)}" if total else ""), key="approve_all"):
+            done = approvals.approve_all(business.id, [a.id for a in pending])
+            st.session_state["flash"] = f"Approved {plural(len(done), 'request')}. They’re on their way."
+            st.rerun()
+    fresh = set(st.session_state.pop(f"cc_new_{business.id}", []))
     for a in pending:
         p = a.payload or {}
         amount = p.get("amount")
-        with st.container(key=f"box_approval_{a.id}"):
+        with st.container(key=f"box_approval_{'new_' if a.id in fresh else ''}{a.id}"):
             source = module_labels.get(a.module, a.module.title())
             ui.item(a.summary, escape(f"{source} · {ago(a.created_at)}")
                     + (f" · <b>{money(amount)}</b>" if amount is not None else ""))
@@ -282,13 +360,13 @@ def approvals_section(pending: list[db.Approval]) -> None:
                     st.text(p["message"])
             buttons = st.container(horizontal=True, gap="small")
             if buttons.button("Approve", key=f"approve_{a.id}", type="primary"):
-                approvals.approve(a.id)
+                approvals.approve(a.id, business.id)
                 st.session_state["flash"] = "Approved. It’s on its way."
                 st.rerun()
             if buttons.button("Edit", key=f"edit_{a.id}"):
                 edit_dialog(a.id)
             if buttons.button("Reject", key=f"reject_{a.id}", type="tertiary"):
-                approvals.reject(a.id)
+                approvals.reject(a.id, business.id)
                 st.session_state["flash"] = "Rejected. Nothing was sent."
                 st.rerun()
 
@@ -324,7 +402,10 @@ if business_pages := [module_page(m) for m in modules if m["name"] not in DEV_MO
     sections["Run the business"] = business_pages
 if dev_pages := [module_page(m) for m in modules if m["name"] in DEV_MODULES]:
     sections["Developer"] = dev_pages
+PAGE_BY_NAME = {"home": home, "ask": chat, **{pg.url_path: pg for pg in business_pages + dev_pages}}
 current = st.navigation(sections, position="hidden")
+if current.url_path and (note := st.session_state.pop("page_flash", None)):
+    st.toast(note)
 
 with st.sidebar:
     st.markdown(f'<div class="ba-biz" title="{escape(business.name)}">{escape(business.name)}</div>'
