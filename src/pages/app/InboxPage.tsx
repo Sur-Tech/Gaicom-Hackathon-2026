@@ -39,7 +39,7 @@ function Thread({ id, onChanged }: { id: string; onChanged: () => void }) {
         {c.summary && <div className="note note-info"><Icon name="Sparkles" size={16} /> <span><b>What they need:</b> {c.summary}</span></div>}
         <div className="stack-sm" style={{ maxHeight: 420, overflowY: "auto" }}>
           {(c.messages ?? []).map((m, i) => (
-            <div key={i} className={`msg ${m.role === "customer" ? "ai" : m.role === "staff" ? "staff" : m.role === "system" ? "sys" : "me"}`} style={m.role === "assistant" ? { background: "#e9ebff", color: "var(--c-ink)" } : undefined}>
+            <div key={i} className={`msg ${m.role === "customer" ? "ai" : m.role === "staff" ? "staff" : m.role === "system" ? "sys" : "me"}`} style={m.role === "assistant" ? { background: "#fdeced", color: "var(--c-ink)" } : undefined}>
               <div className="tiny" style={{ opacity: 0.7, marginBottom: 2 }}>{m.role === "assistant" ? "AI assistant" : m.role === "staff" ? "Staff note" : m.role === "customer" ? c.customerName ?? "Customer" : ""}</div>
               {m.content}
             </div>

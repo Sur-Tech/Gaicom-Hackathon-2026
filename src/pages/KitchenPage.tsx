@@ -69,7 +69,7 @@ function Ticket({ order, menu, first, now, onAction, busy }: {
         <span className="ticket-name">{order.customerName}</span>
         <span className={`pill ${statusPill[order.status] ?? "pill-gray"}`}>{STATUS_LABEL[order.status]}</span>
         <span className={`pill ${order.source === "phone" ? "pill-red" : "pill-gray"}`}>{order.source === "phone" ? "☏ Phone" : "⌘ Web"}</span>
-        {first && order.status === "scheduled" && <span className="pill" style={{ background: "var(--gold)", color: "#3d2a00" }}>START NEXT</span>}
+        {first && order.status === "scheduled" && <span className="pill" style={{ background: "var(--gold)", color: "#fff" }}>START NEXT</span>}
         {p?.batchedWithNumber && <span className="pill pill-blue" title="Same pizza as the previous order on this station — make them back to back">Batch with #{p.batchedWithNumber}</span>}
         {late && <span className="pill pill-red">Running late</span>}
       </div>
@@ -180,7 +180,7 @@ function Board() {
         </div>
         <span className="spacer" />
         <span className="small" style={{ color: stream === "live" ? "#86efac" : "#fcd34d" }}><span className="dot" /> {stream === "live" ? "Live" : "Reconnecting"}</span>
-        <Link className="btn btn-ghost" style={{ color: "#f6efe6", borderColor: "#463d37", minHeight: 38 }} to="/app">Exit</Link>
+        <Link className="btn btn-ghost" style={{ color: "#f2f2f2", borderColor: "#333", minHeight: 38 }} to="/app">Exit</Link>
       </header>
 
       {error && <div className="alert alert-error" role="alert" style={{ margin: "12px 20px 0" }}>{error}</div>}

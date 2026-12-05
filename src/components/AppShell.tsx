@@ -123,7 +123,7 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
         <div className="sb-user">
           <span className="avatar">{(me?.user?.name ?? "?").split(" ").map((p) => p[0]).join("").slice(0, 2)}</span>
           <div className="grow"><b>{me?.user?.name}</b><span>{role}</span></div>
-          <button className="icon-btn" style={{ color: "#c9cede" }} onClick={logout} aria-label="Sign out" title="Sign out"><Icon name="LogOut" size={17} /></button>
+          <button className="icon-btn" style={{ color: "#bdbdbd" }} onClick={logout} aria-label="Sign out" title="Sign out"><Icon name="LogOut" size={17} /></button>
         </div>
       </div>
     </aside>
