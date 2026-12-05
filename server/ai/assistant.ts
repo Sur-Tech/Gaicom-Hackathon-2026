@@ -153,7 +153,7 @@ export class Assistant {
     ];
     t.push({
       name: "send_email", strict: true,
-      description: "Write and send an email for the owner (supplier reorder, customer follow-up, catering thank-you, staff schedule note). Call it straight away with the full email: it shows the draft and asks the owner; it sends only after they say yes. Write a proper email: clear subject, greeting, short body in the business's voice, and the owner's sign-off.",
+      description: "Write and send an email for the owner (supplier reorder, customer follow-up, catering thank-you, staff schedule note). Call it straight away with the full email: it shows the draft and asks the owner; it sends only after they say yes. Write it in the owner's own voice: clear subject, their usual greeting and wording (see what you've learned about how they write emails), a short body. Their saved sign-off is added automatically if you leave it out.",
       input_schema: obj({
         to: { type: "string", description: "An email address, or a customer/supplier name saved in Customers" },
         subject: { type: "string" },
@@ -162,10 +162,13 @@ export class Assistant {
     });
     t.push({
       name: "make_call", strict: true,
-      description: "Place a short outbound phone call that speaks one message (e.g. confirming a catering order). One-way only: it can't hold a conversation. Call it straight away with the number or saved customer name and the exact message; it reads both back and dials only after the owner says yes.",
+      description: "Place a short outbound phone call that speaks one message. One-way only: it can't hold a conversation. For an order, pass template + order_number (and late_minutes for running_late): the number and message are filled in from the real order. Otherwise pass the number or saved customer name and the exact message. It reads both back and dials only after the owner says yes.",
       input_schema: obj({
-        to: { type: "string", description: "A phone number, or a customer name saved in Customers" },
-        message: { type: "string", description: "Exactly what the call says, 1-3 short sentences, starting with who is calling, e.g. 'Hi, this is Amicable calling for <business>...'" },
+        to: { type: ["string", "null"], description: "A phone number or a customer name saved in Customers; null when using an order template" },
+        message: { type: ["string", "null"], description: "Exactly what the call says, 1-3 short sentences, starting with who is calling; null when using an order template" },
+        template: { type: ["string", "null"], enum: ["order_ready", "running_late", "catering_confirmation", null], description: "Order call template" },
+        order_number: { type: ["integer", "null"] },
+        late_minutes: { type: ["integer", "null"], description: "For running_late" },
       }),
     });
     t.push({ name: "get_weather", strict: true, description: "Weather where the business is: now, the next 12 hours (temperature, conditions, rain chance) and today's high/low.", input_schema: obj({}) });
@@ -468,6 +471,29 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
    * records the action and returns needs_confirmation; it runs only when the model calls the
    * same action again in a LATER owner message that says yes.
    */
+  /** Fill an order call ("order ready", "running late", "catering confirmation") from the real order. */
+  orderCallTemplate(b: BusinessProfile, template: string, orderNumber: number | null, lateMin: number | null): { message: string; phone: string | null; customer: string } | { error: string } {
+    if (!orderNumber) return { error: "Which order number is the call about?" };
+    if (!this.on(b.id, "kitchen_display")) return { error: "Order calls need the kitchen board turned on." };
+    const board = this.s.orders(b.id).getBoard();
+    const o = [...board.active, ...board.ready].find((x) => x.number === Number(orderNumber));
+    if (!o) return { error: `Order #${orderNumber} isn't active on the kitchen board.` };
+    const first = o.customerName.split(/\s+/)[0] || "there";
+    const clock = (t: number | null) => (t ? new Date(t).toLocaleTimeString("en-US", { timeZone: b.timezone, hour: "numeric", minute: "2-digit" }) : null);
+    const items = o.lines.map((l) => `${l.quantity > 1 ? `${l.quantity} ` : ""}${l.size ? `${l.size} ` : ""}${l.name}`).join(", ");
+    const hi = `Hi ${first}, this is ${b.name}.`;
+    let message: string;
+    if (template === "order_ready") message = `${hi} Your order number ${o.number} is ready for pickup. See you soon!`;
+    else if (template === "running_late") {
+      const late = Math.max(1, Math.round(lateMin ?? o.plan?.lateByMin ?? 10));
+      const eta = clock((o.quotedAt ?? o.promisedAt ?? this.s.clock()) + late * 60_000);
+      message = `${hi} Sorry, your order number ${o.number} is running about ${late} minutes late. It should be ready around ${eta}.`;
+    } else if (template === "catering_confirmation") {
+      message = `${hi} Calling to confirm your order number ${o.number}: ${items}, total ${formatCents(o.totalCents)}, ready at ${clock(o.quotedAt ?? o.promisedAt) ?? "the time we agreed"}. Call us back if anything needs to change.`;
+    } else return { error: `Unknown call template "${template}".` };
+    return { message, phone: o.phone, customer: o.customerName };
+  }
+
   private needsYes(sess: AssistantSession, tool: string, input: unknown, key: string, summary: string, mention: string[]): Record<string, unknown> | null {
     const p = sess.pending;
     if (p && p.tool === tool && p.key === key && p.turn < sess.turn && saysYes(sess.lastUserText)) {
@@ -724,6 +750,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           await this.s.mailer.send({ to: toEmail, toName, subject, text: body, fromName: b.name, replyTo: b.email });
         } catch (err) {
           console.warn("[email] send failed:", err instanceof Error ? err.message : err);
+          this.s.platform.logActivity(bid, actor, "email", `Email to ${who} failed: ${subject}`, "/app");
           return { ok: false, error: "The email server refused it. Check the SMTP settings and try again." };
         }
         this.s.platform.logActivity(bid, actor, "email", `Emailed ${who}: ${subject}`, "/app");
@@ -732,15 +759,23 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         return { ok: true, to: toEmail, to_name: toName, subject };
       }
       case "make_call": {
-        const i = input as { to: string; message: string };
-        const message = String(i.message ?? "").replace(/\s+/g, " ").trim().slice(0, 500);
+        const i = input as { to: string | null; message: string | null; template?: string | null; order_number?: number | null; late_minutes?: number | null };
+        let want = String(i.to ?? "").trim();
+        let message = String(i.message ?? "").replace(/\s+/g, " ").trim().slice(0, 500);
+        let orderWho: string | null = null;
+        if (i.template) {
+          const filled = this.orderCallTemplate(b, i.template, i.order_number ?? null, i.late_minutes ?? null);
+          if ("error" in filled) return { ok: false, error: filled.error };
+          message = filled.message;
+          if (!want) want = filled.phone ?? filled.customer;
+          if (filled.phone && want === filled.phone) orderWho = filled.customer;
+        }
         if (!message) return { ok: false, error: "There's no message to say on the call." };
         if (!this.s.caller.configured) {
-          return { ok: false, not_connected: true, say: "Calling isn't connected yet. Want me to send them an email instead?", error: "Phone calls aren't connected (Twilio keys missing). Offer to email instead." };
+          return { ok: false, not_connected: true, say: `Calling isn't connected yet, so I can't dial. The call would say: "${message}" Want me to send an email instead?`, error: "Phone calls aren't connected (Twilio keys missing). Offer to email instead." };
         }
-        const want = String(i.to ?? "").trim();
         let number = Caller.e164(want);
-        let who: string | null = null;
+        let who: string | null = orderWho;
         if (!number) {
           const c = ws.listCustomers({ q: want, limit: 5 }).find((x) => x.phone && Caller.e164(x.phone));
           if (c) { number = Caller.e164(c.phone!); who = c.name; }
@@ -756,9 +791,10 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           call = await this.s.caller.call(number, message);
         } catch (err) {
           console.warn("[call] failed:", err instanceof Error ? err.message : err);
+          this.s.platform.logActivity(bid, actor, "call", `Call to ${who ?? spoken} failed`, "/app");
           return { ok: false, error: `The call didn't go through: ${err instanceof Error ? err.message : "unknown error"}` };
         }
-        this.s.platform.logActivity(bid, actor, "call", `Called ${who ?? spoken}: "${message.slice(0, 120)}"`, "/app");
+        this.s.platform.logActivity(bid, actor, "call", `Called ${who ?? spoken} (${call.status}): "${message.slice(0, 120)}"`, "/app");
         actions.push({ kind: "call", label: `Calling ${who ?? spoken}`, link: "/app" });
         return { ok: true, to: spoken, to_name: who, status: call.status };
       }

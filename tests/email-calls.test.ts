@@ -96,6 +96,18 @@ describe("make_call", () => {
     const env = await makeEnv({ client: m.client });
     const r = await restaurant(env.s, "Slice Spot");
     const out = await new Assistant(env.s).chat(r.user.id, "Sam", r.business.id, null, "Call the Garcias", "voice");
-    expect(out.reply).toBe("Calling isn't connected yet. Want me to send them an email instead?");
+    expect(out.reply).toBe(`Calling isn't connected yet, so I can't dial. The call would say: "${MSG}" Want me to send an email instead?`);
+  });
+
+  it("fills order-ready, running-late and catering templates from the real order", async () => {
+    const env = await makeEnv();
+    const r = await restaurant(env.s, "Slice Spot");
+    const { order } = env.s.orders(r.business.id).createOrder({ source: "web", customerName: "Maria Lopez", phone: "(973) 555-0142", lines: [{ itemId: "pepperoni", size: "large", quantity: 2 }], idempotencyKey: "tmpl-test-0001-abcdef" });
+    const a = new Assistant(env.s);
+    const ready = a.orderCallTemplate(r.business, "order_ready", order.number, null);
+    expect(ready).toMatchObject({ message: `Hi Maria, this is Slice Spot. Your order number ${order.number} is ready for pickup. See you soon!`, customer: "Maria Lopez" });
+    expect(a.orderCallTemplate(r.business, "running_late", order.number, 15)).toMatchObject({ message: expect.stringMatching(/running about 15 minutes late\. It should be ready around \d{1,2}:\d{2} [AP]M\.$/) });
+    expect(a.orderCallTemplate(r.business, "catering_confirmation", order.number, null)).toMatchObject({ message: expect.stringContaining("2 large Pepperoni, total $") });
+    expect(a.orderCallTemplate(r.business, "order_ready", 99999, null)).toEqual({ error: "Order #99999 isn't active on the kitchen board." });
   });
 });
