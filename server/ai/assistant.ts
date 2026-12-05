@@ -33,6 +33,7 @@ interface AssistantSession {
   turn: number;
   /** The owner's latest message. */
   lastUserText: string;
+  prevReply: string;
   busy: boolean;
   lastActivity: number;
 }
@@ -50,6 +51,30 @@ export type ChatMode = "text" | "voice";
 const YES = /\b(yes|yeah|yep|yup|sure|ok(ay)?|go ahead|do it|confirm(ed)?|please do|sounds good|absolutely|correct|that'?s right|affirmative)\b/i;
 const NO = /\b(no|nope|don'?t|do not|cancel that|stop|wait|hold on|never ?mind)\b/i;
 export const saysYes = (text: string) => YES.test(text) && !NO.test(text);
+
+/** Keep the prompt small: the last few exchanges, always starting at a plain owner message. */
+export function recent<M extends { role: string; content: unknown }>(messages: M[], max = 12): M[] {
+  if (messages.length <= max) return messages;
+  for (let i = messages.length - max; i < messages.length; i++) {
+    if (messages[i].role === "user" && typeof messages[i].content === "string") return messages.slice(i);
+  }
+  return messages.slice(-1);
+}
+
+/** In voice mode, a successful simple action is spoken straight from the result. */
+export function quickReply(done: { name: string; out: Record<string, unknown> }[]): string | null {
+  const lines: string[] = [];
+  for (const { name, out } of done) {
+    if (out.needs_confirmation && typeof out.ask === "string") return out.ask;
+    if (out.ok !== true) return null;
+    if (typeof out.already === "string") lines.push(out.already);
+    else if (name === "navigate" || name === "open_record") lines.push(`Here's ${out.opened}.`);
+    else if (name === "set_order_status") lines.push(`Done, order ${out.order} for ${out.customer} is ${out.now}.`);
+    else if (name === "set_menu_item_available") lines.push(`Done, ${out.done}.`);
+    else return null;
+  }
+  return lines.length ? `${lines.join(" ")} What's next?` : null;
+}
 
 /** Pages Amicable can open, and the tool(s) that must be on for each. */
 export const PAGES: Record<string, { path: string; label: string; needs: string[] | null }> = {
@@ -88,7 +113,7 @@ export class Assistant {
       const found = this.sessions.get(id);
       if (found && found.userId === userId && found.bid === bid) return found;
     }
-    const s: AssistantSession = { id: crypto.randomUUID(), userId, bid, messages: [], turns: [], pending: null, turn: 0, lastUserText: "", busy: false, lastActivity: now };
+    const s: AssistantSession = { id: crypto.randomUUID(), userId, bid, messages: [], turns: [], pending: null, turn: 0, lastUserText: "", prevReply: "", busy: false, lastActivity: now };
     this.sessions.set(s.id, s);
     return s;
   }
@@ -210,7 +235,7 @@ Personality
 Rules
 - Every number, name, order, total and result must come from a tool result in this conversation. Never invent or estimate. If you don't have it, say so and offer to look.
 - Only say something was done (created, saved, booked, moved, taken off the menu) if a tool result confirms it. After an action, say briefly what you did.
-- Before anything that spends money, sends a message, deletes, cancels, or takes something off the menu, ask first ("Want me to go ahead?") and wait for a clear yes. Tools that need this return needs_confirmation: ask the question it gives you, then call the same tool again only after they say yes. Never claim it's done before that.
+- Before anything that spends money, sends a message, deletes, cancels, or takes something off the menu, ask first ("Want me to go ahead?") and wait for a clear yes. Tools that need this return needs_confirmation: so call the tool straight away (don't ask on your own first): it records the request and gives you the exact question to ask. Call it again only after they say yes. Never claim it's done before that.
 - When they ask to see, show, open or go to something, use navigate or open_record so the screen moves while you talk.
 - Ask for missing details instead of guessing (a price, a date). Keep questions short.
 - Ingredient stock levels aren't tracked in this app. If asked what's low or running out, check sold-out menu items (list_menu) and the kitchen, and say stock counts aren't tracked yet.
@@ -277,16 +302,21 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
     try {
       const system = this.system(b, userId, userName, mode);
       const tools = this.tools(bid);
+      const voice = mode === "voice";
+      const finish = (reply: string) => {
+        s.turns = [...s.turns, { user: msg, assistant: reply }].slice(-6);
+        s.prevReply = reply;
+        // Background learning costs model tokens; spoken sessions skip it to stay within rate limits.
+        if (!voice) this.s.memory.observe(bid, userId, userName, b.name, s.turns);
+        return { sessionId: s.id, reply, actions };
+      };
       for (let round = 0; round < MAX_ROUNDS; round++) {
-        const res = await this.s.ai.create(bid, "assistant", { system, messages: s.messages, tools, maxTokens: 6000, effort: "medium" });
+        const res = await this.s.ai.create(bid, "assistant", {
+          system, messages: recent(s.messages), tools, maxTokens: voice ? 1500 : 6000, effort: voice ? "low" : "medium",
+        });
         s.messages.push({ role: "assistant", content: res.content as ContentBlock[] });
         const uses = res.content.filter((c): c is ToolUseBlock => c.type === "tool_use");
-        if (res.stop_reason !== "tool_use" || !uses.length) {
-          const reply = textOf(res.content as ContentBlock[]) || "Done.";
-          s.turns = [...s.turns, { user: msg, assistant: reply }].slice(-6);
-          this.s.memory.observe(bid, userId, userName, b.name, s.turns);
-          return { sessionId: s.id, reply, actions };
-        }
+        if (res.stop_reason !== "tool_use" || !uses.length) return finish(textOf(res.content as ContentBlock[]) || "Done.");
         const results: ToolResultBlockParam[] = [];
         for (const u of uses) {
           let out: unknown;
@@ -302,6 +332,12 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
           results.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out), is_error: isError });
         }
         s.messages.push({ role: "user", content: results });
+        // Voice fast path: a simple action needs no second model call to say what happened.
+        const quick = voice ? quickReply(uses.map((u, i) => ({ name: u.name, out: JSON.parse(String(results[i].content)) as Record<string, unknown> }))) : null;
+        if (quick) {
+          s.messages.push({ role: "assistant", content: quick });
+          return finish(quick);
+        }
       }
       return { sessionId: s.id, reply: "I did several steps but ran out of room to finish. Here's what's done so far — ask me to continue.", actions };
     } catch (err) {
@@ -317,10 +353,15 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
    * records the action and returns needs_confirmation; it runs only when the model calls the
    * same action again in a LATER owner message that says yes.
    */
-  private needsYes(sess: AssistantSession, tool: string, key: string, summary: string): Record<string, unknown> | null {
+  private needsYes(sess: AssistantSession, tool: string, key: string, summary: string, mention: string[]): Record<string, unknown> | null {
     const p = sess.pending;
     if (p && p.tool === tool && p.key === key && p.turn < sess.turn && saysYes(sess.lastUserText)) {
       sess.pending = null;
+      return null;
+    }
+    // The model sometimes asks "want me to...?" itself before calling the tool. A clear yes to
+    // that spoken question, about this same thing, counts too.
+    if (!p && saysYes(sess.lastUserText) && /\?\s*$/.test(sess.prevReply) && mention.some((w) => w && sess.prevReply.toLowerCase().includes(w.toLowerCase()))) {
       return null;
     }
     sess.pending = { tool, key, turn: sess.turn, summary };
@@ -402,7 +443,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
         const o = [...board.active, ...board.ready].find((x) => x.number === Number(i.order_number));
         if (!o) return { ok: false, error: `Order #${i.order_number} isn't active on the kitchen board.` };
         if (i.status === "cancelled") {
-          const gate = this.needsYes(sess, name, `${o.number}:cancelled`, `Cancel order #${o.number} for ${o.customerName}?`);
+          const gate = this.needsYes(sess, name, `${o.number}:cancelled`, `Cancel order #${o.number} for ${o.customerName}?`, [String(o.number)]);
           if (gate) return gate;
           orders.transition(o.id, "cancelled", { actor, reason: "Cancelled by the owner via Amicable" });
         } else {
@@ -441,7 +482,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
         if (!item) return { ok: false, error: `Nothing on the menu matches "${i.item}".` };
         if ((item.available !== false) === i.available) return { ok: true, already: `${item.name} is already ${i.available ? "on" : "off"} the menu.` };
         if (!i.available) {
-          const gate = this.needsYes(sess, name, `${item.id}:off`, `Take ${item.name} off the menu, so customers can't order it?`);
+          const gate = this.needsYes(sess, name, `${item.id}:off`, `Take ${item.name} off the menu, so customers can't order it?`, [item.name.replace(/\s*\(.*\)$/, ""), ...item.aliases]);
           if (gate) return gate;
         }
         item.available = i.available;

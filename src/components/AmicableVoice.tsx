@@ -49,7 +49,16 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
   };
 
   const ask = async (text: string) => {
-    const r = await api<Reply>(b("/assistant"), { body: { sessionId: sid.current, text, mode: "voice" } });
+    let r: Reply;
+    try {
+      r = await api<Reply>(b("/assistant"), { body: { sessionId: sid.current, text, mode: "voice" } });
+    } catch (e) {
+      const m = e instanceof Error ? e.message : "";
+      // The free AI tier allows only so many words a minute; say so kindly instead of reading an error.
+      if (/respond properly|too many|try again/i.test(m)) return "I'm a little swamped right now. Give me about twenty seconds, then say that again.";
+      if (/still working/i.test(m)) return null;
+      throw e;
+    }
     keep(r.sessionId);
     for (const a of r.actions ?? []) {
       if (a.kind === "navigate" && a.link) {

@@ -403,6 +403,7 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>) {
     const c = r.current;
     if (c.active) { await submit(text); return; }
     setHeard(text);
+    if (STOP_PHRASE.test(text)) { setReply("Talk soon!"); return; }
     setPhase("thinking");
     const answer = await askRef.current(text).catch((e) => (e instanceof Error ? e.message : "Something went wrong."));
     setReply(answer ?? "");

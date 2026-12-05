@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Brain } from "lucide-react";
 import { api } from "../../api";
 import { useBiz } from "../../session";
@@ -67,16 +67,20 @@ export default function AssistantPage() {
     "Which tools should I turn on next?",
   ].filter(Boolean) as string[];
 
+  const nav = useNavigate();
   const send = async (msg: string) => {
     if (!msg.trim() || busy) return;
     setTurns((t) => [...t, { role: "me", text: msg }]);
     setText("");
     setBusy(true);
     try {
-      const r = await api<{ sessionId: string; reply: string; actions: Action[] }>(b("/assistant"), { body: { sessionId, text: msg } });
+      const r = await api<{ sessionId: string; reply: string; actions: Action[] }>(b("/assistant"), { body: { sessionId, text: msg, mode: "text" } });
       setSessionId(r.sessionId);
       setTurns((t) => [...t, { role: "ai", text: r.reply, actions: r.actions }]);
       voice.replied(r.reply);
+      // "Show me the kitchen": go there now (after a moment, so the reply can be read or heard).
+      const go = r.actions.find((x) => x.kind === "navigate");
+      if (go) setTimeout(() => nav(go.link), voice.voiceReplies ? 2500 : 900);
       // Learning happens in the background after the reply; look for new notes a little later.
       void loadMemory(true);
       setTimeout(() => void loadMemory(true), 3000);

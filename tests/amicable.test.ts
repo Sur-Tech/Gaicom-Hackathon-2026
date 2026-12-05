@@ -183,3 +183,44 @@ describe("hands-free voice helpers", () => {
     expect(isEcho("show me the kitchen", spoken)).toBe(false);
   });
 });
+
+describe("voice fast path and prompt size", () => {
+  it("speaks simple actions straight from the result, with no second model call", async () => {
+    const { say, m } = await setup(() => ({ name: "navigate", input: { page: "kitchen" } }));
+    const out = await say("Show me the kitchen", "voice");
+    expect(out.reply).toBe("Here's Kitchen Display. What's next?");
+    expect(m.calls).toHaveLength(1);
+    expect(m.calls[0].system).toContain("VOICE MODE");
+  });
+
+  it("asks the exact confirmation question in voice mode, then acts on yes", async () => {
+    const { say, s, business } = await setup(() => ({ name: "set_menu_item_available", input: { item: "garlic knots", available: false } }));
+    expect((await say("Take the garlic knots off the menu", "voice")).reply).toBe("Take Garlic Knots (6) off the menu, so customers can't order it? Want me to go ahead?");
+    expect((await say("yes", "voice")).reply).toBe("Done, Garlic Knots (6) is off the menu. What's next?");
+    expect(menuItem(s.db, business.id, "garlic_knots").available).toBe(false);
+  });
+
+  it("accepts a yes to a question the model asked on its own", async () => {
+    let n = 0;
+    const handler: ModelHandler = (req) => {
+      if (lastToolResults(req.messages)) return text("Done, they're off.");
+      return ++n === 1 ? text("Want me to take the garlic knots off the menu?") : toolUse({ name: "set_menu_item_available", input: { item: "garlic knots", available: false } });
+    };
+    const m = scriptedClient(handler);
+    const env = await makeEnv({ client: m.client });
+    const r = await restaurant(env.s, "Knot Shop");
+    const a = new Assistant(env.s);
+    const first = await a.chat(r.user.id, "Sam", r.business.id, null, "Garlic knots are out", "text");
+    await a.chat(r.user.id, "Sam", r.business.id, first.sessionId, "yes please");
+    expect(menuItem(env.s.db, r.business.id, "garlic_knots").available).toBe(false);
+  });
+
+  it("sends only recent history to the model", async () => {
+    const { recent } = await import("../server/ai/assistant");
+    const msgs = Array.from({ length: 30 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `m${i}` }));
+    const out = recent(msgs);
+    expect(out.length).toBeLessThanOrEqual(12);
+    expect(out[0].role).toBe("user");
+    expect(out[out.length - 1].content).toBe("m29");
+  });
+});
