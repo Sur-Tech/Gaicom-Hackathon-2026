@@ -21,6 +21,7 @@ The example customer is **Turano's Pizza Kitchen**. In the app, the demo restaur
 - [Database setup](#database-setup)
 - [Development commands](#development-commands)
 - [Running the website](#running-the-website)
+- [Talk to Amicable](#talk-to-amicable)
 - [Running the kitchen screen](#running-the-kitchen-screen)
 - [Testing the phone simulator](#testing-the-phone-simulator)
 - [Configuring real Twilio integration](#configuring-real-twilio-integration)
@@ -170,6 +171,38 @@ npm run build && npm start   # http://localhost:3001
 1. Open the restaurant's public page (for the demo, `/b/amicable`), go to **Order online** and pick a pizza. Choose size, crust and extra toppings, then add it to the cart.
 2. The cart shows server-computed totals and a **live estimated ready time** that refreshes as the kitchen changes.
 3. Check out with a name (and optionally a phone number and SMS opt-in). You'll land on the order page, which updates live as the kitchen works.
+
+## Talk to Amicable
+
+Amicable is the business's AI right-hand, and you can talk to it hands-free. Click the red **Amicable** button in the bottom-right corner of any page. It greets you with what's happening right now, then just keeps listening:
+
+**listen → sends after about 1.2 s of silence → thinks → speaks → listens again**
+
+- **Talk over it** to interrupt: it stops speaking and listens (it ignores its own voice coming back through the speakers).
+- **End the conversation** by saying "stop", "that's all" or "bye Amicable", tapping **Stop talking**, or pressing Esc.
+- **It runs the dashboard for you.** It opens pages ("show me the kitchen"), opens records (a customer, an invoice, a document, an order) and moves orders along ("mark order 412 as ready"). It can also take menu items off or put them back, and work with tasks, customers and documents. Each action appears straight away on screen, with a toast saying what was done.
+- **It asks before anything risky.** Taking an item off the menu, or cancelling an order, returns a question first. The server only acts after a clear "yes" in your *next* message, so the model can't skip the question.
+- **It only states numbers it looked up.** Every figure comes from a tool result. It doesn't track ingredient stock, so "are we low on anything?" gets an honest answer based on sold-out menu items.
+- **Simple commands use no AI at all.** "Yes", "show me X / open X" and "mark order N ready" run directly on the server. That makes them instant, and they don't count against the Groq rate limit.
+- **Voice and speed:** pick these under **My Business → Amicable's voice**. They're saved in this browser.
+- **Typing works too:** you can type in the same panel. In browsers without speech recognition (Firefox, for example), the panel switches to typing and says so.
+
+Voice uses the browser's built-in Web Speech API, so there's nothing to install. It works best in **Chrome or Edge on a laptop with headphones**. The chat page (**Amicable** in the sidebar) is the full text version, with the memory panel.
+
+### Demo script (about 90 seconds)
+
+Sign in as the demo owner, click **Amicable** in the bottom-right corner, and wait for the greeting. Then say:
+
+1. "Hey Amicable, how's today going?" It answers from live numbers: tasks, orders waiting and this week's sales.
+2. "Show me the kitchen." The kitchen board opens.
+3. "Mark order *[a number on the board]* as ready." The ticket moves to the pickup shelf and a toast appears.
+4. "Are we low on anything?" It explains that stock isn't tracked and says whether anything is sold out.
+5. "Take the garlic knots off the menu." It asks first: *"Want me to go ahead?"*
+6. "Yes." The menu opens, showing Garlic Knots as sold out.
+7. "Open finance." The finance page opens.
+8. "That's all." The conversation ends.
+
+Afterwards, put Garlic Knots back in stock on the **Menu** page, or say "put the garlic knots back on the menu".
 
 ## Running the kitchen screen
 
