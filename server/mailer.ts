@@ -32,6 +32,12 @@ export class Mailer {
     return !!this.sendFn && !!this.from;
   }
 
+  /** Which SMTP settings are missing on the server (empty when email can be sent). */
+  static missingEnv(): string[] {
+    const e = process.env;
+    return (["SMTP_HOST", "SMTP_USER", "SMTP_PASS"] as const).filter((k) => !e[k]?.trim());
+  }
+
   async send(mail: OutgoingEmail): Promise<{ messageId?: string }> {
     if (!this.sendFn || !this.from) throw new Error("Email isn't connected.");
     return this.sendFn({ ...mail, from: this.from });

@@ -105,15 +105,14 @@ describe("accounts and onboarding", () => {
     expect(b.onboarding).toBe("done");
   });
 
-  it("never turns on coming-soon or integration-only tools", async () => {
+  it("offers only working tools: the old placeholders are gone and can't be turned on", async () => {
     const { app } = await makeEnv();
     const { cookies, bid } = await register(app, { email: "o@x.example", business: PIZZA });
-    expect((await app.inject({ method: "POST", url: `/api/b/${bid}/tools/inventory/enable`, cookies })).statusCode).toBe(409);
-    expect((await app.inject({ method: "POST", url: `/api/b/${bid}/tools/payments/enable`, cookies })).statusCode).toBe(409);
-    expect((await app.inject({ method: "POST", url: `/api/b/${bid}/tools/nonsense/enable`, cookies })).statusCode).toBe(404);
-    const tools = (await app.inject({ url: `/api/b/${bid}/tools`, cookies })).json();
-    expect(tools.find((t: { id: string }) => t.id === "payments").state).toBe("integration");
-    expect(tools.find((t: { id: string }) => t.id === "inventory").state).toBe("coming_soon");
+    for (const gone of ["inventory", "payments", "staff_schedule", "automations", "campaigns", "email_inbox", "job_tracker", "nonsense"]) {
+      expect((await app.inject({ method: "POST", url: `/api/b/${bid}/tools/${gone}/enable`, cookies })).statusCode).toBe(404);
+    }
+    const tools = (await app.inject({ url: `/api/b/${bid}/tools`, cookies })).json() as { id: string; state: string }[];
+    expect(tools.filter((t) => t.state === "coming_soon" || t.state === "integration")).toEqual([]);
   });
 
   it("lets one person run several businesses", async () => {
@@ -365,8 +364,10 @@ describe("AI features (scripted model)", () => {
   it("AI endpoints say clearly when no API key is configured", async () => {
     const { app } = await makeEnv();
     const { cookies, bid } = await register(app, { email: "o@x.example", business: REALTY });
-    await app.inject({ method: "POST", url: `/api/b/${bid}/tools/email_assistant/enable`, cookies });
-    const r = await app.inject({ method: "POST", url: `/api/b/${bid}/write/email`, cookies, payload: { purpose: "follow-up", context: "Met at open house" } });
+    await app.inject({ method: "POST", url: `/api/b/${bid}/tools/marketing/enable`, cookies });
+    // The email writer page is gone (Amicable writes and sends emails); its route answers 404.
+    expect((await app.inject({ method: "POST", url: `/api/b/${bid}/write/email`, cookies, payload: { purpose: "follow-up", context: "x" } })).statusCode).toBe(404);
+    const r = await app.inject({ method: "POST", url: `/api/b/${bid}/write/marketing`, cookies, payload: { format: "promotion idea", goal: "Open house this weekend", channel: null, useData: false } });
     expect(r.statusCode).toBe(503);
     expect(r.json().error).toMatch(/GROQ_API_KEY/);
   });

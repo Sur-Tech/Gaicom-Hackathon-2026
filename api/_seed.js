@@ -313,6 +313,43 @@ CREATE TABLE IF NOT EXISTS ai_memory_settings (
   PRIMARY KEY (business_id, user_id)
 );
 
+-- ---------- team & suppliers ----------
+-- People the business works with who aren't customers: employees and vendors. Amicable uses
+-- them to email/call by name ("call our cheese supplier", "email the schedule to Sarah").
+CREATE TABLE IF NOT EXISTS contacts (
+  id            TEXT PRIMARY KEY,
+  business_id   TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  kind          TEXT NOT NULL CHECK (kind IN ('staff','supplier','other')),
+  name          TEXT NOT NULL,
+  role          TEXT,                   -- "line cook", "cheese supplier", "accountant"
+  phone         TEXT,
+  email         TEXT,
+  notes         TEXT,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_contacts_business ON contacts(business_id, kind, name);
+
+-- Every email Amicable sent and every call it placed, with the full text (so it can be repeated
+-- later) and the provider's id and latest status (Twilio reports call progress to a webhook).
+CREATE TABLE IF NOT EXISTS outbound_log (
+  id            TEXT PRIMARY KEY,
+  business_id   TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  channel       TEXT NOT NULL CHECK (channel IN ('email','call')),
+  to_address    TEXT NOT NULL,          -- email address or E.164 phone number
+  to_name       TEXT,
+  subject       TEXT,                   -- email only
+  body          TEXT NOT NULL,          -- the email text, or exactly what the call said
+  status        TEXT NOT NULL,          -- sent | failed | queued | ringing | in-progress | completed | busy | no-answer | canceled
+  provider_id   TEXT,                   -- SMTP message id or Twilio call SID
+  detail        TEXT,                   -- error text, or call duration
+  actor         TEXT,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_outbound_business ON outbound_log(business_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_outbound_provider ON outbound_log(provider_id);
+
 -- ---------- restaurant pack ----------
 CREATE TABLE IF NOT EXISTS orders (
   id               TEXT PRIMARY KEY,
@@ -1100,17 +1137,17 @@ var TOOLS = [
   },
   {
     id: "email_assistant",
-    name: "Email & Message Writer",
+    name: "Reply Writer",
     icon: "Mail",
     category: "paperwork",
     industries: "all",
-    summary: "Draft professional emails, customer replies and follow-ups, or rewrite your text in a professional tone.",
+    summary: "Drafts replies to customer messages in your Inbox, in your tone. (Emails and calls go through Amicable: just ask.)",
     problem: "Replying to customers well takes time you don't have.",
-    example: "Paste an unhappy review \u2192 a calm, professional reply that offers a fix.",
+    example: "An unhappy message in the Inbox \u2192 a calm, professional reply that offers a fix.",
     availability: "built",
     requires: ["ai"],
     hardRequires: ["ai"],
-    route: "/app/write/email",
+    route: "/app/inbox",
     setup: [{ key: "tone", label: "Default tone", type: "select", default: "friendly", options: [
       { value: "friendly", label: "Friendly" },
       { value: "formal", label: "Formal" },
@@ -1169,19 +1206,6 @@ var TOOLS = [
     availability: "built",
     requires: [],
     route: "/app/inbox",
-    setup: []
-  },
-  {
-    id: "email_inbox",
-    name: "Email Inbox Connection",
-    icon: "Mail",
-    category: "customer_service",
-    industries: "all",
-    summary: "Connect Gmail or Outlook to sort incoming email and draft replies.",
-    problem: "Inquiries arrive by email too.",
-    example: 'New email \u2192 tagged "quote request" with a reply drafted.',
-    availability: "integration",
-    requires: ["email_provider"],
     setup: []
   },
   // ---------- operations ----------
@@ -1245,45 +1269,6 @@ var TOOLS = [
     route: "/app",
     setup: []
   },
-  {
-    id: "staff_schedule",
-    name: "Staff Schedules",
-    icon: "Clock",
-    category: "operations",
-    industries: "all",
-    summary: "Shift planning and staff availability.",
-    problem: "Scheduling staff by text message.",
-    example: "A weekly shift grid staff can see.",
-    availability: "coming_soon",
-    requires: [],
-    setup: []
-  },
-  {
-    id: "inventory",
-    name: "Inventory Tracking",
-    icon: "Package",
-    category: "operations",
-    industries: ["restaurant", "retail", "automotive"],
-    summary: "Stock levels with low-stock alerts.",
-    problem: "Running out of best sellers.",
-    example: "Alert when mozzarella drops below 2 cases.",
-    availability: "coming_soon",
-    requires: [],
-    setup: []
-  },
-  {
-    id: "automations",
-    name: "Workflow Automation",
-    icon: "Workflow",
-    category: "operations",
-    industries: "all",
-    summary: '"When this happens, do that" rules across your tools.',
-    problem: "Repeating the same steps by hand.",
-    example: "New lead \u2192 follow-up task for tomorrow.",
-    availability: "coming_soon",
-    requires: [],
-    setup: []
-  },
   // ---------- growth ----------
   {
     id: "marketing",
@@ -1329,19 +1314,6 @@ var TOOLS = [
     route: "/app/insights",
     setup: []
   },
-  {
-    id: "campaigns",
-    name: "Promotional Messaging",
-    icon: "Send",
-    category: "growth",
-    industries: "all",
-    summary: "Send approved promotions to customers who opted in, with automatic opt-out handling.",
-    problem: "Reaching past customers without spamming them.",
-    example: "Text 84 opted-in customers; STOP replies are honored automatically.",
-    availability: "integration",
-    requires: ["sms_provider", "email_provider"],
-    setup: []
-  },
   // ---------- finance ----------
   {
     id: "invoices",
@@ -1373,19 +1345,6 @@ var TOOLS = [
     availability: "built",
     requires: [],
     route: "/app/finance",
-    setup: []
-  },
-  {
-    id: "payments",
-    name: "Online Payments",
-    icon: "CreditCard",
-    category: "finance",
-    industries: "all",
-    summary: "Let customers pay invoices and orders online.",
-    problem: "Waiting for checks.",
-    example: "A pay-now link on every invoice.",
-    availability: "integration",
-    requires: ["payments"],
     setup: []
   },
   // ---------- industry: restaurant ----------
@@ -1464,21 +1423,8 @@ var TOOLS = [
     requires: ["ai"],
     route: "/app/listings",
     setup: []
-  },
-  // ---------- industry: construction / field services ----------
-  {
-    id: "job_tracker",
-    name: "Job & Project Tracker",
-    icon: "Hammer",
-    category: "industry",
-    industries: ["construction", "cleaning", "automotive"],
-    summary: "Track jobs from estimate to completion with customer updates.",
-    problem: "Jobs tracked on a whiteboard.",
-    example: "Kitchen remodel: demo done, cabinets Thursday, customer notified.",
-    availability: "coming_soon",
-    requires: [],
-    setup: []
   }
+  // ---------- industry: construction / field services ----------
 ];
 var TOOL_BY_ID = new Map(TOOLS.map((t) => [t.id, t]));
 function toolsForCategories(categories) {
@@ -3090,10 +3036,10 @@ var VoiceService = class _VoiceService {
    * whole reply (intonation carries across pieces instead of every piece sounding like a fresh start).
    */
   async speak(bid, text, around = {}) {
-    const clean3 = (x) => String(x ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_TTS_CHARS);
-    const t = clean3(text);
-    const prev = clean3(around.prev);
-    const next = clean3(around.next);
+    const clean4 = (x) => String(x ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_TTS_CHARS);
+    const t = clean4(text);
+    const prev = clean4(around.prev);
+    const next = clean4(around.next);
     if (!t) return null;
     const provider = this.provider(bid);
     if (provider === "browser") return null;
@@ -4390,6 +4336,157 @@ function crowdTip(hours, weather) {
   return first + extra;
 }
 
+// server/contacts.ts
+import crypto8 from "node:crypto";
+var CONTACT_KINDS = ["staff", "supplier", "other"];
+var toContact = (r) => ({ id: r.id, kind: r.kind, name: r.name, role: r.role, phone: r.phone, email: r.email, notes: r.notes, createdAt: r.created_at, updatedAt: r.updated_at });
+var clean3 = (v, max) => {
+  const t = String(v ?? "").trim().slice(0, max);
+  return t || null;
+};
+var EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+var words = (s2) => s2.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length > 1);
+var FILLER = /* @__PURE__ */ new Set(["our", "my", "the", "a", "an", "to", "for", "from", "guy", "person", "people", "company", "vendor", "supplier", "suppliers", "employee", "staff"]);
+var Contacts = class {
+  constructor(db2, clock2 = Date.now) {
+    this.db = db2;
+    this.clock = clock2;
+  }
+  db;
+  clock;
+  list(bid, opts = {}) {
+    const rows = this.db.prepare(`SELECT * FROM contacts WHERE business_id = ?${opts.kind ? " AND kind = ?" : ""} ORDER BY kind, name COLLATE NOCASE`).all(...opts.kind ? [bid, opts.kind] : [bid]);
+    const all = rows.map(toContact);
+    return opts.q?.trim() ? this.rank(all, opts.q) : all;
+  }
+  get(bid, id) {
+    const r = this.db.prepare("SELECT * FROM contacts WHERE business_id = ? AND id = ?").get(bid, id);
+    if (!r) throw new PlatformError(404, "Contact not found.");
+    return toContact(r);
+  }
+  /**
+   * Best matches for how a person refers to someone: a name ("Sarah"), a role ("cheese
+   * supplier", "our flour vendor") or words in the notes. Best first; no match → [].
+   */
+  find(bid, query, opts = {}) {
+    let list = this.list(bid, { kind: opts.kind });
+    if (opts.need) list = list.filter((c) => opts.need === "email" ? c.email : c.phone);
+    return this.rank(list, query);
+  }
+  rank(list, query) {
+    const q = query.toLowerCase().trim();
+    if (!q) return list;
+    const want = words(q).filter((w) => !FILLER.has(w));
+    const wantSupplier = /\b(supplier|vendor|distributor|wholesal)/.test(q);
+    const wantStaff = /\b(staff|employee|cook|server|manager|driver|crew)\b/.test(q);
+    const scored = list.map((c) => {
+      const name = c.name.toLowerCase();
+      let score = 0;
+      if (name === q) score += 100;
+      else if (q.includes(name) || name.includes(q)) score += 40;
+      const nameWords = words(c.name);
+      const roleWords = words(c.role ?? "");
+      const noteWords = words(c.notes ?? "");
+      for (const w of want) {
+        if (nameWords.includes(w)) score += 20;
+        else if (roleWords.some((r) => r === w || r.startsWith(w) || w.startsWith(r))) score += 15;
+        else if (noteWords.includes(w)) score += 5;
+      }
+      if (score > 0 && wantSupplier && c.kind === "supplier") score += 3;
+      if (score > 0 && wantStaff && c.kind === "staff") score += 3;
+      return { c, score };
+    });
+    return scored.filter((x) => x.score > 0).sort((a, b) => b.score - a.score).map((x) => x.c);
+  }
+  create(bid, input) {
+    const v = this.validate(input);
+    const id = crypto8.randomUUID();
+    const now = this.clock();
+    this.db.prepare("INSERT INTO contacts (id, business_id, kind, name, role, phone, email, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id, bid, v.kind, v.name, v.role, v.phone, v.email, v.notes, now, now);
+    return this.get(bid, id);
+  }
+  update(bid, id, patch) {
+    const cur = this.get(bid, id);
+    const v = this.validate({ ...cur, ...Object.fromEntries(Object.entries(patch).filter(([, x]) => x !== void 0)) });
+    this.db.prepare("UPDATE contacts SET kind = ?, name = ?, role = ?, phone = ?, email = ?, notes = ?, updated_at = ? WHERE business_id = ? AND id = ?").run(v.kind, v.name, v.role, v.phone, v.email, v.notes, this.clock(), bid, id);
+    return this.get(bid, id);
+  }
+  remove(bid, id) {
+    this.get(bid, id);
+    this.db.prepare("DELETE FROM contacts WHERE business_id = ? AND id = ?").run(bid, id);
+  }
+  validate(input) {
+    if (!CONTACT_KINDS.includes(input.kind)) throw new PlatformError(400, "A contact is staff, a supplier or other.");
+    const name = clean3(input.name, 80);
+    if (!name) throw new PlatformError(400, "A contact needs a name.");
+    const email = clean3(input.email, 120)?.toLowerCase() ?? null;
+    if (email && !EMAIL.test(email)) throw new PlatformError(400, `"${email}" isn't an email address.`);
+    const phone = clean3(input.phone, 30);
+    if (phone && phone.replace(/\D/g, "").length < 7) throw new PlatformError(400, `"${phone}" isn't a phone number.`);
+    return { kind: input.kind, name, role: clean3(input.role, 80), phone, email, notes: clean3(input.notes, 1e3) };
+  }
+};
+
+// server/outbound.ts
+import crypto9 from "node:crypto";
+var toEntry = (r) => ({
+  id: r.id,
+  channel: r.channel,
+  to: r.to_address,
+  toName: r.to_name,
+  subject: r.subject,
+  body: r.body,
+  status: r.status,
+  providerId: r.provider_id,
+  detail: r.detail,
+  actor: r.actor,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at
+});
+var CALL_STATUSES = ["queued", "initiated", "ringing", "in-progress", "completed", "busy", "no-answer", "failed", "canceled"];
+var OutboundLog = class {
+  constructor(db2, clock2 = Date.now) {
+    this.db = db2;
+    this.clock = clock2;
+  }
+  db;
+  clock;
+  add(bid, e) {
+    const id = crypto9.randomUUID();
+    const now = this.clock();
+    this.db.prepare(
+      "INSERT INTO outbound_log (id, business_id, channel, to_address, to_name, subject, body, status, provider_id, detail, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).run(id, bid, e.channel, e.to, e.toName ?? null, e.subject ?? null, e.body.slice(0, 1e4), e.status, e.providerId ?? null, e.detail?.slice(0, 500) ?? null, e.actor ?? null, now, now);
+    return this.get(bid, id);
+  }
+  get(bid, id) {
+    const r = this.db.prepare("SELECT * FROM outbound_log WHERE business_id = ? AND id = ?").get(bid, id);
+    return r ? toEntry(r) : null;
+  }
+  list(bid, opts = {}) {
+    const rows = this.db.prepare(`SELECT * FROM outbound_log WHERE business_id = ?${opts.channel ? " AND channel = ?" : ""} ORDER BY created_at DESC LIMIT ?`).all(...opts.channel ? [bid, opts.channel] : [bid], Math.min(Math.max(opts.limit ?? 50, 1), 500));
+    return rows.map(toEntry);
+  }
+  /** A status update from Twilio for one of this business's calls. Returns the entry, or null if it isn't ours. */
+  callStatus(bid, callSid, status, durationSec) {
+    const r = this.db.prepare("SELECT * FROM outbound_log WHERE business_id = ? AND channel = 'call' AND provider_id = ?").get(bid, callSid);
+    if (!r || !CALL_STATUSES.includes(status)) return null;
+    const detail = durationSec !== null && Number.isFinite(durationSec) ? `${durationSec} s` : r.detail;
+    this.db.prepare("UPDATE outbound_log SET status = ?, detail = ?, updated_at = ? WHERE id = ?").run(status, detail, this.clock(), r.id);
+    return this.get(bid, r.id);
+  }
+};
+function twilioSignature(authToken, url, params) {
+  const data = url + Object.keys(params).sort().map((k) => k + params[k]).join("");
+  return crypto9.createHmac("sha1", authToken).update(data, "utf8").digest("base64");
+}
+function validTwilioSignature(authToken, url, params, given) {
+  if (!given) return false;
+  const want = Buffer.from(twilioSignature(authToken, url, params));
+  const got = Buffer.from(given);
+  return want.length === got.length && crypto9.timingSafeEqual(want, got);
+}
+
 // server/mailer.ts
 import nodemailer from "nodemailer";
 var Mailer = class _Mailer {
@@ -4422,6 +4519,11 @@ var Mailer = class _Mailer {
   get configured() {
     return !!this.sendFn && !!this.from;
   }
+  /** Which SMTP settings are missing on the server (empty when email can be sent). */
+  static missingEnv() {
+    const e = process.env;
+    return ["SMTP_HOST", "SMTP_USER", "SMTP_PASS"].filter((k) => !e[k]?.trim());
+  }
   async send(mail) {
     if (!this.sendFn || !this.from) throw new Error("Email isn't connected.");
     return this.sendFn({ ...mail, from: this.from });
@@ -4430,18 +4532,35 @@ var Mailer = class _Mailer {
 
 // server/caller.ts
 var Caller = class _Caller {
-  constructor(cfg, fetchFn = fetch) {
+  constructor(cfg, fetchFn = fetch, publicUrl = null) {
     this.cfg = cfg;
     this.fetchFn = fetchFn;
+    this.publicUrl = publicUrl;
   }
   cfg;
   fetchFn;
+  publicUrl;
   static fromEnv(fetchFn = fetch) {
     const e = process.env;
     const sid = e.TWILIO_ACCOUNT_SID?.trim();
     const token = e.TWILIO_AUTH_TOKEN?.trim();
-    const from = e.TWILIO_FROM_NUMBER?.trim();
-    return new _Caller(sid && token && from ? { sid, token, from } : null, fetchFn);
+    const from = (e.TWILIO_FROM_NUMBER || e.TWILIO_PHONE_NUMBER)?.trim();
+    const vercel = e.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+    const publicUrl = (e.PUBLIC_URL?.trim() || (vercel ? `https://${vercel}` : "")).replace(/\/+$/, "") || null;
+    return new _Caller(sid && token && from ? { sid, token, from } : null, fetchFn, publicUrl && /^https:\/\//.test(publicUrl) ? publicUrl : null);
+  }
+  /** What's missing to place calls, for a clear message (empty when calling works). */
+  static missingEnv() {
+    const e = process.env;
+    return [
+      !e.TWILIO_ACCOUNT_SID?.trim() && "TWILIO_ACCOUNT_SID",
+      !e.TWILIO_AUTH_TOKEN?.trim() && "TWILIO_AUTH_TOKEN",
+      !(e.TWILIO_FROM_NUMBER || e.TWILIO_PHONE_NUMBER)?.trim() && "TWILIO_FROM_NUMBER (or TWILIO_PHONE_NUMBER)"
+    ].filter((x) => !!x);
+  }
+  /** Did this webhook request really come from our Twilio account? */
+  verify(url, params, signature) {
+    return !!this.cfg && validTwilioSignature(this.cfg.token, url, params, signature);
   }
   get configured() {
     return !!this.cfg;
@@ -4459,9 +4578,14 @@ var Caller = class _Caller {
     const esc = message.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     return `<Response><Say voice="Polly.Joanna">${esc}</Say><Pause length="1"/><Say voice="Polly.Joanna">${esc}</Say></Response>`;
   }
-  async call(to, message) {
+  async call(to, message, statusCallback = null) {
     if (!this.cfg) throw new Error("Calling isn't connected.");
     const body = new URLSearchParams({ To: to, From: this.cfg.from, Twiml: _Caller.twiml(message) });
+    if (statusCallback) {
+      body.set("StatusCallback", statusCallback);
+      body.set("StatusCallbackMethod", "POST");
+      for (const ev of ["initiated", "ringing", "answered", "completed"]) body.append("StatusCallbackEvent", ev);
+    }
     const res = await this.fetchFn(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(this.cfg.sid)}/Calls.json`, {
       method: "POST",
       headers: { Authorization: `Basic ${Buffer.from(`${this.cfg.sid}:${this.cfg.token}`).toString("base64")}`, "Content-Type": "application/x-www-form-urlencoded" },
@@ -4688,6 +4812,10 @@ var Services = class {
   /** Weather and the expected-crowd forecast (Open-Meteo, no key needed). */
   weather;
   mailer;
+  /** Team & suppliers (not customers): who Amicable can email or call by name or role. */
+  contacts;
+  /** Every email Amicable sent and call it placed (full text and latest status). */
+  outbound;
   /** What Amicable learns from the owner's habits and the business data. */
   learning;
   caller;
@@ -4707,6 +4835,8 @@ var Services = class {
     this.learning = new Learning(this.db, this.memory, this.clock);
     this.voice = opts.voice ?? VoiceService.fromEnv(this.db, fetch, this.clock);
     this.mailer = opts.mailer ?? Mailer.fromEnv();
+    this.contacts = new Contacts(this.db, this.clock);
+    this.outbound = new OutboundLog(this.db, this.clock);
     this.caller = opts.caller ?? Caller.fromEnv();
     this.weather = new WeatherService(this.db, this.platform, opts.weatherFetch ?? fetch, this.clock);
     this.platform.hooks = {

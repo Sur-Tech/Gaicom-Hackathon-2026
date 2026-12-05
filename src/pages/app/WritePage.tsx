@@ -1,4 +1,5 @@
-// AI writer: emails/messages, marketing content, upsell ideas. Output is always a draft to copy.
+// AI writer: marketing content and upsell ideas. Output is always a draft to copy.
+// Emails and calls aren't written here: Amicable writes, sends and logs them when asked.
 import { useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api } from "../../api";
@@ -6,27 +7,25 @@ import { useBiz } from "../../session";
 import { Markdown } from "../../components/Markdown";
 import { AiOffNote, Card, ErrorNote, Field, PageHeader, copyText, useAction } from "../../components/ui";
 
-const PURPOSES = ["reply to a customer", "follow-up", "new customer welcome", "payment reminder", "apology / service recovery", "rewrite my text professionally", "other"];
 const FORMATS = ["social media posts", "promotion idea", "advertisement", "marketing email", "product or service descriptions"];
-type Kind = "email" | "marketing" | "upsell";
+type Kind = "marketing" | "upsell";
 
 export default function WritePage() {
   const { kind: k } = useParams();
   const navigate = useNavigate();
   const { b, on, aiAvailable } = useBiz();
-  const kinds = ([["email", "Emails & messages", "email_assistant"], ["marketing", "Marketing", "marketing"], ["upsell", "Upsell ideas", "upsell"]] as [Kind, string, string][]).filter((x) => on(x[2]));
-  const kind: Kind = kinds.some((x) => x[0] === k) ? (k as Kind) : kinds[0]?.[0] ?? "email";
+  const kinds = ([["marketing", "Marketing", "marketing"], ["upsell", "Upsell ideas", "upsell"]] as [Kind, string, string][]).filter((x) => on(x[2]));
+  const kind: Kind = kinds.some((x) => x[0] === k) ? (k as Kind) : kinds[0]?.[0] ?? "marketing";
   const [out, setOut] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const { busy, error, run } = useAction();
 
-  const [email, setEmail] = useState({ purpose: PURPOSES[0], recipient: "", tone: "", context: "" });
   const [mkt, setMkt] = useState({ format: FORMATS[0], goal: "", channel: "", useData: true });
   const [focus, setFocus] = useState("");
 
   const go = async (e: FormEvent) => {
     e.preventDefault();
-    const body = kind === "email" ? email : kind === "marketing" ? mkt : { focus };
+    const body = kind === "marketing" ? mkt : { focus };
     const r = await run(() => api<{ text: string }>(b(`/write/${kind}`), { body }));
     if (r) setOut(r.text);
   };
@@ -41,20 +40,6 @@ export default function WritePage() {
       <div className="grid-2" style={{ alignItems: "start" }}>
         <Card>
           <form className="stack" onSubmit={go}>
-            {kind === "email" && (
-              <>
-                <Field label="What kind of message?">
-                  <select className="in" value={email.purpose} onChange={(e) => setEmail({ ...email, purpose: e.target.value })}>{PURPOSES.map((p) => <option key={p}>{p}</option>)}</select>
-                </Field>
-                <div className="form-grid">
-                  <Field label="To (optional)"><input className="in" value={email.recipient} onChange={(e) => setEmail({ ...email, recipient: e.target.value })} placeholder="e.g. Denise Park" /></Field>
-                  <Field label="Tone (optional)"><input className="in" value={email.tone} onChange={(e) => setEmail({ ...email, tone: e.target.value })} placeholder="Uses your default tone" /></Field>
-                </div>
-                <Field label={email.purpose === "rewrite my text professionally" ? "Your text" : "What's it about?"} help="Paste the customer's message or describe the situation.">
-                  <textarea className="in" rows={7} required minLength={3} value={email.context} onChange={(e) => setEmail({ ...email, context: e.target.value })} />
-                </Field>
-              </>
-            )}
             {kind === "marketing" && (
               <>
                 <Field label="What do you need?">

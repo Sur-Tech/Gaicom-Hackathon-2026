@@ -84,7 +84,8 @@ export default function CustomerDetailPage() {
           <Card title="Contact">
             <div className="stack-sm small">
               {c.phone && <div><Icon name="Phone" size={14} /> {c.phone}</div>}
-              {c.email && <div><Icon name="Mail" size={14} /> <a href={`mailto:${c.email}`}>{c.email}</a></div>}
+              {c.email && <div><Icon name="Mail" size={14} /> {c.email}</div>}
+              {(c.phone || c.email) && <div className="muted">To reach them, ask Amicable: “{c.email ? "email" : "call"} {c.name.split(/\s+/)[0]} about…”</div>}
               {!c.phone && !c.email && <div className="muted">No contact details.</div>}
               <div className="muted">{c.marketingOptIn ? "Agreed to marketing messages" : "No marketing consent recorded"}</div>
               {c.tags.length > 0 && <div className="row" style={{ gap: 4 }}>{c.tags.map((t) => <Badge key={t}>{t}</Badge>)}</div>}

@@ -139,11 +139,11 @@ export const TOOLS: ToolDef[] = [
     availability: "built", requires: ["ai"], hardRequires: ["ai"], route: "/app/documents?upload=form", setup: [],
   },
   {
-    id: "email_assistant", name: "Email & Message Writer", icon: "Mail", category: "paperwork", industries: "all",
-    summary: "Draft professional emails, customer replies and follow-ups, or rewrite your text in a professional tone.",
+    id: "email_assistant", name: "Reply Writer", icon: "Mail", category: "paperwork", industries: "all",
+    summary: "Drafts replies to customer messages in your Inbox, in your tone. (Emails and calls go through Amicable: just ask.)",
     problem: "Replying to customers well takes time you don't have.",
-    example: "Paste an unhappy review → a calm, professional reply that offers a fix.",
-    availability: "built", requires: ["ai"], hardRequires: ["ai"], route: "/app/write/email",
+    example: "An unhappy message in the Inbox → a calm, professional reply that offers a fix.",
+    availability: "built", requires: ["ai"], hardRequires: ["ai"], route: "/app/inbox",
     setup: [{ key: "tone", label: "Default tone", type: "select", default: "friendly", options: [
       { value: "friendly", label: "Friendly" }, { value: "formal", label: "Formal" }, { value: "concise", label: "Short and direct" },
     ] }],
@@ -182,12 +182,6 @@ export const TOOLS: ToolDef[] = [
     example: "See that 3 inquiries are waiting, open one, and get a reply drafted for you to send.",
     availability: "built", requires: [], route: "/app/inbox", setup: [],
   },
-  {
-    id: "email_inbox", name: "Email Inbox Connection", icon: "Mail", category: "customer_service", industries: "all",
-    summary: "Connect Gmail or Outlook to sort incoming email and draft replies.",
-    problem: "Inquiries arrive by email too.", example: "New email → tagged \"quote request\" with a reply drafted.",
-    availability: "integration", requires: ["email_provider"], setup: [],
-  },
 
   // ---------- operations ----------
   {
@@ -222,21 +216,6 @@ export const TOOLS: ToolDef[] = [
     example: "\"3 appointments today, 2 overdue tasks, 1 customer waiting since yesterday, insurance expires in 9 days.\"",
     availability: "built", requires: ["ai"], hardRequires: ["ai"], route: "/app", setup: [],
   },
-  {
-    id: "staff_schedule", name: "Staff Schedules", icon: "Clock", category: "operations", industries: "all",
-    summary: "Shift planning and staff availability.", problem: "Scheduling staff by text message.", example: "A weekly shift grid staff can see.",
-    availability: "coming_soon", requires: [], setup: [],
-  },
-  {
-    id: "inventory", name: "Inventory Tracking", icon: "Package", category: "operations", industries: ["restaurant", "retail", "automotive"],
-    summary: "Stock levels with low-stock alerts.", problem: "Running out of best sellers.", example: "Alert when mozzarella drops below 2 cases.",
-    availability: "coming_soon", requires: [], setup: [],
-  },
-  {
-    id: "automations", name: "Workflow Automation", icon: "Workflow", category: "operations", industries: "all",
-    summary: "\"When this happens, do that\" rules across your tools.", problem: "Repeating the same steps by hand.",
-    example: "New lead → follow-up task for tomorrow.", availability: "coming_soon", requires: [], setup: [],
-  },
 
   // ---------- growth ----------
   {
@@ -260,13 +239,6 @@ export const TOOLS: ToolDef[] = [
     example: "Fridays 6–8 pm are your peak; Tuesdays are much slower; pepperoni leads pizza sales.",
     availability: "built", requires: [], route: "/app/insights", setup: [],
   },
-  {
-    id: "campaigns", name: "Promotional Messaging", icon: "Send", category: "growth", industries: "all",
-    summary: "Send approved promotions to customers who opted in, with automatic opt-out handling.",
-    problem: "Reaching past customers without spamming them.",
-    example: "Text 84 opted-in customers; STOP replies are honored automatically.",
-    availability: "integration", requires: ["sms_provider", "email_provider"], setup: [],
-  },
 
   // ---------- finance ----------
   {
@@ -287,11 +259,6 @@ export const TOOLS: ToolDef[] = [
     problem: "A shoebox of receipts at tax time.",
     example: "\"$86.40 Home Depot — drywall screws\" → Materials & Supplies.",
     availability: "built", requires: [], route: "/app/finance", setup: [],
-  },
-  {
-    id: "payments", name: "Online Payments", icon: "CreditCard", category: "finance", industries: "all",
-    summary: "Let customers pay invoices and orders online.", problem: "Waiting for checks.", example: "A pay-now link on every invoice.",
-    availability: "integration", requires: ["payments"], setup: [],
   },
 
   // ---------- industry: restaurant ----------
@@ -340,12 +307,6 @@ export const TOOLS: ToolDef[] = [
   },
 
   // ---------- industry: construction / field services ----------
-  {
-    id: "job_tracker", name: "Job & Project Tracker", icon: "Hammer", category: "industry", industries: ["construction", "cleaning", "automotive"],
-    summary: "Track jobs from estimate to completion with customer updates.", problem: "Jobs tracked on a whiteboard.",
-    example: "Kitchen remodel: demo done, cabinets Thursday, customer notified.",
-    availability: "coming_soon", requires: [], setup: [],
-  },
 ];
 
 export const TOOL_BY_ID = new Map(TOOLS.map((t) => [t.id, t]));

@@ -168,3 +168,10 @@
   .amv-core, .amv-orb::before, .amv-orb::after, .amv-bars i, .amv-dots i, .amv-fab, .amv-panel, .amv-toast, .amv-glow i { animation: none !important; }
 }
 .amv-draft { margin: 0; padding: 10px 12px; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 0.84rem; line-height: 1.5; color: var(--text, #fff); border-radius: 10px; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line-2, rgba(255, 255, 255, 0.12)); }
+
+/* Sidebar wake-word switch */
+.sb-wake { width: 100%; background: none; border: 0; text-align: left; cursor: pointer; font: inherit; margin-bottom: 6px; }
+.sb-wake .grow { flex: 1; }
+.sb-wake-dot { width: 8px; height: 8px; border-radius: 50%; background: #34d399; box-shadow: 0 0 0 0 rgba(52, 211, 153, .6); animation: sb-wake-pulse 2s ease-out infinite; }
+@keyframes sb-wake-pulse { 0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, .55); } 70% { box-shadow: 0 0 0 7px rgba(52, 211, 153, 0); } 100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); } }
+@media (prefers-reduced-motion: reduce) { .sb-wake-dot { animation: none; } }

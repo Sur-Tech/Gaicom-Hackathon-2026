@@ -9,10 +9,11 @@ import { DOC_CATEGORIES, EXPENSE_CATEGORIES, LEAD_STAGES } from "../../shared/pl
 import { ctx, epoch, HttpError, limiter, optText, parse, requireRole, requireTool } from "../http";
 import { buildInsights, insightFacts } from "../insights";
 import {
-  DOC_TYPES, EMAIL_PURPOSES, MARKETING_FORMATS, generateDocument, suggestExpenseCategory, writeEmail, writeInsightAdvice,
+  DOC_TYPES, MARKETING_FORMATS, generateDocument, suggestExpenseCategory, writeEmail, writeInsightAdvice,
   writeListingDescription, writeMarketing, writeUpsell,
 } from "../ai/writers";
 import { formatCents } from "../../shared/pricing";
+import { CONTACT_KINDS } from "../contacts";
 import { SIZES } from "../../shared/menu";
 
 type P<T = object> = { Params: { bid: string } & T };
@@ -288,15 +289,66 @@ export function workspaceRoutes(app: FastifyInstance, s: Services) {
     return reply.type(f.mime).send(fs.createReadStream(f.path));
   });
 
-  // ---------- AI writing tools ----------
+  // ---------- team & suppliers ----------
 
-  app.post("/api/b/:bid/write/email", async (req) => {
-    requireTool(s, req, "email_assistant");
-    aiLimit(req, "write");
-    const body = parse(z.object({ purpose: z.enum(EMAIL_PURPOSES), context: z.string().trim().min(3).max(8000), recipient: optText(100), tone: optText(60) }), req.body);
-    const cfgTone = s.platform.toolConfig(ctx(req).business.id, "email_assistant").tone;
-    return { text: await writeEmail(s.ai, ctx(req).business, { ...body, tone: body.tone || String(cfgTone ?? "friendly and professional") }) };
+  const contactBody = z.object({
+    kind: z.enum(CONTACT_KINDS as [string, ...string[]]), name: z.string().trim().min(1).max(80),
+    role: optText(80), phone: optText(30), email: optText(120), notes: optText(1000),
   });
+
+  app.get<{ Querystring: { kind?: string; q?: string } }>("/api/b/:bid/contacts", async (req) => {
+    const kind = CONTACT_KINDS.find((k) => k === req.query.kind);
+    return s.contacts.list(ctx(req).business.id, { kind, q: req.query.q });
+  });
+
+  app.post("/api/b/:bid/contacts", async (req, reply) => {
+    requireRole(req, "manager");
+    const body = parse(contactBody, req.body) as Parameters<typeof s.contacts.create>[1];
+    const c = s.contacts.create(ctx(req).business.id, body);
+    s.platform.logActivity(ctx(req).business.id, ctx(req).user.name, "contact", `Added ${c.name} (${c.kind})`, "/app/settings#contacts");
+    return reply.status(201).send(c);
+  });
+
+  app.put<P<{ id: string }>>("/api/b/:bid/contacts/:id", async (req) => {
+    requireRole(req, "manager");
+    const body = parse(contactBody.partial(), req.body) as Parameters<typeof s.contacts.update>[2];
+    return s.contacts.update(ctx(req).business.id, req.params.id, body);
+  });
+
+  app.delete<P<{ id: string }>>("/api/b/:bid/contacts/:id", async (req) => {
+    requireRole(req, "manager");
+    s.contacts.remove(ctx(req).business.id, req.params.id);
+    return { ok: true };
+  });
+
+  // ---------- emails sent and calls placed by Amicable ----------
+
+  app.get<{ Querystring: { channel?: string } }>("/api/b/:bid/outbound", async (req) => {
+    const channel = req.query.channel === "email" || req.query.channel === "call" ? req.query.channel : undefined;
+    return {
+      entries: s.outbound.list(ctx(req).business.id, { channel, limit: 100 }),
+      emailConnected: s.mailer.configured, callsConnected: s.caller.configured, callStatusUpdates: !!s.caller.publicUrl,
+    };
+  });
+
+  // Twilio reports call progress here (StatusCallback). Not a signed-in person, so the signature
+  // decides: only requests signed with our Twilio auth token for this exact URL are accepted.
+  app.post<P<{}>>("/api/b/:bid/hooks/twilio/call-status", async (req, reply) => {
+    const params = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, string>;
+    const url = `${s.caller.publicUrl ?? ""}${req.url}`;
+    if (!s.caller.publicUrl || !s.caller.verify(url, params, req.headers["x-twilio-signature"] as string | undefined)) {
+      return reply.status(403).send({ error: "Bad signature." });
+    }
+    const bid = (req.params as { bid: string }).bid;
+    const dur = params.CallDuration !== undefined ? Number(params.CallDuration) : null;
+    const e = s.outbound.callStatus(bid, String(params.CallSid ?? ""), String(params.CallStatus ?? ""), dur);
+    if (e && ["busy", "no-answer", "failed", "canceled"].includes(e.status)) {
+      s.platform.logActivity(bid, "Phone", "call", `Call to ${e.toName ?? e.to} ended: ${e.status}`, "/app/settings#calls");
+    }
+    return reply.status(204).send();
+  });
+
+  // ---------- AI writing tools ----------
 
   app.post("/api/b/:bid/write/marketing", async (req) => {
     requireTool(s, req, "marketing");

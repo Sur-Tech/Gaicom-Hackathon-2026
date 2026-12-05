@@ -322,6 +322,43 @@ CREATE TABLE IF NOT EXISTS ai_memory_settings (
   PRIMARY KEY (business_id, user_id)
 );
 
+-- ---------- team & suppliers ----------
+-- People the business works with who aren't customers: employees and vendors. Amicable uses
+-- them to email/call by name ("call our cheese supplier", "email the schedule to Sarah").
+CREATE TABLE IF NOT EXISTS contacts (
+  id            TEXT PRIMARY KEY,
+  business_id   TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  kind          TEXT NOT NULL CHECK (kind IN ('staff','supplier','other')),
+  name          TEXT NOT NULL,
+  role          TEXT,                   -- "line cook", "cheese supplier", "accountant"
+  phone         TEXT,
+  email         TEXT,
+  notes         TEXT,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_contacts_business ON contacts(business_id, kind, name);
+
+-- Every email Amicable sent and every call it placed, with the full text (so it can be repeated
+-- later) and the provider's id and latest status (Twilio reports call progress to a webhook).
+CREATE TABLE IF NOT EXISTS outbound_log (
+  id            TEXT PRIMARY KEY,
+  business_id   TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  channel       TEXT NOT NULL CHECK (channel IN ('email','call')),
+  to_address    TEXT NOT NULL,          -- email address or E.164 phone number
+  to_name       TEXT,
+  subject       TEXT,                   -- email only
+  body          TEXT NOT NULL,          -- the email text, or exactly what the call said
+  status        TEXT NOT NULL,          -- sent | failed | queued | ringing | in-progress | completed | busy | no-answer | canceled
+  provider_id   TEXT,                   -- SMTP message id or Twilio call SID
+  detail        TEXT,                   -- error text, or call duration
+  actor         TEXT,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_outbound_business ON outbound_log(business_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_outbound_provider ON outbound_log(provider_id);
+
 -- ---------- restaurant pack ----------
 CREATE TABLE IF NOT EXISTS orders (
   id               TEXT PRIMARY KEY,

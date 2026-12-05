@@ -63,7 +63,8 @@ describe("A. platform success criteria (12 user steps, two business types)", () 
       const relevant = library.filter((t) => t.relevant).map((t) => t.id);
       expect(relevant).toContain(kind.expectTool);
       expect(relevant).not.toContain(kind.notTool);
-      expect(library.some((t) => t.state === "coming_soon")).toBe(true); // shown honestly, not as active
+      // Every tool in the library works today: no placeholders.
+      expect(library.some((t) => t.state === "coming_soon" || t.state === "integration")).toBe(false); // shown honestly, not as active
 
       // 6. Activate selected tools.
       const chosen = [kind.expectTool, "tasks", "documents", "web_chat", "inbox", "customers", ...(kind.expectTool === "re_listings" ? ["re_leads", "appointments"] : ["menu", "online_ordering"])];

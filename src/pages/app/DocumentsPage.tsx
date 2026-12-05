@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { upload } from "../../api";
 import { useBiz } from "../../session";
 import { Badge, Card, Empty, ErrorNote, Icon, PageHeader, Spinner, dateOnly, useAction, useLoad } from "../../components/ui";
@@ -18,8 +18,13 @@ export function analysisBadge(d: DocumentRecord) {
 export default function DocumentsPage() {
   const { b, business, on } = useBiz();
   const navigate = useNavigate();
-  const [q, setQ] = useState("");
-  const [cat, setCat] = useState("");
+  // Amicable can open this page already filtered (?q=... or ?category=...), also while it's open.
+  const [search] = useSearchParams();
+  const [q, setQ] = useState(search.get("q") ?? "");
+  const [cat, setCat] = useState(search.get("category") ?? "");
+  useEffect(() => {
+    if (search.has("q") || search.has("category")) { setQ(search.get("q") ?? ""); setCat(search.get("category") ?? ""); }
+  }, [search]);
   const [upCat, setUpCat] = useState("Other");
   const params = new URLSearchParams();
   if (q.trim()) params.set("q", q.trim());

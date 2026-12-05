@@ -12,6 +12,8 @@ import { MemoryStore } from "./ai/memory";
 import { VoiceService } from "./ai/tts";
 import { OrderService } from "./restaurant/orders";
 import { WeatherService } from "./weather";
+import { Contacts } from "./contacts";
+import { OutboundLog } from "./outbound";
 import { Mailer } from "./mailer";
 import { Caller } from "./caller";
 import { Learning } from "./ai/learning";
@@ -44,6 +46,10 @@ export class Services {
   /** Weather and the expected-crowd forecast (Open-Meteo, no key needed). */
   readonly weather: WeatherService;
   readonly mailer: Mailer;
+  /** Team & suppliers (not customers): who Amicable can email or call by name or role. */
+  readonly contacts: Contacts;
+  /** Every email Amicable sent and call it placed (full text and latest status). */
+  readonly outbound: OutboundLog;
   /** What Amicable learns from the owner's habits and the business data. */
   readonly learning: Learning;
   readonly caller: Caller;
@@ -64,6 +70,8 @@ export class Services {
     this.learning = new Learning(this.db, this.memory, this.clock);
     this.voice = opts.voice ?? VoiceService.fromEnv(this.db, fetch, this.clock);
     this.mailer = opts.mailer ?? Mailer.fromEnv();
+    this.contacts = new Contacts(this.db, this.clock);
+    this.outbound = new OutboundLog(this.db, this.clock);
     this.caller = opts.caller ?? Caller.fromEnv();
     this.weather = new WeatherService(this.db, this.platform, opts.weatherFetch ?? fetch, this.clock);
     this.platform.hooks = {

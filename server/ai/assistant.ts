@@ -22,6 +22,10 @@ import { looksSensitive, type MemoryKind } from "./memory";
 import type { BusinessProfile } from "../../shared/platformTypes";
 import { DEFAULT_PREFS, getPrefs, hasPrefs, prefsPrompt, setPrefs, type AmicablePrefs } from "./prefs";
 import { Caller } from "../caller";
+import { Mailer } from "../mailer";
+import { CONTACT_KINDS, type ContactKind } from "../contacts";
+import { PAST_KINDS, pastActions, setupGaps, type PastKind } from "./setup";
+import { DOC_CATEGORIES } from "../../shared/platform";
 
 interface AssistantSession {
   id: string;
@@ -44,7 +48,7 @@ interface AssistantSession {
 }
 
 export interface AssistantAction {
-  kind: "task" | "customer" | "document" | "invoice" | "appointment" | "memory" | "navigate" | "order" | "menu" | "email" | "call";
+  kind: "task" | "customer" | "document" | "invoice" | "appointment" | "memory" | "navigate" | "order" | "menu" | "email" | "call" | "contact" | "business";
   label: string;
   link: string;
   /** How to take it back with one tap (POST /amicable/undo), where that's possible. */
@@ -58,6 +62,14 @@ export type ChatMode = "text" | "voice";
 const YES = /\b(yes|yeah|yep|yup|sure|ok(ay)?|go ahead|do it|confirm(ed)?|please do|sounds good|absolutely|correct|that'?s right|affirmative)\b/i;
 const NO = /\b(no|nope|don'?t|do not|cancel that|stop|wait|hold on|never ?mind)\b/i;
 export const saysYes = (text: string) => YES.test(text) && !NO.test(text);
+
+/**
+ * Legal and compliance paperwork. Amicable may read it, but anything that creates, changes or
+ * deletes it needs the owner's explicit yes to that exact action, asked every time (no "you
+ * already said yes earlier" shortcut). Enforced in run(), not only asked of the model.
+ */
+export const LEGAL_DOC_TYPES = new Set(["agreement", "policy"]);
+export const LEGAL_CATEGORIES = new Set(["Contracts", "Licenses & Permits", "Insurance", "Tax"]);
 
 /** Keep the prompt small: the last few exchanges, always starting at a plain owner message. */
 export function recent<M extends { role: string; content: unknown }>(messages: M[], max = 12): M[] {
@@ -108,7 +120,7 @@ export const PAGES: Record<string, { path: string; label: string; needs: string[
   listings: { path: "/app/listings", label: "Listings", needs: ["re_listings"] },
   tasks: { path: "/app/tasks", label: "Tasks & Reminders", needs: ["tasks"] },
   documents: { path: "/app/documents", label: "Documents", needs: ["documents", "doc_generator", "form_assistant"] },
-  writer: { path: "/app/write", label: "AI Writer", needs: ["email_assistant", "marketing", "upsell"] },
+  writer: { path: "/app/write", label: "AI Writer", needs: ["marketing", "upsell"] },
   finance: { path: "/app/finance", label: "Finance", needs: ["invoices", "expenses"] },
   insights: { path: "/app/insights", label: "Analytics", needs: ["insights"] },
 };
@@ -217,13 +229,37 @@ export class Assistant {
       { name: "recommend_tools", strict: true, description: "List platform tools this business hasn't turned on yet that fit its industry, with what each does.", input_schema: obj({}) },
       {
         name: "remember", strict: true,
-        description: "Save a note about the user for future chats, when they ask you to remember something or state a lasting preference. Never save passwords, card or bank numbers, or ID numbers.",
+        description: "Save a note about the user for future chats: when they ask you to remember something, state a lasting preference, or correct you (save the correction, e.g. \"Deliveries from Jersey Dairy come Tuesdays, not Mondays.\"). Never save passwords, card or bank numbers, or ID numbers.",
         input_schema: obj({ note: { type: "string", description: "One short third-person sentence, e.g. \"Prefers replies under 5 bullet points.\"" }, kind: { type: "string", enum: ["preference", "fact", "style"] } }),
       },
       { name: "forget", strict: true, description: "Delete saved notes about the user that mention these words, when they ask you to forget something.", input_schema: obj({ about: { type: "string" } }) },
       {
-        name: "navigate", strict: true, description: "Open a page of the app on the owner's screen right away (it moves while you talk). Use whenever they ask to see, show, open or go to a page.",
-        input_schema: obj({ page: { type: "string", enum: this.pages(bid) } }),
+        name: "list_contacts", strict: true, description: "The business's team (staff) and suppliers/vendors with role, phone and email. query matches a name, role (\"cheese supplier\") or notes; empty lists everyone.",
+        input_schema: obj({ kind: { type: ["string", "null"], enum: [...CONTACT_KINDS, null] }, query: { type: "string" } }),
+      },
+      {
+        name: "save_contact", strict: true, description: "Add an employee, supplier or other contact, or update the one with this name (only the fields you pass non-null change). Use it when the owner tells you about their team or vendors.",
+        input_schema: obj({
+          name: { type: "string" }, kind: { type: "string", enum: CONTACT_KINDS }, role: { type: ["string", "null"], description: "e.g. line cook, manager, cheese supplier" },
+          phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, notes: { type: ["string", "null"], description: "e.g. delivery days, order minimums, shift preferences" },
+        }),
+      },
+      { name: "remove_contact", strict: true, description: "Delete a saved staff/supplier contact by name. Needs the owner's yes first.", input_schema: obj({ name: { type: "string" } }) },
+      {
+        name: "update_business_profile", strict: true, description: "Save the business's own details the owner gives you. Pass null for anything that isn't changing.",
+        input_schema: obj({ phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, address: { type: ["string", "null"] }, city: { type: ["string", "null"] }, website: { type: ["string", "null"] }, description: { type: ["string", "null"] } }),
+      },
+      {
+        name: "find_past_actions", strict: true,
+        description: "Look up earlier emails, calls, orders, invoices, appointments, tasks or expenses with their full details, newest first, to repeat or adapt one (\"replicate last Friday's order\", \"do that same supplier follow-up for the flour vendor\"). Then do it again with the normal tool (send_email, make_call, take_order, create_invoice, create_appointment, create_task, add_expense), changing only what the owner asked; those tools still ask for a yes.",
+        input_schema: obj({
+          kind: { type: "string", enum: PAST_KINDS }, match: { type: ["string", "null"], description: "Words to match: recipient, customer, subject, items" },
+          on_date: { type: ["string", "null"], description: "YYYY-MM-DD" }, weekday: { type: ["string", "null"], description: "e.g. friday = the most recent Friday" },
+        }),
+      },
+      {
+        name: "navigate", strict: true, description: "Open a page of the app on the owner's screen right away (it moves while you talk). Use whenever they ask to see, show, open or go to a page. filter narrows the list shown: search words for customers, leads or documents (or a document category like \"Contracts\"), or \"done\" to include finished tasks; null shows everything.",
+        input_schema: obj({ page: { type: "string", enum: this.pages(bid) }, filter: { type: ["string", "null"] } }),
       },
       {
         name: "open_record", strict: true, description: "Open one record on screen: a customer (by name), an invoice (by number like INV-0003), a document (by title words) or a kitchen order (by number).",
@@ -234,7 +270,7 @@ export class Assistant {
       name: "send_email", strict: true,
       description: "Write and send an email for the owner (supplier reorder, customer follow-up, catering thank-you, staff schedule note). Call it straight away with the full email: it shows the draft and asks the owner; it sends only after they say yes. Write it in the owner's own voice: clear subject, their usual greeting and wording (see what you've learned about how they write emails), a short body. Their saved sign-off is added automatically if you leave it out.",
       input_schema: obj({
-        to: { type: "string", description: "An email address, or a customer/supplier name saved in Customers" },
+        to: { type: "string", description: "An email address, or a saved staff member, supplier (by name or role, e.g. \"cheese supplier\") or customer" },
         subject: { type: "string" },
         body: { type: "string", description: "The full email text: greeting, body and sign-off" },
       }),
@@ -243,7 +279,7 @@ export class Assistant {
       name: "make_call", strict: true,
       description: "Place a short outbound phone call that speaks one message. One-way only: it can't hold a conversation. For an order, pass template + order_number (and late_minutes for running_late): the number and message are filled in from the real order. Otherwise pass the number or saved customer name and the exact message. It reads both back and dials only after the owner says yes.",
       input_schema: obj({
-        to: { type: ["string", "null"], description: "A phone number or a customer name saved in Customers; null when using an order template" },
+        to: { type: ["string", "null"], description: "A phone number, or a saved staff member, supplier (by name or role) or customer; null when using an order template" },
         message: { type: ["string", "null"], description: "Exactly what the call says, 1-3 short sentences, starting with who is calling; null when using an order template" },
         template: { type: ["string", "null"], enum: ["order_ready", "running_late", "catering_confirmation", null], description: "Order call template" },
         order_number: { type: ["integer", "null"] },
@@ -301,6 +337,10 @@ export class Assistant {
           name: "create_customer", strict: true, description: "Add a customer record (or a lead, with a pipeline stage, if the business uses the lead pipeline).",
           input_schema: obj({ name: { type: "string" }, phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, notes: { type: ["string", "null"] }, lead_stage: { type: ["string", "null"], enum: ["new", "contacted", "showing", "offer", "closed", "lost", null] } }),
         },
+        {
+          name: "update_customer", strict: true, description: "Change a saved customer's details (found by name). Pass null for anything that isn't changing.",
+          input_schema: obj({ customer: { type: "string" }, new_name: { type: ["string", "null"] }, phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, notes: { type: ["string", "null"] }, lead_stage: { type: ["string", "null"], enum: ["new", "contacted", "showing", "offer", "closed", "lost", null] } }),
+        },
       );
     }
     if (this.on(bid, "appointments")) {
@@ -310,12 +350,21 @@ export class Assistant {
           name: "create_appointment", strict: true, description: "Book an appointment the owner asked you to add.",
           input_schema: obj({ customer_name: { type: "string" }, contact: { type: ["string", "null"] }, service: { type: "string" }, date: { type: "string", description: "YYYY-MM-DD" }, time: { type: "string", description: "HH:MM 24h" }, duration_min: { type: "integer" }, notes: { type: ["string", "null"] } }),
         },
+        {
+          name: "update_appointment", strict: true, description: "Move (new_date/new_time) or cancel an upcoming appointment, found by customer name (and its current date if they have several). Cancelling needs the owner's yes first.",
+          input_schema: obj({ customer_name: { type: "string" }, date: { type: ["string", "null"], description: "Current date YYYY-MM-DD, or null" }, new_date: { type: ["string", "null"] }, new_time: { type: ["string", "null"], description: "HH:MM 24h" }, cancel: { type: "boolean" } }),
+        },
       );
     }
     if (this.on(bid, "documents") || this.on(bid, "doc_generator") || this.on(bid, "form_assistant")) {
       t.push(
         { name: "search_documents", strict: true, description: "Search stored documents by words in their title, summary or text.", input_schema: obj({ query: { type: "string" } }) },
         { name: "read_document", strict: true, description: "Read a stored document's summary, key details and (truncated) text by id.", input_schema: obj({ document_id: { type: "string" } }) },
+        {
+          name: "update_document", strict: true, description: "Rename a stored document, move it to another category, or set its expiration date (found by title words). Legal/compliance documents (contracts, licenses, permits, insurance, tax) need the owner's explicit yes to this exact change.",
+          input_schema: obj({ query: { type: "string" }, new_title: { type: ["string", "null"] }, category: { type: ["string", "null"], enum: [...DOC_CATEGORIES, null] }, expires_on: { type: ["string", "null"], description: "YYYY-MM-DD" } }),
+        },
+        { name: "delete_document", strict: true, description: "Delete a stored document (found by title words). Always needs the owner's yes first.", input_schema: obj({ query: { type: "string" } }) },
       );
     }
     if (this.on(bid, "doc_generator")) {
@@ -387,8 +436,13 @@ Rules
 - Ingredient stock levels aren't tracked in this app. If asked what's low or running out, check sold-out menu items (list_menu) and the kitchen, and say stock counts aren't tracked yet.
 - To email someone, call send_email right away with the complete email (it shows the draft and asks for a yes). Never say an email was sent unless send_email returned ok. For posts and texts, write the draft in your reply. This platform can't send texts.
 - Generated contracts and paperwork are drafts, not legal advice. Bookkeeping help is not tax or accounting advice.
+- LEGAL GUARDRAIL: legal and compliance paperwork (contracts and service agreements, policies, licenses, permits, insurance, tax documents) is never created, changed or deleted on your own judgment. You may read and summarize it. For any change, call the tool: it asks the owner for explicit permission for that exact action, every time. An earlier yes, a standing preference or "just handle it" never counts as permission.
+- You run the whole dashboard: orders, menu, tasks, customers, bookings, documents, invoices, expenses, contacts and business details, plus opening any page (navigate, with a filter when they ask for a narrowed list).
+- Emails and calls only happen through you (send_email, make_call). For staff and suppliers, use the saved contacts (list_contacts); "our cheese supplier" means the supplier whose role or notes say cheese.
+- To repeat something ("replicate last Friday's order", "same follow-up for the flour vendor"), call find_past_actions first, then redo it with the normal tool, changing only what they asked.
+- When the owner tells you about their team, suppliers or business details, save them (save_contact, update_business_profile). When they correct you, save the correction with remember.
 - If they ask for something a turned-off tool would do, say which tool to turn on in the AI Tools library (use recommend_tools).
-- Today is ${formatDateTime(this.s.clock(), b.timezone)} (${b.timezone}).
+- Today is ${formatDateTime(this.s.clock(), b.timezone)} (${b.timezone}).${setupPrompt(setupGaps(this.s, b.id))}
 ${mode === "voice"
   ? `
 VOICE MODE: this reply will be spoken aloud in a live conversation.
@@ -613,22 +667,39 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     return { message, phone: o.phone, customer: o.customerName };
   }
 
-  private needsYes(sess: AssistantSession, tool: string, input: unknown, key: string, summary: string, mention: string[]): Record<string, unknown> | null {
+  private needsYes(sess: AssistantSession, tool: string, input: unknown, key: string, summary: string, mention: string[], opts: { legal?: boolean } = {}): Record<string, unknown> | null {
     const p = sess.pending;
     if (p && p.tool === tool && p.key === key && p.turn < sess.turn && saysYes(sess.lastUserText)) {
       sess.pending = null;
       return null;
     }
     // The model sometimes asks "want me to...?" itself before calling the tool. A clear yes to
-    // that spoken question, about this same thing, counts too.
-    if (!p && saysYes(sess.lastUserText) && /\?\s*$/.test(sess.prevReply) && mention.some((w) => w && sess.prevReply.toLowerCase().includes(w.toLowerCase()))) {
+    // that spoken question, about this same thing, counts too. Never for legal paperwork: there
+    // the owner must answer the exact question this gate asks.
+    if (!opts.legal && !p && saysYes(sess.lastUserText) && /\?\s*$/.test(sess.prevReply) && mention.some((w) => w && sess.prevReply.toLowerCase().includes(w.toLowerCase()))) {
       return null;
     }
     sess.pending = { tool, key, turn: sess.turn, summary, input };
+    if (opts.legal) {
+      return {
+        ok: false, needs_confirmation: true, legal_permission_required: true,
+        ask: `That's legal or compliance paperwork, so I need your OK for this exact change: ${summary} Should I go ahead?`,
+        note: "Nothing has changed yet. This is legal/compliance paperwork: ask the owner this exact question and call this tool again only after they clearly say yes to it.",
+      };
+    }
     return {
       ok: false, needs_confirmation: true, ask: `${summary} Want me to go ahead?`,
       note: "Nothing has changed yet. Ask the owner this question, and call this tool again only after they clearly say yes.",
     };
+  }
+
+  /** A staff member, supplier or customer with an email address / phone number, by name, role or the address itself. */
+  private recipient(bid: string, want: string, need: "email" | "phone"): { address: string; name: string | null } | null {
+    const ws = this.s.workspace(bid);
+    const contact = this.s.contacts.find(bid, want, { need })[0];
+    if (contact) return { address: (need === "email" ? contact.email : contact.phone)!, name: contact.name };
+    const c = ws.listCustomers({ q: want, limit: 5 }).find((x) => (need === "email" ? x.email : x.phone && Caller.e164(x.phone)));
+    return c ? { address: (need === "email" ? c.email : c.phone)!, name: c.name } : null;
   }
 
   private async run(b: BusinessProfile, sess: AssistantSession, userName: string, name: string, input: unknown, actions: AssistantAction[]): Promise<unknown> {
@@ -640,7 +711,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     const actor = `${userName} (via Amicable)`;
     switch (name) {
       case "business_overview":
-        return { ok: true, facts: briefingFacts(this.s, bid) };
+        return { ok: true, facts: briefingFacts(this.s, bid), setup_missing: setupGaps(this.s, bid).map((g) => g.ask) };
       case "recommend_tools": {
         const statuses = new Map(this.s.platform.toolStatuses(bid).map((t) => [t.id, t]));
         return {
@@ -652,11 +723,18 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         };
       }
       case "navigate": {
-        const page = (input as { page: string }).page;
+        const { page, filter } = input as { page: string; filter?: string | null };
         const p = PAGES[page];
         if (!p || !this.pages(bid).includes(page)) return { ok: false, error: `There's no "${page}" page turned on for this business.` };
-        actions.push({ kind: "navigate", label: `Opened ${p.label}`, link: p.path });
-        return { ok: true, opened: p.label };
+        const f = String(filter ?? "").trim().slice(0, 80);
+        let link = p.path;
+        if (f && ["customers", "leads"].includes(page)) link += `?q=${encodeURIComponent(f)}`;
+        else if (f && page === "documents") {
+          const cat = DOC_CATEGORIES.find((c) => c.toLowerCase() === f.toLowerCase());
+          link += cat ? `?category=${encodeURIComponent(cat)}` : `?q=${encodeURIComponent(f)}`;
+        } else if (f && page === "tasks" && /\b(done|completed|finished|all)\b/i.test(f)) link += "?done=1";
+        actions.push({ kind: "navigate", label: `Opened ${p.label}${link !== p.path ? ` (${f})` : ""}`, link });
+        return { ok: true, opened: p.label, ...(link !== p.path ? { filtered_by: f } : {}) };
       }
       case "open_record": {
         const i = input as { kind: "customer" | "invoice" | "document" | "order"; query: string };
@@ -851,6 +929,11 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       }
       case "draft_document": {
         const i = input as { doc_type: DocType; instructions: string };
+        if (LEGAL_DOC_TYPES.has(i.doc_type)) {
+          const key = crypto.createHash("sha256").update(`${i.doc_type}|${i.instructions}`).digest("hex").slice(0, 16);
+          const gate = this.needsYes(sess, name, input, key, `Draft a ${DOC_TYPES[i.doc_type].label.toLowerCase()} (${String(i.instructions).slice(0, 140)}).`, [], { legal: true });
+          if (gate) return gate;
+        }
         const sig = this.s.platform.toolConfig(bid, "doc_generator").signature as string | undefined;
         const gen = await generateDocument(this.s.ai, b, { docType: i.doc_type, instructions: i.instructions, signature: sig ?? null });
         const doc = this.s.docs.createGenerated(bid, { title: gen.title, content: gen.content, category: DOC_TYPES[i.doc_type].category, docType: i.doc_type, aiDraft: true });
@@ -877,12 +960,13 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         let toName: string | null = null;
         if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(want)) {
           toEmail = want;
-          toName = ws.listCustomers({ q: want, limit: 5 }).find((x) => x.email?.toLowerCase() === want.toLowerCase())?.name ?? null;
+          toName = this.s.contacts.list(bid).find((x) => x.email === want.toLowerCase())?.name
+            ?? ws.listCustomers({ q: want, limit: 5 }).find((x) => x.email?.toLowerCase() === want.toLowerCase())?.name ?? null;
         } else {
-          const c = ws.listCustomers({ q: want, limit: 5 }).find((x) => x.email);
-          if (c) { toEmail = c.email; toName = c.name; }
+          const r = this.recipient(bid, want, "email");
+          if (r) { toEmail = r.address; toName = r.name; }
         }
-        if (!toEmail) return { ok: false, error: `I don't have an email address for "${want}". Ask the owner for it (or save it on their customer record).` };
+        if (!toEmail) return { ok: false, error: `I don't have an email address for "${want}". Ask the owner for it, then save it with save_contact (staff/suppliers) or on their customer record.` };
         const prefs = getPrefs(this.s.db, bid);
         let body = String(i.body ?? "").trim().slice(0, 6000);
         if (prefs.signOff && !body.includes(prefs.signOff.split("\n")[0].trim())) body = `${body}\n\n${prefs.signOff}`;
@@ -890,18 +974,21 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         const who = toName ?? toEmail;
         const draft = `To: ${toName ? `${toName} <${toEmail}>` : toEmail}\nSubject: ${subject}\n\n${body}`;
         if (!this.s.mailer.configured) {
-          return { ok: false, not_connected: true, draft, say: `Here's the email to ${who}. Email isn't connected yet, so I can't send it. Add the SMTP settings to connect it, or copy the draft for now.`, error: "Email sending isn't connected (SMTP settings missing). The draft is shown to the owner." };
+          return { ok: false, not_connected: true, draft, say: `Here's the email to ${who}. Email isn't connected yet, so I can't send it. Add the SMTP settings to connect it, or copy the draft for now.`, error: `Email sending isn't connected (missing on the server: ${Mailer.missingEnv().join(", ") || "SMTP settings"}). The draft is shown to the owner.` };
         }
         const key = crypto.createHash("sha256").update(`${toEmail}|${subject}|${body}`).digest("hex").slice(0, 16);
         const gate = this.needsYes(sess, name, { ...i, body }, key, `Email to ${who}: "${subject}".`, [who, subject]);
         if (gate) return { ...gate, draft, ask: `Here's the email to ${who}, about "${subject}". Want me to send it?` };
+        let messageId: string | null = null;
         try {
-          await this.s.mailer.send({ to: toEmail, toName, subject, text: body, fromName: b.name, replyTo: b.email });
+          messageId = (await this.s.mailer.send({ to: toEmail, toName, subject, text: body, fromName: b.name, replyTo: b.email })).messageId ?? null;
         } catch (err) {
           console.warn("[email] send failed:", err instanceof Error ? err.message : err);
           this.s.platform.logActivity(bid, actor, "email", `Email to ${who} failed: ${subject}`, "/app");
+          this.s.outbound.add(bid, { channel: "email", to: toEmail, toName, subject, body, status: "failed", detail: err instanceof Error ? err.message : "refused", actor });
           return { ok: false, error: "The email server refused it. Check the SMTP settings and try again." };
         }
+        this.s.outbound.add(bid, { channel: "email", to: toEmail, toName, subject, body, status: "sent", providerId: messageId, actor });
         this.s.platform.logActivity(bid, actor, "email", `Emailed ${who}: ${subject}`, "/app");
         actions.push({ kind: "email", label: `Emailed ${who}`, link: "/app" });
         this.s.learning.emailSent(bid, userId, tz, { toName, to: toEmail, subject, body });
@@ -921,31 +1008,159 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         }
         if (!message) return { ok: false, error: "There's no message to say on the call." };
         if (!this.s.caller.configured) {
-          return { ok: false, not_connected: true, say: `Calling isn't connected yet, so I can't dial. The call would say: "${message}" Want me to send an email instead?`, error: "Phone calls aren't connected (Twilio keys missing). Offer to email instead." };
+          return { ok: false, not_connected: true, say: `Calling isn't connected yet, so I can't dial. The call would say: "${message}" Want me to send an email instead?`, error: `Phone calls aren't connected (missing on the server: ${Caller.missingEnv().join(", ") || "Twilio settings"}). Offer to email instead.` };
         }
         let number = Caller.e164(want);
         let who: string | null = orderWho;
         if (!number) {
-          const c = ws.listCustomers({ q: want, limit: 5 }).find((x) => x.phone && Caller.e164(x.phone));
-          if (c) { number = Caller.e164(c.phone!); who = c.name; }
+          const r = this.recipient(bid, want, "phone");
+          if (r && Caller.e164(r.address)) { number = Caller.e164(r.address); who = r.name; }
         }
-        if (!number) return { ok: false, error: `I don't have a phone number for "${want}". Ask the owner for it.` };
+        if (!number) return { ok: false, error: `I don't have a phone number for "${want}". Ask the owner for it, then save it with save_contact (staff/suppliers) or on their customer record.` };
+        // Dialing a number directly (or the confirmed call, which carries only the number): name it if it's someone saved.
+        if (!who) {
+          who = this.s.contacts.list(bid).find((x) => x.phone && Caller.e164(x.phone) === number)?.name
+            ?? ws.listCustomers({ q: number.replace(/^\+1/, "").slice(-4), limit: 20 }).find((x) => x.phone && Caller.e164(x.phone) === number)?.name ?? null;
+        }
         const digits = number.replace(/^\+1/, "").replace(/\D/g, "");
         const spoken = digits.length === 10 ? `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}` : number;
         const key = crypto.createHash("sha256").update(`${number}|${message}`).digest("hex").slice(0, 16);
         const gate = this.needsYes(sess, name, { to: number, message }, key, `Call ${who ?? spoken}?`, [who ?? "", spoken, digits.slice(-4)]);
         if (gate) return { ...gate, ask: `I'll call ${who ? `${who} at ` : ""}${spoken} and say: "${message}" Should I dial?` };
         let call: { sid: string; status: string };
+        const statusUrl = this.s.caller.publicUrl ? `${this.s.caller.publicUrl}/api/b/${bid}/hooks/twilio/call-status` : null;
         try {
-          call = await this.s.caller.call(number, message);
+          call = await this.s.caller.call(number, message, statusUrl);
         } catch (err) {
           console.warn("[call] failed:", err instanceof Error ? err.message : err);
           this.s.platform.logActivity(bid, actor, "call", `Call to ${who ?? spoken} failed`, "/app");
+          this.s.outbound.add(bid, { channel: "call", to: number, toName: who, body: message, status: "failed", detail: err instanceof Error ? err.message : "failed", actor });
           return { ok: false, error: `The call didn't go through: ${err instanceof Error ? err.message : "unknown error"}` };
         }
+        this.s.outbound.add(bid, { channel: "call", to: number, toName: who, body: message, status: call.status, providerId: call.sid, actor });
         this.s.platform.logActivity(bid, actor, "call", `Called ${who ?? spoken} (${call.status}): "${message.slice(0, 120)}"`, "/app");
         actions.push({ kind: "call", label: `Calling ${who ?? spoken}`, link: "/app" });
         return { ok: true, to: spoken, to_name: who, status: call.status };
+      }
+      case "list_contacts": {
+        const i = input as { kind: ContactKind | null; query: string };
+        const list = this.s.contacts.list(bid, { kind: i.kind ?? undefined, q: i.query });
+        return { ok: true, contacts: list.map((c) => ({ name: c.name, kind: c.kind, role: c.role, phone: c.phone, email: c.email, notes: c.notes })), ...(list.length ? {} : { note: "Nobody saved yet. Offer to add them." }) };
+      }
+      case "save_contact": {
+        const i = input as { name: string; kind: ContactKind; role: string | null; phone: string | null; email: string | null; notes: string | null };
+        const existing = this.s.contacts.list(bid).find((c) => c.name.toLowerCase() === String(i.name ?? "").trim().toLowerCase());
+        const patch = Object.fromEntries(Object.entries({ kind: i.kind, role: i.role, phone: i.phone, email: i.email, notes: i.notes }).filter(([, v]) => v !== null && v !== undefined));
+        const c = existing ? this.s.contacts.update(bid, existing.id, patch) : this.s.contacts.create(bid, { ...patch, kind: i.kind, name: i.name });
+        const what = `${existing ? "Updated" : "Saved"} ${c.kind === "staff" ? "team member" : c.kind} ${c.name}`;
+        this.s.platform.logActivity(bid, actor, "contact", what, "/app/settings#contacts");
+        actions.push({ kind: "contact", label: what, link: "/app/settings#contacts" });
+        return { ok: true, saved: { name: c.name, kind: c.kind, role: c.role, phone: c.phone, email: c.email }, updated: !!existing };
+      }
+      case "remove_contact": {
+        const want = String((input as { name: string }).name ?? "").trim();
+        const c = this.s.contacts.find(bid, want)[0];
+        if (!c) return { ok: false, error: `No saved contact matches "${want}".` };
+        const gate = this.needsYes(sess, name, input, c.id, `Delete ${c.name} from your ${c.kind === "staff" ? "team" : "suppliers"} list?`, [c.name]);
+        if (gate) return gate;
+        this.s.contacts.remove(bid, c.id);
+        this.s.platform.logActivity(bid, actor, "contact", `Removed ${c.name} from contacts`, "/app/settings#contacts");
+        return { ok: true, removed: c.name };
+      }
+      case "update_business_profile": {
+        const i = input as Record<"phone" | "email" | "address" | "city" | "website" | "description", string | null>;
+        const patch = Object.fromEntries(Object.entries(i).filter(([, v]) => typeof v === "string" && v.trim()).map(([k, v]) => [k, String(v).trim()]));
+        if (!Object.keys(patch).length) return { ok: false, error: "Nothing to change." };
+        if (patch.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(patch.email)) return { ok: false, error: `"${patch.email}" isn't an email address.` };
+        this.s.platform.updateBusiness(bid, patch);
+        const fields = Object.keys(patch).join(", ");
+        this.s.platform.logActivity(bid, actor, "business", `Updated the business ${fields}`, "/app/settings");
+        actions.push({ kind: "business", label: `Saved business ${fields}`, link: "/app/settings" });
+        return { ok: true, saved: patch };
+      }
+      case "find_past_actions": {
+        const i = input as { kind: PastKind; match: string | null; on_date: string | null; weekday: string | null };
+        const found = pastActions(this.s, bid, { kind: i.kind, match: i.match, onDate: i.on_date, weekday: i.weekday });
+        return found.length
+          ? { ok: true, found, note: "To repeat one, call the matching tool with these details (changing only what the owner asked). It will ask for a yes." }
+          : { ok: false, error: `No earlier ${i.kind}${i.match ? ` matching "${i.match}"` : ""}${i.on_date || i.weekday ? ` on ${i.on_date ?? i.weekday}` : ""} found.` };
+      }
+      case "update_customer": {
+        const i = input as { customer: string; new_name: string | null; phone: string | null; email: string | null; notes: string | null; lead_stage: string | null };
+        const c = ws.listCustomers({ q: String(i.customer ?? "").trim(), limit: 5 })[0];
+        if (!c) return { ok: false, error: `No customer matches "${i.customer}".` };
+        const patch: Parameters<typeof ws.updateCustomer>[1] = {};
+        if (i.new_name) patch.name = i.new_name;
+        if (i.phone) patch.phone = i.phone;
+        if (i.email) patch.email = i.email;
+        if (i.notes) patch.notes = i.notes;
+        if (i.lead_stage && this.on(bid, "re_leads")) patch.stage = i.lead_stage as "new";
+        if (!Object.keys(patch).length) return { ok: false, error: "Nothing to change." };
+        const done = ws.updateCustomer(c.id, patch);
+        this.s.platform.logActivity(bid, actor, "customer", `Updated ${done.name}`, `/app/customers/${done.id}`);
+        actions.push({ kind: "customer", label: `Updated ${done.name}`, link: `/app/customers/${done.id}` });
+        return { ok: true, updated: done.name, changed: Object.keys(patch) };
+      }
+      case "update_appointment": {
+        const i = input as { customer_name: string; date: string | null; new_date: string | null; new_time: string | null; cancel: boolean };
+        const now = this.s.clock();
+        const who = String(i.customer_name ?? "").toLowerCase().trim();
+        const list = ws.listAppointments(now - 86_400_000, now + 120 * 86_400_000)
+          .filter((a) => a.status !== "cancelled" && a.customerName.toLowerCase().includes(who) && (!i.date || localDate(a.startsAt, tz) === i.date));
+        if (!list.length) return { ok: false, error: `No upcoming appointment for "${i.customer_name}"${i.date ? ` on ${i.date}` : ""}.` };
+        if (list.length > 1 && !i.date) return { ok: false, error: `${i.customer_name} has ${list.length} appointments: ${list.map((a) => when(a.startsAt)).join("; ")}. Which one?` };
+        const a = list[0];
+        if (i.cancel) {
+          const gate = this.needsYes(sess, name, input, `${a.id}:cancel`, `Cancel ${a.customerName}'s ${a.service} on ${when(a.startsAt)}?`, [a.customerName]);
+          if (gate) return gate;
+          ws.updateAppointment(a.id, { status: "cancelled" });
+          this.s.platform.logActivity(bid, actor, "booking", `Cancelled ${a.service} for ${a.customerName}`, "/app/appointments");
+          actions.push({ kind: "appointment", label: `Cancelled ${a.customerName}'s ${a.service}`, link: "/app/appointments" });
+          return { ok: true, cancelled: `${a.service} for ${a.customerName}, ${when(a.startsAt)}` };
+        }
+        if (!i.new_date && !i.new_time) return { ok: false, error: "When should it move to?" };
+        const date = i.new_date ?? localDate(a.startsAt, tz);
+        const time = i.new_time ?? new Date(a.startsAt).toLocaleTimeString("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit" });
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) return { ok: false, error: "Use date YYYY-MM-DD and time HH:MM." };
+        const moved = ws.updateAppointment(a.id, { startsAt: zonedToEpoch(date, time, tz) });
+        this.s.platform.logActivity(bid, actor, "booking", `Moved ${a.customerName}'s ${a.service} to ${when(moved.startsAt)}`, "/app/appointments");
+        actions.push({ kind: "appointment", label: `Moved ${a.customerName} to ${when(moved.startsAt)}`, link: "/app/appointments" });
+        return { ok: true, moved: { customer: a.customerName, service: a.service, now: when(moved.startsAt) } };
+      }
+      case "update_document": {
+        const i = input as { query: string; new_title: string | null; category: string | null; expires_on: string | null };
+        const d = this.s.docs.list(bid, { q: String(i.query ?? "").trim() })[0];
+        if (!d) return { ok: false, error: `No document matches "${i.query}".` };
+        const patch: { title?: string; category?: string; expiresAt?: number | null } = {};
+        if (i.new_title?.trim()) patch.title = i.new_title.trim();
+        if (i.category && DOC_CATEGORIES.includes(i.category)) patch.category = i.category;
+        if (i.expires_on) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(i.expires_on)) return { ok: false, error: "expires_on must be YYYY-MM-DD" };
+          patch.expiresAt = zonedToEpoch(i.expires_on, "23:59", tz);
+        }
+        if (!Object.keys(patch).length) return { ok: false, error: "Nothing to change." };
+        const legal = LEGAL_CATEGORIES.has(d.category) || (!!patch.category && LEGAL_CATEGORIES.has(patch.category));
+        if (legal) {
+          const what = [patch.title && `rename it to "${patch.title}"`, patch.category && `move it to ${patch.category}`, i.expires_on && `set it to expire ${i.expires_on}`].filter(Boolean).join(", ");
+          const key = crypto.createHash("sha256").update(`${d.id}|${JSON.stringify(patch)}`).digest("hex").slice(0, 16);
+          const gate = this.needsYes(sess, name, input, key, `"${d.title}" (${d.category}): ${what}.`, [], { legal: true });
+          if (gate) return gate;
+        }
+        const done = this.s.docs.update(bid, d.id, patch);
+        this.s.platform.logActivity(bid, actor, "document", `Updated ${done.title}`, `/app/documents/${done.id}`);
+        actions.push({ kind: "document", label: `Updated ${done.title}`, link: `/app/documents/${done.id}` });
+        return { ok: true, updated: done.title, changed: Object.keys(patch) };
+      }
+      case "delete_document": {
+        const q = String((input as { query: string }).query ?? "").trim();
+        const d = this.s.docs.list(bid, { q })[0];
+        if (!d) return { ok: false, error: `No document matches "${q}".` };
+        const legal = LEGAL_CATEGORIES.has(d.category);
+        const gate = this.needsYes(sess, name, input, `${d.id}:delete`, `Delete "${d.title}" (${d.category}) for good?`, legal ? [] : [d.title], { legal });
+        if (gate) return gate;
+        this.s.docs.remove(bid, d.id);
+        this.s.platform.logActivity(bid, actor, "document", `Deleted ${d.title}`, "/app/documents");
+        return { ok: true, deleted: d.title };
       }
       case "today_outlook": {
         const w = await this.s.weather.weather(bid).catch(() => null);
@@ -1018,4 +1233,11 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
   static knownToolIds() {
     return [...TOOL_BY_ID.keys()];
   }
+}
+
+/** What's still missing for this business, for the system prompt (empty when nothing is). */
+function setupPrompt(gaps: { ask: string }[]): string {
+  if (!gaps.length) return "";
+  return `
+- Still to set up for this business: ${gaps.map((g) => g.ask).join(" ")} When it fits (a quiet moment, or right after you helped with something), offer to set up ONE of these with a short question, and save the answers with save_contact / update_business_profile. Don't push if they're busy or say not now, and don't ask again in the same conversation.`;
 }

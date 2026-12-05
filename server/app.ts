@@ -77,6 +77,11 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
   await app.register(cookie);
   await app.register(multipart, { limits: { fileSize: MAX_UPLOAD_BYTES, files: 1, fields: 5, fieldSize: 1000 } });
 
+  // Twilio posts call progress as a plain HTML form.
+  app.addContentTypeParser("application/x-www-form-urlencoded", { parseAs: "string", bodyLimit: 64 * 1024 }, (_req, body, done) => {
+    done(null, Object.fromEntries(new URLSearchParams(String(body))));
+  });
+
   app.decorateRequest("user", null);
   app.decorateRequest("biz", null);
   const { loadUser, loadBusiness } = makeAuthHooks(s);
@@ -101,7 +106,8 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
   });
   app.addHook("preHandler", async (req) => {
     if (deps.cloud) await deps.cloud.beforeHandler(req);
-    if (req.routeOptions.url?.startsWith("/api/b/:bid")) await loadBusiness(req);
+    // Provider webhooks (Twilio) aren't signed-in people: they prove themselves with a signature.
+    if (req.routeOptions.url?.startsWith("/api/b/:bid") && !req.routeOptions.url.startsWith("/api/b/:bid/hooks/")) await loadBusiness(req);
   });
   if (deps.cloud) {
     const cloud = deps.cloud;

@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useState, type FormEvent } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../../api";
 import { useBiz } from "../../session";
 import { Badge, Card, Empty, ErrorNote, Field, Icon, Modal, PageHeader, Spinner, dateTime, useAction, useLoad } from "../../components/ui";
@@ -51,7 +51,9 @@ export function TaskForm({ initial, customerId, initialTitle, onDone, onCancel }
 
 export default function TasksPage() {
   const { b, business } = useBiz();
-  const [showDone, setShowDone] = useState(false);
+  const [search] = useSearchParams();
+  const [showDone, setShowDone] = useState(search.get("done") === "1");
+  useEffect(() => { if (search.get("done") === "1") setShowDone(true); }, [search]);
   const [editing, setEditing] = useState<Task | "new" | null>(null);
   const { data, error, reload } = useLoad<Task[]>(b(`/tasks${showDone ? "?done=1" : ""}`));
   const act = useAction();

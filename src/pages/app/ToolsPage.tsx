@@ -55,12 +55,13 @@ export default function ToolsPage() {
       </div>
       <div className="row between">
         <div className="chips" role="group" aria-label="Filter">
-          {([["all", "All"], ["mine", "My tools"], ["available", "Available"], ["soon", "Coming soon"]] as [Filter, string][]).map(([k, l]) => (
+          {([["all", "All"], ["mine", "My tools"], ["available", "Available"]] as [Filter, string][]).map(([k, l]) => (
             <button key={k} className="chip" aria-pressed={filter === k} onClick={() => setFilter(k)}>{l}</button>
           ))}
         </div>
         <label className="check small"><input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> Show tools for other industries</label>
       </div>
+      <Note tone="info">Always built in, nothing to turn on: Amicable itself (voice and chat, “Hey Amicable”), emailing and calling people for you, opening any page, remembering your preferences, and your staff & supplier contacts. The tools below are the extra capabilities you choose.</Note>
       {!aiAvailable && <Note tone="warn">AI isn't connected on this server yet, so tools marked “Uses AI” will show a notice instead of results.</Note>}
 
       <div className="tool-grid">

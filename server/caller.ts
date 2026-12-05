@@ -1,15 +1,40 @@
 // Outbound phone calls through Twilio (optional). Needs TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN
-// and TWILIO_FROM_NUMBER. The call speaks one short message with inline TwiML: no webhook,
-// no two-way conversation.
+// and TWILIO_FROM_NUMBER (or TWILIO_PHONE_NUMBER). The call speaks one short message with
+// inline TwiML: no two-way conversation. When the app knows its public address (PUBLIC_URL, or
+// Vercel's production URL), Twilio reports the call's progress back to it (see outbound.ts).
+import { validTwilioSignature } from "./outbound";
+
 export class Caller {
-  constructor(private cfg: { sid: string; token: string; from: string } | null, private fetchFn: typeof fetch = fetch) {}
+  constructor(
+    private cfg: { sid: string; token: string; from: string } | null,
+    private fetchFn: typeof fetch = fetch,
+    /** https://your-app.example (no trailing slash): where Twilio can reach the status webhook. */
+    readonly publicUrl: string | null = null,
+  ) {}
 
   static fromEnv(fetchFn: typeof fetch = fetch): Caller {
     const e = process.env;
     const sid = e.TWILIO_ACCOUNT_SID?.trim();
     const token = e.TWILIO_AUTH_TOKEN?.trim();
-    const from = e.TWILIO_FROM_NUMBER?.trim();
-    return new Caller(sid && token && from ? { sid, token, from } : null, fetchFn);
+    const from = (e.TWILIO_FROM_NUMBER || e.TWILIO_PHONE_NUMBER)?.trim();
+    const vercel = e.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+    const publicUrl = (e.PUBLIC_URL?.trim() || (vercel ? `https://${vercel}` : "")).replace(/\/+$/, "") || null;
+    return new Caller(sid && token && from ? { sid, token, from } : null, fetchFn, publicUrl && /^https:\/\//.test(publicUrl) ? publicUrl : null);
+  }
+
+  /** What's missing to place calls, for a clear message (empty when calling works). */
+  static missingEnv(): string[] {
+    const e = process.env;
+    return [
+      !e.TWILIO_ACCOUNT_SID?.trim() && "TWILIO_ACCOUNT_SID",
+      !e.TWILIO_AUTH_TOKEN?.trim() && "TWILIO_AUTH_TOKEN",
+      !(e.TWILIO_FROM_NUMBER || e.TWILIO_PHONE_NUMBER)?.trim() && "TWILIO_FROM_NUMBER (or TWILIO_PHONE_NUMBER)",
+    ].filter((x): x is string => !!x);
+  }
+
+  /** Did this webhook request really come from our Twilio account? */
+  verify(url: string, params: Record<string, string>, signature: string | undefined): boolean {
+    return !!this.cfg && validTwilioSignature(this.cfg.token, url, params, signature);
   }
 
   get configured(): boolean {
@@ -31,9 +56,14 @@ export class Caller {
     return `<Response><Say voice="Polly.Joanna">${esc}</Say><Pause length="1"/><Say voice="Polly.Joanna">${esc}</Say></Response>`;
   }
 
-  async call(to: string, message: string): Promise<{ sid: string; status: string }> {
+  async call(to: string, message: string, statusCallback: string | null = null): Promise<{ sid: string; status: string }> {
     if (!this.cfg) throw new Error("Calling isn't connected.");
     const body = new URLSearchParams({ To: to, From: this.cfg.from, Twiml: Caller.twiml(message) });
+    if (statusCallback) {
+      body.set("StatusCallback", statusCallback);
+      body.set("StatusCallbackMethod", "POST");
+      for (const ev of ["initiated", "ringing", "answered", "completed"]) body.append("StatusCallbackEvent", ev);
+    }
     const res = await this.fetchFn(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(this.cfg.sid)}/Calls.json`, {
       method: "POST",
       headers: { Authorization: `Basic ${Buffer.from(`${this.cfg.sid}:${this.cfg.token}`).toString("base64")}`, "Content-Type": "application/x-www-form-urlencoded" },
