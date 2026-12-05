@@ -82,28 +82,54 @@ def propose(
     return a
 
 
-def _set_status(approval_id: int, new: str, allowed_from: tuple[str, ...]) -> db.Approval:
+def _load(s, approval_id: int, business_id: int | None) -> db.Approval:
+    """Fetch an approval. With business_id, one from another business counts as not found."""
+    a = s.get(db.Approval, approval_id)
+    if a is None or (business_id is not None and a.business_id != business_id):
+        raise ApprovalError(f"No approval with id {approval_id}")
+    return a
+
+
+def _set_status(approval_id: int, new: str, allowed_from: tuple[str, ...],
+                business_id: int | None = None) -> db.Approval:
     with db.session() as s:
-        a = s.get(db.Approval, approval_id)
-        if a is None:
-            raise ApprovalError(f"No approval with id {approval_id}")
+        a = _load(s, approval_id, business_id)
         if a.status not in allowed_from:
             raise ApprovalError(f"Approval {approval_id} is {a.status}, can't change it to {new}")
         a.status = new
     return a
 
 
-def approve(approval_id: int) -> db.Approval:
-    """Owner approves. The proposing module's 'approval_approved' handler does the work."""
-    a = _set_status(approval_id, APPROVED, (PENDING,))
+def approve(approval_id: int, business_id: int | None = None) -> db.Approval:
+    """Owner approves. The proposing module's 'approval_approved' handler does the work.
+
+    Pass business_id whenever the id came from outside (a click, the AI): it must belong to that business.
+    """
+    a = _set_status(approval_id, APPROVED, (PENDING,), business_id)
     events.emit("approval_approved", **_event_data(a))
     return a
 
 
-def reject(approval_id: int) -> db.Approval:
-    a = _set_status(approval_id, REJECTED, (PENDING,))
+def reject(approval_id: int, business_id: int | None = None) -> db.Approval:
+    a = _set_status(approval_id, REJECTED, (PENDING,), business_id)
     events.emit("approval_rejected", **_event_data(a))
     return a
+
+
+def approve_all(business_id: int, ids: list[int] | None = None) -> list[db.Approval]:
+    """Approve every pending request of this business (or just these ids). One event per approval."""
+    pending = [a.id for a in list_approvals(business_id)]
+    chosen = pending if ids is None else [i for i in ids if i in pending]
+    return [approve(i, business_id) for i in chosen]
+
+
+def within_limit(business_id: int, approval_id: int) -> bool:
+    """True if this request costs nothing, or no more than the business's auto-approve limit.
+    The AI may only apply requests like that, and only when the owner turned Auto-apply on."""
+    with db.session() as s:
+        a = _load(s, approval_id, business_id)
+        amount = (a.payload or {}).get("amount")
+        return amount is None or 0 <= float(amount) <= _auto_approve_limit(s, business_id)
 
 
 def mark_done(approval_id: int) -> db.Approval:
@@ -118,15 +144,14 @@ def update(
     summary: str | None = None,
     payload: dict[str, Any] | None = None,
     amount: float | None = None,
+    business_id: int | None = None,
 ) -> db.Approval:
     """Owner edits a pending request before deciding (e.g. changes a qty or the email text).
 
     payload keys are merged into the existing payload. Emits "approval_edited".
     """
     with db.session() as s:
-        a = s.get(db.Approval, approval_id)
-        if a is None:
-            raise ApprovalError(f"No approval with id {approval_id}")
+        a = _load(s, approval_id, business_id)
         if a.status != PENDING:
             raise ApprovalError(f"Approval {approval_id} is {a.status}; only pending ones can be edited")
         if summary is not None and summary.strip():
