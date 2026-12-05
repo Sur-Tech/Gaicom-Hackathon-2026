@@ -5,7 +5,7 @@ import {
 } from "../shared/scheduler";
 import type { WorkUnit } from "../shared/pricing";
 import { expandUnits, priceCart } from "../shared/pricing";
-import { DEMO_MENU } from "../shared/menu";
+import { PIZZA_STARTER_MENU } from "../shared/menu";
 
 const T0 = Date.UTC(2026, 11, 4, 23, 0, 0); // fixed clock: deterministic tests
 const cfg = (over: Partial<SchedConfig> = {}): SchedConfig => ({ ...DEFAULT_SCHED_CONFIG, ...over });
@@ -74,12 +74,12 @@ describe("scheduling engine", () => {
   });
 
   it("different pizza sizes bake for different times; ready waits for the longest", () => {
-    const priced = priceCart(DEMO_MENU, [
+    const priced = priceCart(PIZZA_STARTER_MENU, [
       { itemId: "cheese", size: "small", quantity: 1 },
       { itemId: "cheese", size: "xlarge", quantity: 1 },
     ]);
     if (!priced.ok) throw new Error(priced.errors.join());
-    const units = expandUnits(DEMO_MENU, priced.lines);
+    const units = expandUnits(PIZZA_STARTER_MENU, priced.lines);
     expect(units.map((u) => u.bakeMin)).toEqual([8, 11]);
     const s = computeSchedule([order(units, { id: "mix" })], cfg(), T0);
     const p = s.plans.get("mix")!;

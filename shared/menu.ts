@@ -1,4 +1,5 @@
-// DEMO DATA — sample menu for the hackathon. Not Turano's real menu or prices.
+// Menu model for restaurant businesses, plus a pizzeria starter menu that a business can
+// load during setup and then edit. Starter prices are examples, not any real shop's menu.
 // All money is integer cents. All kitchen timings are minutes.
 
 export const SIZES = ["small", "medium", "large", "xlarge"] as const;
@@ -28,6 +29,8 @@ export interface PizzaItem {
   priceCents: Record<Size, number>;
   defaultToppings: string[];
   aliases: string[];
+  /** false = hidden from ordering (sold out / off the menu). */
+  available?: boolean;
 }
 
 export interface SimpleItem {
@@ -40,13 +43,15 @@ export interface SimpleItem {
   /** 0 = does not use the oven. */
   bakeMin: number;
   aliases: string[];
+  available?: boolean;
 }
 
 export type MenuItem = PizzaItem | SimpleItem;
 
 export interface Menu {
+  /** Display name; set from the business name when loaded. */
   restaurant: string;
-  isDemoData: true;
+  isDemoData: boolean;
   taxRate: number;
   sizes: SizeInfo[];
   crusts: CrustInfo[];
@@ -65,8 +70,8 @@ export const MAX_TOPPINGS_PER_PIZZA = 8;
 export const MAX_QTY_PER_LINE = 20;
 export const MAX_LINES_PER_ORDER = 25;
 
-export const DEMO_MENU: Menu = {
-  restaurant: "Turano's Pizza Kitchen",
+export const PIZZA_STARTER_MENU: Menu = {
+  restaurant: "",
   isDemoData: true,
   taxRate: 0.06625,
   sizes: [
@@ -125,7 +130,7 @@ export const DEMO_MENU: Menu = {
       defaultToppings: ["tomatoes", "basil"], aliases: ["marg", "margarita"],
     },
     {
-      kind: "pizza", id: "supreme", name: "Turano's Supreme",
+      kind: "pizza", id: "supreme", name: "House Supreme",
       description: "Pepperoni, sausage, mushrooms, onions, green peppers, black olives.",
       priceCents: { small: 1550, medium: 1900, large: 2350, xlarge: 2750 },
       defaultToppings: ["pepperoni", "sausage", "mushrooms", "onions", "green_peppers", "black_olives"],

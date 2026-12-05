@@ -1,17 +1,18 @@
-// The one order service. Website checkout, the phone agent and the kitchen display all
-// create, read, update and schedule orders through this class.
+// Restaurant pack: the order service for ONE restaurant business. Online ordering, the AI
+// phone receptionist and the kitchen display all create, read, update and schedule that
+// business's orders through its instance. Every query is filtered by this.bid.
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
-import { loadMenu, getSetting, setSetting, tx, type DB } from "./db";
-import type { Menu } from "../shared/menu";
-import { cleanText, expandUnits, priceCart, type CartLineInput, type PricedLine } from "../shared/pricing";
+import { getSetting, setSetting, tx, type DB } from "../db";
+import type { Menu } from "../../shared/menu";
+import { cleanText, expandUnits, priceCart, type CartLineInput, type PricedLine } from "../../shared/pricing";
 import {
   DEFAULT_SCHED_CONFIG, MIN, ceilToMinute, computeSchedule, prepMinutes, quoteNewOrder,
   type SchedConfig, type SchedOrder, type Schedule,
-} from "../shared/scheduler";
+} from "../../shared/scheduler";
 import type {
   CreateOrderInput, KitchenBoard, KitchenConfigDTO, KitchenOrder, OrderLine, OrderStatus, PublicOrder, QuoteInfo, QuoteResponse,
-} from "../shared/types";
+} from "../../shared/types";
 
 export class ServiceError extends Error {
   constructor(public status: number, message: string, public details?: unknown) {
@@ -68,10 +69,9 @@ function stableHash(value: unknown): string {
 export class OrderService {
   /** "changed" (orderIds: string[]) after any order or schedule change. */
   readonly events = new EventEmitter();
-  private menu: Menu;
+  private menuCache: Menu | null = null;
 
-  constructor(private db: DB, private clock: () => number = Date.now) {
-    this.menu = loadMenu(db);
+  constructor(private db: DB, readonly bid: string, private clock: () => number = Date.now) {
     this.events.setMaxListeners(0);
   }
 
@@ -79,14 +79,36 @@ export class OrderService {
     return this.clock();
   }
 
+  /** The menu customers can order from (available items only), or null if not set up. */
+  getMenuOrNull(): Menu | null {
+    if (!this.menuCache) {
+      const full = getSetting<Menu>(this.db, this.bid, "menu");
+      if (!full) return null;
+      const biz = this.db.prepare("SELECT name, is_demo FROM businesses WHERE id = ?").get(this.bid) as { name: string; is_demo: number };
+      this.menuCache = { ...full, restaurant: biz.name, isDemoData: !!biz.is_demo, items: full.items.filter((i) => i.available !== false) };
+    }
+    return this.menuCache;
+  }
+
   getMenu(): Menu {
-    return this.menu;
+    const m = this.getMenuOrNull();
+    if (!m) throw new ServiceError(409, "This restaurant hasn't set up its menu yet.");
+    return m;
+  }
+
+  private get menu(): Menu {
+    return this.getMenu();
+  }
+
+  /** Call after the menu changes. */
+  invalidateMenu(): void {
+    this.menuCache = null;
   }
 
   // ---------- kitchen configuration ----------
 
   getKitchenConfig(): KitchenConfigDTO {
-    return { ...DEFAULT_KITCHEN, ...(getSetting<Partial<KitchenConfigDTO>>(this.db, "kitchen") ?? {}) };
+    return { ...DEFAULT_KITCHEN, ...(getSetting<Partial<KitchenConfigDTO>>(this.db, this.bid, "kitchen") ?? {}) };
   }
 
   setKitchenConfig(patch: Partial<KitchenConfigDTO>): KitchenConfigDTO {
@@ -96,7 +118,7 @@ export class OrderService {
     if (!intIn(next.ovenSlots, 0, 24)) throw new ServiceError(400, "Oven slots must be a whole number from 0 to 24.");
     if (!(next.finishMin >= 0 && next.finishMin <= 10)) throw new ServiceError(400, "Finish time must be 0–10 minutes.");
     if (!(next.promiseBufferMin >= 0 && next.promiseBufferMin <= 15)) throw new ServiceError(400, "Promise buffer must be 0–15 minutes.");
-    setSetting(this.db, "kitchen", next);
+    setSetting(this.db, this.bid, "kitchen", next);
     console.info(`[kitchen] config updated: ${next.workers} cooks, ${next.ovenSlots} oven slots`);
     this.recompute("config");
     return next;
@@ -108,10 +130,10 @@ export class OrderService {
     const rows = this.db
       .prepare(
         `SELECT base_prep_min AS b, actual_prep_min AS a FROM orders
-         WHERE actual_prep_min IS NOT NULL AND base_prep_min > 0 AND started_at >= ?
+         WHERE business_id = ? AND actual_prep_min IS NOT NULL AND base_prep_min > 0 AND started_at >= ?
          ORDER BY started_at DESC LIMIT 10`,
       )
-      .all(since) as { a: number; b: number }[];
+      .all(this.bid, since) as { a: number; b: number }[];
     if (rows.length < 3) return { factor: 1, samples: rows.length };
     const ratios = rows.map((r) => Math.min(2.5, Math.max(0.5, r.a / r.b))).sort((x, y) => x - y);
     const mid = Math.floor(ratios.length / 2);
@@ -131,7 +153,7 @@ export class OrderService {
   // ---------- reading ----------
 
   private row(id: string): OrderRow | undefined {
-    return this.db.prepare("SELECT * FROM orders WHERE id = ?").get(id) as OrderRow | undefined;
+    return this.db.prepare("SELECT * FROM orders WHERE id = ? AND business_id = ?").get(id, this.bid) as OrderRow | undefined;
   }
 
   private items(orderIds: string[]): Map<string, OrderLine[]> {
@@ -186,14 +208,14 @@ export class OrderService {
   }
 
   getOrderByCall(callId: string): PublicOrder | null {
-    const r = this.db.prepare("SELECT * FROM orders WHERE call_id = ? ORDER BY created_at DESC LIMIT 1").get(callId) as OrderRow | undefined;
+    const r = this.db.prepare("SELECT * FROM orders WHERE business_id = ? AND call_id = ? ORDER BY created_at DESC LIMIT 1").get(this.bid, callId) as OrderRow | undefined;
     return r ? this.toPublic(r, this.items([r.id]).get(r.id) ?? [], this.etaRevisions([r.id]).get(r.id) ?? []) : null;
   }
 
   private activeRows(): OrderRow[] {
     return this.db
-      .prepare("SELECT * FROM orders WHERE status IN ('confirmed','scheduled','preparing','baking') ORDER BY created_at, id")
-      .all() as unknown as OrderRow[];
+      .prepare("SELECT * FROM orders WHERE business_id = ? AND status IN ('confirmed','scheduled','preparing','baking') ORDER BY created_at, id")
+      .all(this.bid) as unknown as OrderRow[];
   }
 
   private toSchedOrders(rows: OrderRow[]): SchedOrder[] {
@@ -236,7 +258,7 @@ export class OrderService {
 
     const result = tx(this.db, () => {
       // Duplicate submission (double click, network retry, call retry): return the original.
-      const existing = this.db.prepare("SELECT * FROM orders WHERE idempotency_key = ?").get(key) as OrderRow | undefined;
+      const existing = this.db.prepare("SELECT * FROM orders WHERE business_id = ? AND idempotency_key = ?").get(this.bid, key) as OrderRow | undefined;
       if (existing) {
         if (existing.payload_hash !== payloadHash) throw new ServiceError(409, "This order was already submitted with different details.");
         return { row: existing, created: false };
@@ -251,30 +273,30 @@ export class OrderService {
       const q = quoteNewOrder(this.toSchedOrders(this.activeRows()), units, this.schedConfig(), now, this.quoteOptions(), id);
       if (!q.ok) throw new ServiceError(503, q.reason);
 
-      const { n } = this.db.prepare("SELECT COALESCE(MAX(number), 100) + 1 AS n FROM orders").get() as { n: number };
-      let customerId: number | null = null;
+      const { n } = this.db.prepare("SELECT COALESCE(MAX(number), 100) + 1 AS n FROM orders WHERE business_id = ?").get(this.bid) as { n: number };
+      let customerId: string | null = null;
       if (phone) {
         this.db
           .prepare(
-            `INSERT INTO customers (phone, name, created_at, last_order_at) VALUES (?, ?, ?, ?)
-             ON CONFLICT(phone) DO UPDATE SET name = excluded.name, last_order_at = excluded.last_order_at`,
+            `INSERT INTO customers (id, business_id, phone, name, source, created_at, updated_at, last_activity_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(business_id, phone) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at, last_activity_at = excluded.last_activity_at`,
           )
-          .run(phone, customerName, now, now);
+          .run(crypto.randomUUID(), this.bid, phone, customerName, input.source === "phone" ? "phone" : "web_order", now, now, now);
         if (input.smsOptIn === true) {
-          // Promotional texts only with explicit consent, recorded with a timestamp.
-          this.db.prepare("UPDATE customers SET sms_opt_in = 1, opt_in_at = ?, opted_out_at = NULL WHERE phone = ?").run(now, phone);
+          // Promotional messages only with explicit consent, recorded with a timestamp.
+          this.db.prepare("UPDATE customers SET marketing_opt_in = 1, opt_in_at = ?, opted_out_at = NULL WHERE business_id = ? AND phone = ?").run(now, this.bid, phone);
         }
-        customerId = (this.db.prepare("SELECT id FROM customers WHERE phone = ?").get(phone) as { id: number }).id;
+        customerId = (this.db.prepare("SELECT id FROM customers WHERE business_id = ? AND phone = ?").get(this.bid, phone) as { id: string }).id;
       }
 
       this.db
         .prepare(
-          `INSERT INTO orders (id, number, idempotency_key, payload_hash, source, call_id, customer_id, customer_name, phone, notes,
+          `INSERT INTO orders (id, business_id, number, idempotency_key, payload_hash, source, call_id, customer_id, customer_name, phone, notes,
              status, subtotal_cents, tax_cents, total_cents, created_at, promised_at, quoted_at, quote_mode, base_prep_min, access_token)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
-          id, n, key, payloadHash, input.source, input.callId ?? null, customerId, customerName, phone, notes,
+          id, this.bid, n, key, payloadHash, input.source, input.callId ?? null, customerId, customerName, phone, notes,
           priced.subtotalCents, priced.taxCents, priced.totalCents, now, q.promisedAt, q.promisedAt, q.mode,
           prepMinutes(units, { ...DEFAULT_SCHED_CONFIG, paceFactor: 1 }).minutes, crypto.randomBytes(18).toString("base64url"),
         );
@@ -289,6 +311,9 @@ export class OrderService {
       this.event(id, now, "created", null, "confirmed", input.source, { promisedAt: q.promisedAt, waitMin: q.waitMin, mode: q.mode, confidence: q.confidence, rangeMaxAt: q.rangeMaxAt });
       this.db.prepare("UPDATE orders SET status = 'scheduled' WHERE id = ?").run(id);
       this.event(id, now, "status", "confirmed", "scheduled", "scheduler", null);
+      this.db
+        .prepare("INSERT INTO activity (business_id, actor, kind, summary, link, created_at) VALUES (?, ?, 'order', ?, '/app/kitchen', ?)")
+        .run(this.bid, input.source === "phone" ? "AI receptionist" : "Online ordering", `Order #${n} from ${customerName} — ${(priced.totalCents / 100).toFixed(2)} USD`, now);
       console.info(`[orders] #${n} created via ${input.source}: ${priced.lines.length} line(s), ${(priced.totalCents / 100).toFixed(2)} USD, promised in ${q.waitMin} min (${q.mode})`);
       return { row: this.row(id)!, created: true };
     });
@@ -436,10 +461,10 @@ export class OrderService {
     const now = this.now();
     const cfg = this.schedConfig();
     const active = this.activeRows();
-    const ready = this.db.prepare("SELECT * FROM orders WHERE status = 'ready' ORDER BY ready_at").all() as unknown as OrderRow[];
+    const ready = this.db.prepare("SELECT * FROM orders WHERE business_id = ? AND status = 'ready' ORDER BY ready_at").all(this.bid) as unknown as OrderRow[];
     const recent = this.db
-      .prepare("SELECT * FROM orders WHERE status IN ('completed','cancelled') AND COALESCE(completed_at, cancelled_at) >= ? ORDER BY COALESCE(completed_at, cancelled_at) DESC LIMIT 12")
-      .all(now - 3 * 60 * MIN) as unknown as OrderRow[];
+      .prepare("SELECT * FROM orders WHERE business_id = ? AND status IN ('completed','cancelled') AND COALESCE(completed_at, cancelled_at) >= ? ORDER BY COALESCE(completed_at, cancelled_at) DESC LIMIT 12")
+      .all(this.bid, now - 3 * 60 * MIN) as unknown as OrderRow[];
     const all = [...active, ...ready, ...recent];
     const lines = this.items(all.map((r) => r.id));
     const revisions = this.etaRevisions(all.map((r) => r.id));
@@ -464,7 +489,7 @@ export class OrderService {
     };
 
     const activeOrders = active.map(toKitchen).sort((a, b) => (a.plan?.sequence ?? 1e9) - (b.plan?.sequence ?? 1e9));
-    const probe = this.quote([{ itemId: "cheese", size: "large", quantity: 1 }]);
+    const probe = this.quote(this.probeLines());
     const pace = this.pace();
     return {
       now,
@@ -480,12 +505,21 @@ export class OrderService {
     };
   }
 
+  /** A typical single item, used for "what would a new order be quoted right now". */
+  probeLines(): CartLineInput[] {
+    const menu = this.getMenuOrNull();
+    const pizza = menu?.items.find((i) => i.kind === "pizza");
+    if (pizza) return [{ itemId: pizza.id, size: "large", quantity: 1 }];
+    const any = menu?.items[0];
+    return any ? [{ itemId: any.id, quantity: 1 }] : [];
+  }
+
   // ---------- analytics (stored data only) ----------
 
   ordersBetween(from: number, to: number) {
     const rows = this.db
-      .prepare("SELECT * FROM orders WHERE created_at >= ? AND created_at < ? ORDER BY created_at")
-      .all(from, to) as unknown as OrderRow[];
+      .prepare("SELECT * FROM orders WHERE business_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at")
+      .all(this.bid, from, to) as unknown as OrderRow[];
     const lines = this.items(rows.map((r) => r.id));
     return rows.map((r) => ({ row: r, lines: lines.get(r.id) ?? [] }));
   }

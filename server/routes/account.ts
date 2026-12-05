@@ -1,0 +1,207 @@
+// Accounts, businesses, onboarding, the tool library, team, dashboard and the AI assistant.
+import type { FastifyInstance, FastifyReply } from "fastify";
+import { z } from "zod";
+import type { Services } from "../services";
+import type { Assistant } from "../ai/assistant";
+import { SESSION_COOKIE, SESSION_TTL_MS, AuthError } from "../auth";
+import { BUSINESS_CATEGORIES, ROLES, TIMEZONES, WEEKDAYS } from "../../shared/platform";
+import type { MeResponse } from "../../shared/platformTypes";
+import { ctx, currentUser, HttpError, limiter, optText, parse, requireRole, requireTool } from "../http";
+import { buildDashboard, briefingFacts } from "../insights";
+import { writeBriefing } from "../ai/writers";
+
+const dayHours = z.object({ open: z.string().max(5), close: z.string().max(5) }).nullable();
+const hoursSchema = z.object(Object.fromEntries(WEEKDAYS.map((d) => [d, dayHours])) as Record<(typeof WEEKDAYS)[number], typeof dayHours>);
+const businessFields = {
+  name: z.string().trim().min(1).max(80),
+  categories: z.array(z.string().max(30)).max(BUSINESS_CATEGORIES.length).optional(),
+  size: optText(40),
+  description: optText(1000),
+  services: optText(2000),
+  address: optText(200),
+  city: optText(100),
+  timezone: z.enum(TIMEZONES as [string, ...string[]]).optional(),
+  phone: optText(30),
+  email: optText(120),
+  website: optText(200),
+  hours: hoursSchema.optional(),
+};
+const businessBody = z.object(businessFields);
+const businessPatch = z.object(businessFields).partial();
+
+export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assistant, opts: { secureCookies: boolean }) {
+  const authLimit = limiter(10, 10 * 60_000);
+  const aiLimit = limiter(30, 60_000);
+
+  const setSession = (reply: FastifyReply, userId: string) => {
+    reply.setCookie(SESSION_COOKIE, s.auth.createSession(userId), {
+      httpOnly: true, sameSite: "lax", secure: opts.secureCookies, path: "/", maxAge: Math.floor(SESSION_TTL_MS / 1000),
+    });
+  };
+
+  const me = (userId: string | null): MeResponse => {
+    const user = userId ? (s.db.prepare("SELECT id, email, name FROM users WHERE id = ?").get(userId) as MeResponse["user"] | undefined) : null;
+    return { user: user ?? null, businesses: user ? s.platform.businessesForUser(user.id) : [], aiAvailable: s.ai.available };
+  };
+
+  // ---------- accounts ----------
+
+  app.get("/api/auth/me", async (req) => me(req.user?.id ?? null));
+
+  app.post("/api/auth/register", async (req, reply) => {
+    authLimit(req, "register");
+    const body = parse(
+      z.object({
+        name: z.string().trim().min(1).max(80),
+        email: z.string().trim().email().max(120),
+        password: z.string().min(1).max(200),
+        business: businessBody.optional(),
+      }),
+      req.body,
+    );
+    const user = s.auth.createUser(body);
+    const business = body.business ? s.platform.createBusiness(user.id, body.business) : null;
+    setSession(reply, user.id);
+    console.info(`[auth] new account ${user.id.slice(0, 8)}${business ? ` with ${business.slug}` : ""}`);
+    return reply.status(201).send({ ...me(user.id), createdBusinessId: business?.id ?? null });
+  });
+
+  app.post("/api/auth/login", async (req, reply) => {
+    const body = parse(z.object({ email: z.string().max(120), password: z.string().max(200) }), req.body);
+    authLimit(req, body.email.toLowerCase());
+    const user = s.auth.checkCredentials(body.email, body.password);
+    if (!user) {
+      console.warn(`[auth] failed sign-in from ${req.ip}`);
+      throw new AuthError(401, "That email and password don't match.");
+    }
+    setSession(reply, user.id);
+    return me(user.id);
+  });
+
+  app.post("/api/auth/logout", async (req, reply) => {
+    s.auth.endSession(req.cookies[SESSION_COOKIE]);
+    reply.clearCookie(SESSION_COOKIE, { path: "/" });
+    return me(null);
+  });
+
+  app.post("/api/businesses", async (req, reply) => {
+    const user = currentUser(req);
+    const body = parse(businessBody, req.body);
+    if (s.platform.businessesForUser(user.id).length >= 20) throw new HttpError(400, "You can have up to 20 businesses.");
+    const b = s.platform.createBusiness(user.id, body);
+    return reply.status(201).send(b);
+  });
+
+  // ---------- one business (membership checked in the /api/b/:bid preHandler) ----------
+
+  app.get("/api/b/:bid", async (req) => {
+    const c = ctx(req);
+    return { business: c.business, role: c.role, tools: s.platform.toolStatuses(c.business.id), aiAvailable: s.ai.available };
+  });
+
+  app.put("/api/b/:bid/profile", async (req) => {
+    requireRole(req, "manager");
+    const c = ctx(req);
+    const b = s.platform.updateBusiness(c.business.id, parse(businessPatch, req.body));
+    s.platform.logActivity(b.id, c.user.name, "business", "Updated the business profile");
+    return b;
+  });
+
+  app.post("/api/b/:bid/onboarding", async (req) => {
+    requireRole(req, "manager");
+    const c = ctx(req);
+    const body = parse(
+      z.object({
+        step: z.enum(["categories", "tools", "setup", "done"]),
+        categories: z.array(z.string().max(30)).max(BUSINESS_CATEGORIES.length).optional(),
+        toolIds: z.array(z.string().max(40)).max(60).optional(),
+      }),
+      req.body,
+    );
+    const bid = c.business.id;
+    if (body.categories) {
+      if (!body.categories.length) throw new HttpError(400, "Pick at least one business type.");
+      s.platform.updateBusiness(bid, { categories: body.categories });
+    }
+    if (body.toolIds) s.platform.chooseTools(bid, body.toolIds, c.user.name);
+    s.platform.setOnboarding(bid, body.step);
+    return { business: s.platform.getBusiness(bid), tools: s.platform.toolStatuses(bid) };
+  });
+
+  // ---------- tool library ----------
+
+  app.get("/api/b/:bid/tools", async (req) => s.platform.toolStatuses(ctx(req).business.id));
+
+  app.post<{ Params: { bid: string; toolId: string } }>("/api/b/:bid/tools/:toolId/enable", async (req) => {
+    requireRole(req, "manager");
+    const c = ctx(req);
+    return s.platform.enableTool(c.business.id, req.params.toolId, c.user.name);
+  });
+
+  app.post<{ Params: { bid: string; toolId: string } }>("/api/b/:bid/tools/:toolId/disable", async (req) => {
+    requireRole(req, "manager");
+    const c = ctx(req);
+    s.platform.disableTool(c.business.id, req.params.toolId, c.user.name);
+    return s.platform.toolStatuses(c.business.id).find((t) => t.id === req.params.toolId) ?? null;
+  });
+
+  app.put<{ Params: { bid: string; toolId: string } }>("/api/b/:bid/tools/:toolId/config", async (req) => {
+    requireRole(req, "manager");
+    const body = parse(z.record(z.string().max(40), z.union([z.string().max(4000), z.number(), z.boolean(), z.null()])), req.body);
+    return s.platform.configureTool(ctx(req).business.id, req.params.toolId, body);
+  });
+
+  app.put("/api/b/:bid/tools-order", async (req) => {
+    requireRole(req, "manager");
+    const { ids } = parse(z.object({ ids: z.array(z.string().max(40)).max(60) }), req.body);
+    s.platform.reorderTools(ctx(req).business.id, ids);
+    return s.platform.toolStatuses(ctx(req).business.id);
+  });
+
+  // ---------- team ----------
+
+  app.get("/api/b/:bid/team", async (req) => s.platform.team(ctx(req).business.id));
+
+  app.post("/api/b/:bid/team", async (req) => {
+    requireRole(req, "owner");
+    const body = parse(z.object({ email: z.string().trim().max(120), role: z.enum(ROLES) }), req.body);
+    s.platform.addMember(ctx(req).business.id, body.email, body.role);
+    return s.platform.team(ctx(req).business.id);
+  });
+
+  app.delete<{ Params: { bid: string; userId: string } }>("/api/b/:bid/team/:userId", async (req) => {
+    requireRole(req, "owner");
+    s.platform.removeMember(ctx(req).business.id, req.params.userId);
+    return s.platform.team(ctx(req).business.id);
+  });
+
+  // ---------- dashboard, notifications, activity ----------
+
+  app.get("/api/b/:bid/dashboard", async (req) => {
+    const c = ctx(req);
+    return { ...buildDashboard(s, c.business.id, c.user.name), tools: s.platform.toolStatuses(c.business.id) };
+  });
+
+  app.post("/api/b/:bid/briefing", async (req) => {
+    requireTool(s, req, "daily_briefing");
+    aiLimit(req, "briefing");
+    const c = ctx(req);
+    return { text: await writeBriefing(s.ai, c.business, briefingFacts(s, c.business.id)) };
+  });
+
+  app.get("/api/b/:bid/notifications", async (req) => s.platform.notifications(ctx(req).business.id, 30));
+  app.post("/api/b/:bid/notifications/read", async (req) => {
+    s.platform.markNotificationsRead(ctx(req).business.id);
+    return { ok: true };
+  });
+  app.get("/api/b/:bid/activity", async (req) => s.platform.activity(ctx(req).business.id, 50));
+
+  // ---------- central AI assistant ----------
+
+  app.post("/api/b/:bid/assistant", async (req) => {
+    aiLimit(req, "assistant");
+    const c = ctx(req);
+    const body = parse(z.object({ sessionId: z.string().max(80).nullish(), text: z.string().min(1).max(4000) }), req.body);
+    return assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text);
+  });
+}

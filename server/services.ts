@@ -1,0 +1,94 @@
+// Wires the platform's services together. Routes, agents and the seed script get
+// everything through one Services object, and per-business services are always created
+// for an explicit business id.
+import { EventEmitter } from "node:events";
+import type { DB } from "./db";
+import { Auth } from "./auth";
+import { Platform } from "./platform";
+import { Workspace } from "./workspace";
+import { DocumentStore } from "./documents";
+import { AI } from "./ai/client";
+import { OrderService } from "./restaurant/orders";
+import { getSetting } from "./db";
+
+export interface ServicesOptions {
+  db: DB;
+  ai: AI;
+  uploadsDir: string;
+  clock?: () => number;
+}
+
+export class Services {
+  readonly db: DB;
+  readonly ai: AI;
+  readonly auth: Auth;
+  readonly platform: Platform;
+  readonly docs: DocumentStore;
+  readonly clock: () => number;
+  /** "orders" (businessId, orderIds) whenever any restaurant's orders or plan change. */
+  readonly events = new EventEmitter();
+  private orderServices = new Map<string, OrderService>();
+
+  constructor(opts: ServicesOptions) {
+    this.db = opts.db;
+    this.ai = opts.ai;
+    this.clock = opts.clock ?? Date.now;
+    this.events.setMaxListeners(0);
+    this.auth = new Auth(this.db, this.clock);
+    this.platform = new Platform(this.db, this.clock, () => this.ai.available);
+    this.docs = new DocumentStore(this.db, opts.uploadsDir, this.ai, this.clock);
+    this.platform.hooks = {
+      toolIssues: (bid, toolId) => {
+        if (toolId === "online_ordering" || toolId === "menu") {
+          if (!getSetting(this.db, bid, "menu")) return ["Set up your menu in the Menu Manager (you can start from the pizzeria template)."];
+        }
+        if (toolId === "online_ordering" && !this.platform.isEnabled(bid, "kitchen_display")) {
+          return ["Turn on Kitchen Display & Scheduling — it calculates the ready times customers see."];
+        }
+        if (toolId === "ai_receptionist" || toolId === "web_chat") {
+          const cfg = this.platform.toolConfig(bid, "appointments");
+          if (this.platform.isEnabled(bid, "appointments") && !String(cfg.services ?? "").trim()) {
+            return ["List your bookable services in Appointments & Bookings so the AI can book them."];
+          }
+        }
+        return [];
+      },
+      onToolConfigured: (bid, toolId, config) => {
+        if (toolId === "kitchen_display") {
+          const workers = Number(config.workers);
+          const ovenSlots = Number(config.ovenSlots);
+          if (Number.isInteger(workers) && Number.isInteger(ovenSlots)) this.orders(bid).setKitchenConfig({ workers, ovenSlots });
+        }
+      },
+    };
+  }
+
+  workspace(businessId: string): Workspace {
+    return new Workspace(this.db, businessId, this.clock);
+  }
+
+  /** The restaurant order service for one business (cached; emits on the shared bus). */
+  orders(businessId: string): OrderService {
+    let s = this.orderServices.get(businessId);
+    if (!s) {
+      s = new OrderService(this.db, businessId, this.clock);
+      s.events.on("changed", (ids: string[]) => this.events.emit("orders", businessId, ids));
+      this.orderServices.set(businessId, s);
+    }
+    return s;
+  }
+
+  /** Re-plan every restaurant with an active kitchen (time passing changes the plan). */
+  tickKitchens(): void {
+    const rows = this.db
+      .prepare("SELECT DISTINCT business_id FROM orders WHERE status IN ('confirmed','scheduled','preparing','baking')")
+      .all() as { business_id: string }[];
+    for (const r of rows) {
+      try {
+        this.orders(r.business_id).recompute("tick");
+      } catch (err) {
+        console.error(`[scheduler] recompute failed for ${r.business_id.slice(0, 8)}:`, err);
+      }
+    }
+  }
+}
