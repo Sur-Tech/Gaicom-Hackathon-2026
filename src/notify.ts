@@ -4,7 +4,7 @@ export interface NotifyPrefs { sound: boolean; events: Record<AlertType, boolean
 
 const KEY = "amicable.notify";
 export const ALERT_LABELS: Record<AlertType, string> = {
-  order: "New order", late: "Order waiting too long", stock: "Item running out", message: "New customer message", amicable: "Amicable finished a long task",
+  order: "New order or booking", late: "Order waiting too long", stock: "Item running out", message: "New customer message", amicable: "Amicable finished a long task",
 };
 const DEFAULTS: NotifyPrefs = { sound: true, events: { order: true, late: true, stock: true, message: true, amicable: true } };
 

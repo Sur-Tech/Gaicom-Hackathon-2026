@@ -15,6 +15,11 @@ export function alertsSince(db: DB, bid: string, since: number, now: number): Al
     .all(bid, since) as { number: number; customer_name: string; total_cents: number; source: string; created_at: number }[];
   for (const o of orders) out.push({ key: `order:${o.number}`, type: "order", title: `New order #${o.number}`, body: `${o.customer_name} · ${formatCents(o.total_cents)}${o.source === "phone" ? " · phone" : ""}`, link: "/app/kitchen", at: o.created_at });
 
+  // Appointment-based businesses: a booking from the website chat or phone is their "new order".
+  const bookings = db.prepare("SELECT id, customer_name, service, source, created_at FROM appointments WHERE business_id = ? AND created_at > ? AND source != 'assistant' ORDER BY created_at LIMIT 20")
+    .all(bid, since) as { id: string; customer_name: string; service: string; source: string; created_at: number }[];
+  for (const a of bookings) out.push({ key: `booking:${a.id}`, type: "order", title: `New booking: ${a.service}`, body: `${a.customer_name}${a.source === "receptionist" ? " · phone" : a.source === "chat" ? " · website chat" : ""}`, link: "/app/appointments", at: a.created_at });
+
   const late = db.prepare(`SELECT number, customer_name, late_by_min, created_at FROM orders WHERE business_id = ? AND status IN ('confirmed','scheduled','preparing','baking')
     AND (late_by_min >= ? OR (status IN ('confirmed','scheduled') AND created_at < ?)) ORDER BY created_at LIMIT 10`)
     .all(bid, LATE_MIN, now - 25 * 60_000) as { number: number; customer_name: string; late_by_min: number | null; created_at: number }[];
