@@ -25,6 +25,8 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
+from amicable_api import Amicable, AmicableError
+
 # --- settings you can change -------------------------------------------------------------
 
 MODEL = "gemini-4-live"          # free-tier Live model; "gemini-3.1-flash-live-preview" also works (legacy)
@@ -52,6 +54,50 @@ CHUNK = 1024                     # frames per mic read (~64 ms)
 
 SHOW_LEVELS = "--levels" in sys.argv
 
+# --- calendar tools (Amicable Appointments) ------------------------------------------------
+
+CALENDAR_TOOLS = [{"function_declarations": [
+    {
+        "name": "book_appointment",
+        "description": "Put a meeting or appointment on the owner's Amicable Appointments calendar. "
+                       "Call it as soon as you know who, what, the date and the start time.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "who": {"type": "string", "description": "Person it's with, e.g. 'Griffin'."},
+                "what": {"type": "string", "description": "Short title, e.g. 'Meeting' or 'Haircut'."},
+                "date": {"type": "string", "description": "YYYY-MM-DD, worked out from today's date."},
+                "time": {"type": "string", "description": "Start time, 24-hour HH:MM, e.g. '16:00' for 4 pm."},
+                "duration_minutes": {"type": "integer", "description": "Length in minutes. Default 60."},
+                "notes": {"type": "string", "description": "Anything else the owner said about it."},
+            },
+            "required": ["who", "what", "date", "time"],
+        },
+    },
+    {
+        "name": "list_appointments",
+        "description": "What's on the owner's Amicable Appointments calendar for one day.",
+        "parameters": {
+            "type": "object",
+            "properties": {"date": {"type": "string", "description": "YYYY-MM-DD"}},
+            "required": ["date"],
+        },
+    },
+]}]
+
+
+def calendar_prompt(cal: Amicable) -> str:
+    now = cal.now()
+    return (
+        f"\n\nYou can manage the Appointments calendar of {cal.business_name} in the Amicable app. "
+        f"Right now it is {now:%A %B %-d, %Y, %-I:%M %p} ({cal.tz.key}). "
+        "Work out dates like 'tomorrow' or 'next Friday' from that. "
+        "When the user asks to schedule, book or add something to the calendar, call book_appointment "
+        "right away (default 60 minutes); only ask a question if the day or time is missing. "
+        "Never say it's booked unless book_appointment returned ok: true. If it returns an error, say "
+        "what went wrong in plain words. After booking, confirm the day and time back briefly."
+    )
+
 load_dotenv(Path(__file__).with_name(".env"))
 
 
@@ -71,6 +117,8 @@ class VoiceChat:
         self.speaking_until = 0.0     # time.monotonic() until which the bot counts as talking
         self.held: list[bytes] = []   # loud chunks held back while deciding if it's a barge-in
         self.barged_in = False
+        self.calendar: Amicable | None = None
+        self.tool_tasks: set[asyncio.Task] = set()   # keep refs so tasks aren't garbage-collected
 
     def bot_speaking(self) -> bool:
         return not self.speaker_queue.empty() or time.monotonic() < self.speaking_until
@@ -121,6 +169,11 @@ class VoiceChat:
         """Queue Gemini's spoken audio; on interruption, drop whatever hasn't played yet."""
         while True:  # session.receive() ends after each turn, so call it again for the next one
             async for response in session.receive():
+                if response.tool_call:
+                    task = asyncio.create_task(self.answer_tool_calls(session, response.tool_call.function_calls or []))
+                    self.tool_tasks.add(task)
+                    task.add_done_callback(self.tool_tasks.discard)
+                    continue
                 content = response.server_content
                 if content is None:
                     continue
@@ -133,6 +186,33 @@ class VoiceChat:
                     for part in content.model_turn.parts or []:
                         if part.inline_data and part.inline_data.data:
                             self.speaker_queue.put_nowait(part.inline_data.data)
+
+    def run_tool(self, name: str, args: dict) -> dict:
+        """Do what Gemini asked on the real calendar. Errors go back to Gemini to say out loud."""
+        if self.calendar is None:
+            return {"ok": False, "error": "The calendar isn't connected. Add your Amicable login to voice/.env."}
+        try:
+            if name == "book_appointment":
+                booked = self.calendar.book(
+                    who=args["who"], what=args.get("what") or "Meeting", date=args["date"], time=args["time"],
+                    duration_minutes=int(args.get("duration_minutes") or 60), notes=args.get("notes") or "")
+                print(f"\n[calendar] Booked: {booked['what']} with {booked['who']}, {booked['starts']}")
+                return {"ok": True, "booked": booked}
+            if name == "list_appointments":
+                return {"ok": True, "appointments": self.calendar.on_date(args["date"])}
+            return {"ok": False, "error": f"Unknown tool {name}"}
+        except AmicableError as e:
+            print(f"\n[calendar] {name} failed: {e}")
+            return {"ok": False, "error": str(e)}
+        except (KeyError, ValueError, TypeError) as e:
+            return {"ok": False, "error": f"Missing or bad detail: {e}"}
+
+    async def answer_tool_calls(self, session, calls) -> None:
+        responses = []
+        for fc in calls:
+            result = await asyncio.to_thread(self.run_tool, fc.name, dict(fc.args or {}))
+            responses.append(types.FunctionResponse(id=fc.id, name=fc.name, response=result))
+        await session.send_tool_response(function_responses=responses)
 
     async def play(self) -> None:
         """Play queued audio through the speakers."""
@@ -149,10 +229,24 @@ class VoiceChat:
         if not api_key or api_key == "paste-your-key-here":
             sys.exit("No GEMINI_API_KEY found. Put your key in voice/.env (see voice/README.md).")
 
+        system = SYSTEM_PROMPT
+        self.calendar = Amicable.from_env()
+        if self.calendar is None:
+            print("Calendar: off (add AMICABLE_EMAIL and AMICABLE_PASSWORD to voice/.env to turn it on).")
+        else:
+            try:
+                await asyncio.to_thread(self.calendar.connect)
+                system += calendar_prompt(self.calendar)
+                print(f"Calendar: on, booking into {self.calendar.business_name} ({self.calendar.tz.key}).")
+            except AmicableError as e:
+                print(f"Calendar: off ({e}).")
+                self.calendar = None
+
         client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
         config = types.LiveConnectConfig(
             response_modalities=["AUDIO"],
-            system_instruction=SYSTEM_PROMPT,
+            system_instruction=system,
+            tools=CALENDAR_TOOLS if self.calendar else None,
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=VOICE))),
