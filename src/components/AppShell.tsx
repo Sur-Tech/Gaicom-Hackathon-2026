@@ -66,7 +66,7 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
       title: "Customers",
       items: [
         { to: "/app/inbox", label: "Inbox", icon: "Inbox", show: any("inbox", "web_chat", "ai_receptionist"), count: needsReply },
-        { to: "/app/receptionist", label: "AI Receptionist", icon: "Phone", show: any("ai_receptionist", "web_chat") },
+        // Calls and emails go through Amicable now (just ask it); the pages still open by URL.
         { to: "/app/leads", label: "Lead Pipeline", icon: "KanbanSquare", show: on("re_leads") && !isRestaurant },
         { to: "/app/customers", label: "Customers", icon: "Users", show: any("customers", "re_leads") },
         { to: "/app/appointments", label: "Appointments", icon: "CalendarDays", show: on("appointments") },
@@ -85,7 +85,6 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
         { to: "/app/listings", label: "Listings", icon: "House", show: on("re_listings") && !isRestaurant },
         { to: "/app/tasks", label: "Tasks & Reminders", icon: "CheckSquare", show: on("tasks") },
         { to: "/app/documents", label: "Documents", icon: "FileText", show: any("documents", "doc_generator", "form_assistant") },
-        { to: "/app/write", label: "AI Writer", icon: "Mail", show: any("email_assistant", "marketing", "upsell") },
         { to: "/app/finance", label: "Finance", icon: "Wallet", show: any("invoices", "expenses") },
         { to: "/app/insights", label: "Analytics", icon: "BarChart3", show: on("insights") },
       ],

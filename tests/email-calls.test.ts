@@ -99,6 +99,19 @@ describe("make_call", () => {
     expect(out.reply).toBe(`Calling isn't connected yet, so I can't dial. The call would say: "${MSG}" Want me to send an email instead?`);
   });
 
+  it("takes an order by voice: reads it back, places it only after yes", async () => {
+    const m = scriptedClient((req) => (lastToolResults(req.messages) ? text("Done.") : toolUse({ name: "take_order", input: { customer_name: "John", phone: null, items: [{ item: "pepperonis", size: "large", quantity: 2 }], notes: null } })));
+    const env = await makeEnv({ client: m.client });
+    const r = await restaurant(env.s, "Slice Spot");
+    const a = new Assistant(env.s);
+    const first = await a.chat(r.user.id, "Sam", r.business.id, null, "Take an order for 2 large pepperonis for John", "voice");
+    expect(first.reply).toMatch(/^That's 2 .*Pepperoni.* for John, \$\d+\.\d\d with tax\. Should I send it to the kitchen\?/);
+    expect(env.s.db.prepare("SELECT COUNT(*) AS n FROM orders").get()).toEqual({ n: 0 });
+    const yes = await a.chat(r.user.id, "Sam", r.business.id, first.sessionId, "yes", "voice");
+    expect(yes.actions.filter((x) => x.kind === "order")).toMatchObject([{ kind: "order", label: expect.stringMatching(/^Order #\d+ for John$/) }]);
+    expect(env.s.db.prepare("SELECT customer_name, source FROM orders").all()).toEqual([{ customer_name: "John", source: "phone" }]);
+  });
+
   it("fills order-ready, running-late and catering templates from the real order", async () => {
     const env = await makeEnv();
     const r = await restaurant(env.s, "Slice Spot");

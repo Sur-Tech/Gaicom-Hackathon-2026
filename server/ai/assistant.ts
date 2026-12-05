@@ -11,7 +11,8 @@ import { businessContext, generateDocument, DOC_TYPES, type DocType } from "./wr
 import { PlatformError } from "../platform";
 import { ServiceError } from "../restaurant/orders";
 import { TOOLS, TOOL_BY_ID, toolsForCategories } from "../../shared/platform";
-import { formatCents } from "../../shared/pricing";
+import { formatCents, priceCart, type CartLineInput } from "../../shared/pricing";
+import { SIZES } from "../../shared/menu";
 import { formatDateTime, localDate, startOfLocalDay, zonedToEpoch } from "../../shared/time";
 import { buildDashboard, buildInsights, briefingFacts, insightFacts } from "../insights";
 import { getSetting, setSetting } from "../db";
@@ -184,6 +185,16 @@ export class Assistant {
           name: "set_order_status", strict: true,
           description: "Move a kitchen order by its number: preparing (start), baking (into oven), ready, completed (picked up) or cancelled. 'ready' also does any steps before it. Cancelling needs the owner's yes first.",
           input_schema: obj({ order_number: { type: "integer" }, status: { type: "string", enum: ["preparing", "baking", "ready", "completed", "cancelled"] } }),
+        },
+        {
+          name: "take_order", strict: true,
+          description: "Take a pickup order for a customer the owner names (e.g. 'take an order for 2 large pepperonis for John'). Call it straight away with the items as the menu names them: it prices them, reads the order back and places it only after the owner says yes.",
+          input_schema: obj({
+            customer_name: { type: "string" },
+            phone: { type: ["string", "null"] },
+            items: { type: "array", items: obj({ item: { type: "string", description: "Menu item name" }, size: { type: ["string", "null"], enum: [...SIZES, null] }, quantity: { type: "integer" } }) },
+            notes: { type: ["string", "null"] },
+          }),
         },
       );
     }
@@ -602,6 +613,34 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           ready_in_min: mins(o.plan?.readyAt ?? o.quotedAt), late_by_min: o.plan && o.plan.lateByMin > 0 ? o.plan.lateByMin : 0,
         });
         return { ok: true, active: board.active.map(brief), ready_for_pickup: board.ready.map(brief), wait_for_new_order_min: board.currentWaitMin };
+      }
+      case "take_order": {
+        const i = input as { customer_name: string; phone: string | null; items: { item: string; size: string | null; quantity: number }[]; notes: string | null };
+        const orders = this.s.orders(bid);
+        const menu = orders.getMenuOrNull();
+        if (!menu) return { ok: false, error: "There's no menu set up yet." };
+        const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
+        const lines: CartLineInput[] = [];
+        for (const it of i.items ?? []) {
+          const want = norm(String(it.item ?? "")).replace(/(pizza|pie)s?$/, "").replace(/s$/, "").trim();
+          const m = menu.items.find((x) => norm(x.name).includes(want) || x.aliases.some((a) => norm(a) === want || want.includes(norm(a))));
+          if (!m) return { ok: false, error: `Nothing on the menu matches "${it.item}".` };
+          lines.push({ itemId: m.id, size: (it.size ?? null) as CartLineInput["size"], crust: null, extraToppings: [], quantity: Math.max(1, Math.round(Number(it.quantity) || 1)), notes: null });
+        }
+        if (!lines.length) return { ok: false, error: "Which items should the order have?" };
+        const priced = priceCart(menu, lines);
+        if (!priced.ok) return { ok: false, problems: priced.errors };
+        const who = String(i.customer_name ?? "").trim() || "a walk-in";
+        const summary = priced.lines.map((l) => `${l.quantity} ${l.label}`).join(", ");
+        const key = crypto.createHash("sha256").update(`${who}|${summary}`).digest("hex").slice(0, 16);
+        const gate = this.needsYes(sess, name, input, key, `Order for ${who}: ${summary}, ${formatCents(priced.totalCents)} with tax.`, [who, ...priced.lines.map((l) => l.label)]);
+        if (gate) return { ...gate, ask: `That's ${summary} for ${who}, ${formatCents(priced.totalCents)} with tax. Should I send it to the kitchen?` };
+        const res = orders.createOrder({ source: "phone", customerName: who, phone: i.phone, notes: i.notes, lines, idempotencyKey: `amicable-${sess.id}-${key}` });
+        const ready = new Date(res.order.quotedAt ?? res.quote.promisedAt).toLocaleTimeString("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" });
+        if (!res.created) return { ok: true, already_placed: true, order_number: res.order.number, ready_at: ready };
+        this.s.platform.logActivity(bid, actor, "order", `Took order #${res.order.number} for ${who}: ${summary}`, "/app/kitchen");
+        actions.push({ kind: "order", label: `Order #${res.order.number} for ${who}`, link: "/app/kitchen" });
+        return { ok: true, order_number: res.order.number, ready_at: ready, total_with_tax: formatCents(res.order.totalCents) };
       }
       case "set_order_status": {
         const i = input as { order_number: number; status: OrderStatus };

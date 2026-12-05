@@ -2954,7 +2954,8 @@ var VoiceService = class _VoiceService {
     const provider = this.provider(bid);
     return {
       provider,
-      cloned: s2.voiceId && this.env.elevenKey ? { name: s2.voiceName ?? "Your voice", clonedAt: s2.clonedAt ?? null } : null,
+      // A voice cloned here, or the one preset with ELEVENLABS_VOICE_ID (the owner's clone from ElevenLabs).
+      cloned: !this.env.elevenKey ? null : s2.voiceId ? { name: s2.voiceName ?? "Your voice", clonedAt: s2.clonedAt ?? null } : this.env.elevenVoiceId ? { name: "Your voice", clonedAt: null } : null,
       canClone: !!this.env.elevenKey,
       persona: s2.persona ?? "",
       note: provider === "browser" ? this.groqNote : null
@@ -2977,7 +2978,13 @@ var VoiceService = class _VoiceService {
     const key2 = crypto6.createHash("sha256").update(`${provider}|${voice}|${this.env.elevenModel ?? ""}|${prev}|${t}|${next}`).digest("hex");
     const hit = this.cache.get(key2);
     if (hit) return hit;
-    const out = provider === "elevenlabs" ? await this.eleven(voice, t, prev, next) : await this.groq(t);
+    let out = provider === "elevenlabs" ? await this.eleven(voice, t, prev, next) : await this.groq(t);
+    let used = provider;
+    if (!out && provider === "elevenlabs" && this.env.groqKey && this.clock() >= this.groqOffUntil) {
+      out = await this.groq(t);
+      used = "groq";
+    }
+    console.info(`[tts] voice: ${out ? used : "browser (fallback)"}`);
     if (!out) return null;
     this.cache.set(key2, out);
     if (this.cache.size > 150) this.cache.delete(this.cache.keys().next().value);

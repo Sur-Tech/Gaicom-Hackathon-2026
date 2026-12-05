@@ -3130,7 +3130,8 @@ var VoiceService = class _VoiceService {
     const provider = this.provider(bid);
     return {
       provider,
-      cloned: s.voiceId && this.env.elevenKey ? { name: s.voiceName ?? "Your voice", clonedAt: s.clonedAt ?? null } : null,
+      // A voice cloned here, or the one preset with ELEVENLABS_VOICE_ID (the owner's clone from ElevenLabs).
+      cloned: !this.env.elevenKey ? null : s.voiceId ? { name: s.voiceName ?? "Your voice", clonedAt: s.clonedAt ?? null } : this.env.elevenVoiceId ? { name: "Your voice", clonedAt: null } : null,
       canClone: !!this.env.elevenKey,
       persona: s.persona ?? "",
       note: provider === "browser" ? this.groqNote : null
@@ -3153,7 +3154,13 @@ var VoiceService = class _VoiceService {
     const key2 = crypto6.createHash("sha256").update(`${provider}|${voice}|${this.env.elevenModel ?? ""}|${prev}|${t}|${next}`).digest("hex");
     const hit = this.cache.get(key2);
     if (hit) return hit;
-    const out = provider === "elevenlabs" ? await this.eleven(voice, t, prev, next) : await this.groq(t);
+    let out = provider === "elevenlabs" ? await this.eleven(voice, t, prev, next) : await this.groq(t);
+    let used = provider;
+    if (!out && provider === "elevenlabs" && this.env.groqKey && this.clock() >= this.groqOffUntil) {
+      out = await this.groq(t);
+      used = "groq";
+    }
+    console.info(`[tts] voice: ${out ? used : "browser (fallback)"}`);
     if (!out) return null;
     this.cache.set(key2, out);
     if (this.cache.size > 150) this.cache.delete(this.cache.keys().next().value);
@@ -5815,6 +5822,17 @@ var Assistant = class {
           strict: true,
           description: "Move a kitchen order by its number: preparing (start), baking (into oven), ready, completed (picked up) or cancelled. 'ready' also does any steps before it. Cancelling needs the owner's yes first.",
           input_schema: obj({ order_number: { type: "integer" }, status: { type: "string", enum: ["preparing", "baking", "ready", "completed", "cancelled"] } })
+        },
+        {
+          name: "take_order",
+          strict: true,
+          description: "Take a pickup order for a customer the owner names (e.g. 'take an order for 2 large pepperonis for John'). Call it straight away with the items as the menu names them: it prices them, reads the order back and places it only after the owner says yes.",
+          input_schema: obj({
+            customer_name: { type: "string" },
+            phone: { type: ["string", "null"] },
+            items: { type: "array", items: obj({ item: { type: "string", description: "Menu item name" }, size: { type: ["string", "null"], enum: [...SIZES, null] }, quantity: { type: "integer" } }) },
+            notes: { type: ["string", "null"] }
+          })
         }
       );
     }
@@ -6245,6 +6263,34 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           late_by_min: o.plan && o.plan.lateByMin > 0 ? o.plan.lateByMin : 0
         });
         return { ok: true, active: board.active.map(brief), ready_for_pickup: board.ready.map(brief), wait_for_new_order_min: board.currentWaitMin };
+      }
+      case "take_order": {
+        const i = input;
+        const orders = this.s.orders(bid);
+        const menu = orders.getMenuOrNull();
+        if (!menu) return { ok: false, error: "There's no menu set up yet." };
+        const norm2 = (x) => x.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
+        const lines = [];
+        for (const it of i.items ?? []) {
+          const want = norm2(String(it.item ?? "")).replace(/(pizza|pie)s?$/, "").replace(/s$/, "").trim();
+          const m = menu.items.find((x) => norm2(x.name).includes(want) || x.aliases.some((a) => norm2(a) === want || want.includes(norm2(a))));
+          if (!m) return { ok: false, error: `Nothing on the menu matches "${it.item}".` };
+          lines.push({ itemId: m.id, size: it.size ?? null, crust: null, extraToppings: [], quantity: Math.max(1, Math.round(Number(it.quantity) || 1)), notes: null });
+        }
+        if (!lines.length) return { ok: false, error: "Which items should the order have?" };
+        const priced = priceCart(menu, lines);
+        if (!priced.ok) return { ok: false, problems: priced.errors };
+        const who = String(i.customer_name ?? "").trim() || "a walk-in";
+        const summary = priced.lines.map((l) => `${l.quantity} ${l.label}`).join(", ");
+        const key2 = crypto9.createHash("sha256").update(`${who}|${summary}`).digest("hex").slice(0, 16);
+        const gate = this.needsYes(sess, name, input, key2, `Order for ${who}: ${summary}, ${formatCents(priced.totalCents)} with tax.`, [who, ...priced.lines.map((l) => l.label)]);
+        if (gate) return { ...gate, ask: `That's ${summary} for ${who}, ${formatCents(priced.totalCents)} with tax. Should I send it to the kitchen?` };
+        const res = orders.createOrder({ source: "phone", customerName: who, phone: i.phone, notes: i.notes, lines, idempotencyKey: `amicable-${sess.id}-${key2}` });
+        const ready2 = new Date(res.order.quotedAt ?? res.quote.promisedAt).toLocaleTimeString("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" });
+        if (!res.created) return { ok: true, already_placed: true, order_number: res.order.number, ready_at: ready2 };
+        this.s.platform.logActivity(bid, actor, "order", `Took order #${res.order.number} for ${who}: ${summary}`, "/app/kitchen");
+        actions.push({ kind: "order", label: `Order #${res.order.number} for ${who}`, link: "/app/kitchen" });
+        return { ok: true, order_number: res.order.number, ready_at: ready2, total_with_tax: formatCents(res.order.totalCents) };
       }
       case "set_order_status": {
         const i = input;

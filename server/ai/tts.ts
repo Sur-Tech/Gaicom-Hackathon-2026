@@ -102,7 +102,8 @@ export class VoiceService {
     const provider = this.provider(bid);
     return {
       provider,
-      cloned: s.voiceId && this.env.elevenKey ? { name: s.voiceName ?? "Your voice", clonedAt: s.clonedAt ?? null } : null,
+      // A voice cloned here, or the one preset with ELEVENLABS_VOICE_ID (the owner's clone from ElevenLabs).
+      cloned: !this.env.elevenKey ? null : s.voiceId ? { name: s.voiceName ?? "Your voice", clonedAt: s.clonedAt ?? null } : this.env.elevenVoiceId ? { name: "Your voice", clonedAt: null } : null,
       canClone: !!this.env.elevenKey,
       persona: s.persona ?? "",
       note: provider === "browser" ? this.groqNote : null,
@@ -126,7 +127,14 @@ export class VoiceService {
     const key = crypto.createHash("sha256").update(`${provider}|${voice}|${this.env.elevenModel ?? ""}|${prev}|${t}|${next}`).digest("hex");
     const hit = this.cache.get(key);
     if (hit) return hit;
-    const out = provider === "elevenlabs" ? await this.eleven(voice, t, prev, next) : await this.groq(t);
+    // ElevenLabs → Groq → (null) the browser's own voice: Amicable always says something.
+    let out = provider === "elevenlabs" ? await this.eleven(voice, t, prev, next) : await this.groq(t);
+    let used: VoiceProvider = provider;
+    if (!out && provider === "elevenlabs" && this.env.groqKey && this.clock() >= this.groqOffUntil) {
+      out = await this.groq(t);
+      used = "groq";
+    }
+    console.info(`[tts] voice: ${out ? used : "browser (fallback)"}`);
     if (!out) return null;
     this.cache.set(key, out);
     if (this.cache.size > 150) this.cache.delete(this.cache.keys().next().value!);
