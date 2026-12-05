@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api";
 import { useBiz } from "../../session";
@@ -8,6 +8,30 @@ import { BUSINESS_CATEGORIES, TOOL_BY_ID } from "../../../shared/platform";
 import type { Dashboard, ToolStatus } from "../../../shared/platformTypes";
 
 const LEAD_LABEL: Record<string, string> = { new: "New", contacted: "Contacted", showing: "Showing", offer: "Offer", closed: "Closed", lost: "Lost" };
+
+/** Counts a stat like "12" or "$1,234.50" up from zero; anything else (or reduced motion) shows as is. */
+function CountUp({ value }: { value: string }) {
+  const m = /^([^\d-]*)([\d,]+(?:\.\d+)?)(.*)$/.exec(value);
+  const target = m ? Number(m[2].replace(/,/g, "")) : NaN;
+  const decimals = m && m[2].includes(".") ? m[2].split(".")[1].length : 0;
+  const still = !m || !Number.isFinite(target) || target === 0 || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const [n, setN] = useState(still ? target : 0);
+  useEffect(() => {
+    if (still) return;
+    let raf = 0;
+    const t0 = performance.now();
+    const tick = (t: number) => {
+      const k = Math.min(1, (t - t0) / 900);
+      setN(target * (1 - Math.pow(1 - k, 3)));
+      if (k < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [target, still]);
+  if (!m) return <>{value}</>;
+  const shown = n.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  return <>{m[1]}{shown}{m[3]}</>;
+}
 
 export default function DashboardPage() {
   const { b, business, on, can, aiAvailable, reload: reloadBiz } = useBiz();
@@ -42,30 +66,32 @@ export default function DashboardPage() {
 
   return (
     <>
-      <header className="page-head">
+      <header className="dash-hero">
+        <span className="dash-beam b1" aria-hidden="true" /><span className="dash-beam b2" aria-hidden="true" />
         <div>
-          <h1>{greeting}, {data.greetingName}</h1>
+          <div className="live"><i aria-hidden="true" /> Live</div>
+          <h1>{greeting}, <span className="name">{data.greetingName}</span></h1>
           <p className="sub">{business.name}{cats && ` · ${cats}`}{business.city && ` · ${business.city}`}</p>
         </div>
         <div className="page-actions">
-          <Link className="b b-primary" to="/app/assistant"><Icon name="Bot" size={16} /> Ask the assistant</Link>
+          <Link className="b b-primary" to="/app/assistant"><Icon name="Bot" size={16} /> Ask AI</Link>
           <Link className="b" to="/app/tools"><Icon name="Plus" size={16} /> Add tools</Link>
         </div>
       </header>
 
-      <div className="stat-row">
-        {data.stats.map((s) => <div className="stat" key={s.label}><b>{s.value}</b><span>{s.label}</span></div>)}
-        {on("tasks") && <div className="stat"><b>{data.tasks.open}</b><span>Open tasks{data.tasks.overdue.length ? ` · ${data.tasks.overdue.length} overdue` : ""}</span></div>}
+      <div className="stat-row dash-stats">
+        {data.stats.map((s) => <div className="stat" key={s.label}><b><CountUp value={s.value} /></b><span>{s.label}</span></div>)}
+        {on("tasks") && <div className="stat"><b><CountUp value={String(data.tasks.open)} /></b><span>Open tasks{data.tasks.overdue.length ? ` · ${data.tasks.overdue.length} overdue` : ""}</span></div>}
       </div>
 
       <div className="dash-grid">
         <div className="stack">
           {on("daily_briefing") && (
-            <Card title={<><Icon name="Sun" /> Daily briefing</>} actions={<button className="b b-sm" disabled={brief.busy || !aiAvailable} onClick={async () => { const r = await brief.run(() => api<{ text: string }>(b("/briefing"), { method: "POST" })); if (r) setBriefing(r.text); }}>{brief.busy ? "Writing…" : briefing ? "Refresh" : "Write my briefing"}</button>}>
+            <Card title={<><Icon name="Sun" /> Daily briefing</>} actions={<button className="b b-sm" disabled={brief.busy || !aiAvailable} onClick={async () => { const r = await brief.run(() => api<{ text: string }>(b("/briefing"), { method: "POST" })); if (r) setBriefing(r.text); }}>{brief.busy ? "Writing…" : briefing ? "Refresh" : "Write it"}</button>}>
               <div className="stack-sm">
                 <AiOffNote available={aiAvailable} />
                 <ErrorNote error={brief.error} />
-                {briefing ? <Markdown text={briefing} /> : <p className="muted small">A short summary of today, written by AI from your tasks, bookings, messages and documents.</p>}
+                {briefing ? <Markdown text={briefing} /> : <p className="muted small">Today in a few lines, written by AI.</p>}
               </div>
             </Card>
           )}
@@ -75,7 +101,7 @@ export default function DashboardPage() {
               <div className="stat-row">
                 <div><b style={{ fontSize: "1.4rem" }}>{data.kitchen.activeOrders}</b><div className="small muted">orders in progress</div></div>
                 <div><b style={{ fontSize: "1.4rem" }}>{data.kitchen.readyForPickup}</b><div className="small muted">ready for pickup</div></div>
-                <div><b style={{ fontSize: "1.4rem" }}>{data.kitchen.currentWaitMin ?? "—"}{data.kitchen.currentWaitMin != null && " min"}</b><div className="small muted">quote for a new order</div></div>
+                <div><b style={{ fontSize: "1.4rem" }}>{data.kitchen.currentWaitMin ?? "—"}{data.kitchen.currentWaitMin != null && " min"}</b><div className="small muted">wait for a new order</div></div>
               </div>
             </Card>
           )}

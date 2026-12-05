@@ -6,6 +6,7 @@ import { Menu as MenuIcon } from "lucide-react";
 import { api } from "../api";
 import { BizProvider, rememberBusiness, useBiz, useSession } from "../session";
 import { Icon, Spinner } from "./ui";
+import "../styles/workspace.css";
 
 const Dashboard = lazy(() => import("../pages/app/DashboardPage"));
 const Assistant = lazy(() => import("../pages/app/AssistantPage"));
@@ -130,7 +131,7 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
         <div className="sb-user">
           <span className="avatar">{(me?.user?.name ?? "?").split(" ").map((p) => p[0]).join("").slice(0, 2)}</span>
           <div className="grow"><b>{me?.user?.name}</b><span>{role}</span></div>
-          <button className="icon-btn" style={{ color: "#c9cad3" }} onClick={logout} aria-label="Sign out" title="Sign out"><Icon name="LogOut" size={17} /></button>
+          <button className="icon-btn" onClick={logout} aria-label="Sign out" title="Sign out"><Icon name="LogOut" size={17} /></button>
         </div>
       </div>
     </aside>
@@ -164,7 +165,7 @@ function Shell() {
           <button className="icon-btn" onClick={() => setOpen(true)} aria-label="Open navigation"><MenuIcon size={20} /></button>
           <b>{business.name}</b>
         </div>
-        {business.isDemo && <div className="demo-strip">Demo workspace with fictional sample data · Phone calls are simulated in the browser · No real messages or payments are sent</div>}
+        {business.isDemo && <div className="demo-strip">Demo workspace · sample data · nothing real is sent</div>}
         <main className="content" id="main">
           <Suspense fallback={<Spinner />}>
             <Routes>
