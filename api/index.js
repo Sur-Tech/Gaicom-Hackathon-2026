@@ -39,6 +39,34 @@ CREATE TABLE IF NOT EXISTS oauth_accounts (
 );
 CREATE INDEX IF NOT EXISTS idx_oauth_user ON oauth_accounts(user_id);
 
+-- Password reset links. Only a SHA-256 hash of each token is stored; a token works once,
+-- expires after 20 minutes, and asking for a new one cancels the old ones (expires_at = now).
+CREATE TABLE IF NOT EXISTS password_resets (
+  token_hash  TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at  INTEGER NOT NULL,
+  expires_at  INTEGER NOT NULL,
+  used_at     INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_resets_user ON password_resets(user_id, created_at);
+
+-- Wrong-password count per email, kept in the database so a restart doesn't reset it.
+-- Keyed by email (not user), so unknown emails are counted and locked exactly like real ones.
+CREATE TABLE IF NOT EXISTS login_failures (
+  email         TEXT PRIMARY KEY COLLATE NOCASE,
+  count         INTEGER NOT NULL,
+  first_at      INTEGER NOT NULL,
+  locked_until  INTEGER
+);
+
+-- Small per-account facts that outlive a session. New tables (rather than new columns on
+-- users), so database files made before them need no migration.
+CREATE TABLE IF NOT EXISTS user_state (
+  user_id           TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  last_business_id  TEXT REFERENCES businesses(id) ON DELETE SET NULL,
+  last_login_at     INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS businesses (
   id            TEXT PRIMARY KEY,
   slug          TEXT NOT NULL UNIQUE,
@@ -722,6 +750,11 @@ import crypto from "node:crypto";
 var SESSION_COOKIE = "sd_session";
 var NO_PASSWORD = "none$google";
 var SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1e3;
+var SHORT_SESSION_TTL_MS = 12 * 60 * 60 * 1e3;
+var RESET_TTL_MS = 20 * 60 * 1e3;
+var MAX_RESETS_PER_HOUR = 3;
+var MAX_FAILED_LOGINS = 5;
+var LOCK_MS = 15 * 60 * 1e3;
 var AuthError = class extends Error {
   constructor(status, message) {
     super(message);
@@ -786,14 +819,42 @@ var Auth = class {
   async createUser(input) {
     return this.insertUser(await this.prepareUser(input));
   }
-  /** Returns the user, or null for a wrong email or password (same answer for both). */
+  /**
+   * Returns the user, or null for a wrong email or password (same answer for both). After
+   * MAX_FAILED_LOGINS wrong tries the email is locked for LOCK_MS; unknown emails are counted
+   * and locked the same way, so a lock says nothing about whether an account exists.
+   */
   async checkCredentials(email, password) {
-    const row = this.db.prepare("SELECT id, email, name, password_hash FROM users WHERE email = ?").get(email.trim().toLowerCase());
-    if (!row) {
-      await verifyPassword(password, await DUMMY_HASH());
+    email = email.trim().toLowerCase();
+    const locked = this.lockedFor(email);
+    if (locked > 0) {
+      const mins = Math.ceil(locked / 6e4);
+      throw new AuthError(429, `Too many wrong passwords. Try again in ${mins} minute${mins === 1 ? "" : "s"}, or reset your password.`);
+    }
+    const row = this.db.prepare("SELECT id, email, name, password_hash FROM users WHERE email = ?").get(email);
+    let ok = false;
+    if (row) ok = await verifyPassword(password, row.password_hash);
+    else await verifyPassword(password, await DUMMY_HASH());
+    if (!ok || !row) {
+      this.recordFailure(email);
       return null;
     }
-    return await verifyPassword(password, row.password_hash) ? { id: row.id, email: row.email, name: row.name } : null;
+    this.db.prepare("DELETE FROM login_failures WHERE email = ?").run(email);
+    return { id: row.id, email: row.email, name: row.name };
+  }
+  /** How long sign-in stays locked for this email (0 = not locked). */
+  lockedFor(email) {
+    const row = this.db.prepare("SELECT locked_until FROM login_failures WHERE email = ?").get(email);
+    return Math.max(0, (row?.locked_until ?? 0) - this.clock());
+  }
+  recordFailure(email) {
+    const now = this.clock();
+    const row = this.db.prepare("SELECT count, first_at FROM login_failures WHERE email = ?").get(email);
+    const fresh = !row || now - row.first_at >= LOCK_MS || row.count >= MAX_FAILED_LOGINS;
+    const count = fresh ? 1 : row.count + 1;
+    this.db.prepare(
+      "INSERT INTO login_failures (email, count, first_at, locked_until) VALUES (?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET count = excluded.count, first_at = excluded.first_at, locked_until = excluded.locked_until"
+    ).run(email, count, fresh ? now : row.first_at, count >= MAX_FAILED_LOGINS ? now + LOCK_MS : null);
   }
   /**
    * The account for a verified Google profile. Order: an account already linked to this Google
@@ -825,16 +886,19 @@ var Auth = class {
   sign(payload, secret) {
     return crypto.createHmac("sha256", secret).update(payload).digest("base64url");
   }
-  createSession(userId) {
+  /** A new signed-in session (also records the sign-in time). remember: false = a short session. */
+  createSession(userId, opts = {}) {
+    const now = this.clock();
+    const ttl = opts.remember === false ? SHORT_SESSION_TTL_MS : SESSION_TTL_MS;
+    this.db.prepare("INSERT INTO user_state (user_id, last_login_at) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET last_login_at = excluded.last_login_at").run(userId, now);
     const secret = this.secret();
     if (secret) {
-      const payload = Buffer.from(JSON.stringify({ u: userId, e: this.clock() + SESSION_TTL_MS })).toString("base64url");
+      const payload = Buffer.from(JSON.stringify({ u: userId, e: now + ttl, i: now })).toString("base64url");
       return `v1.${payload}.${this.sign(payload, secret)}`;
     }
     const token = crypto.randomBytes(32).toString("base64url");
-    const now = this.clock();
     this.db.prepare("DELETE FROM sessions WHERE user_id = ? AND expires_at < ?").run(userId, now);
-    this.db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)").run(tokenHash(token), userId, now, now + SESSION_TTL_MS);
+    this.db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)").run(tokenHash(token), userId, now, now + ttl);
     return token;
   }
   userForToken(token) {
@@ -853,6 +917,8 @@ var Auth = class {
         return null;
       }
       if (!claims.u || !claims.e || claims.e < this.clock()) return null;
+      const reset = this.db.prepare("SELECT MAX(used_at) AS at FROM password_resets WHERE user_id = ? AND used_at IS NOT NULL").get(claims.u);
+      if (reset?.at && (claims.i ?? 0) < reset.at) return null;
       return this.db.prepare("SELECT id, email, name FROM users WHERE id = ?").get(claims.u) ?? null;
     }
     if (token.length > 100) return null;
@@ -862,6 +928,63 @@ var Auth = class {
   }
   endSession(token) {
     if (token) this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash(token));
+  }
+  // ---------- forgot password ----------
+  /**
+   * Start a password reset. Returns the one-time token to send to the user, or null when there
+   * is no such account or it has asked too often; callers must answer the visitor the same way
+   * either way. Cancels the account's earlier unused links.
+   */
+  requestReset(email) {
+    const user = this.db.prepare("SELECT id, email, name FROM users WHERE email = ?").get(email.trim().toLowerCase());
+    if (!user) return null;
+    const now = this.clock();
+    return tx(this.db, () => {
+      this.db.prepare("DELETE FROM password_resets WHERE created_at < ?").run(now - 24 * 36e5);
+      const recent2 = this.db.prepare("SELECT COUNT(*) AS n FROM password_resets WHERE user_id = ? AND created_at > ?").get(user.id, now - 36e5);
+      if (recent2.n >= MAX_RESETS_PER_HOUR) return null;
+      this.db.prepare("UPDATE password_resets SET expires_at = ? WHERE user_id = ? AND used_at IS NULL AND expires_at > ?").run(now, user.id, now);
+      const token = crypto.randomBytes(32).toString("base64url");
+      this.db.prepare("INSERT INTO password_resets (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)").run(tokenHash(token), user.id, now, now + RESET_TTL_MS);
+      return { token, user };
+    });
+  }
+  /**
+   * Finish a reset: check the token (unused, unexpired) and the new password, save it, use up
+   * the token, and sign the account out everywhere. Also lifts a wrong-password lock.
+   */
+  async resetPassword(token, password) {
+    const problem = passwordProblem(password);
+    if (problem) throw new AuthError(400, problem);
+    const live = () => {
+      if (!token || token.length > 100) return void 0;
+      const row = this.db.prepare("SELECT r.token_hash, u.id, u.email, u.name FROM password_resets r JOIN users u ON u.id = r.user_id WHERE r.token_hash = ? AND r.used_at IS NULL AND r.expires_at > ?").get(tokenHash(token), this.clock());
+      return row;
+    };
+    const expired = () => new AuthError(400, "This reset link has expired or was already used. Ask for a new one.");
+    if (!live()) throw expired();
+    const hash = await hashPassword(password);
+    return tx(this.db, () => {
+      const row = live();
+      if (!row) throw expired();
+      const now = this.clock();
+      this.db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hash, row.id);
+      this.db.prepare("UPDATE password_resets SET used_at = ? WHERE token_hash = ?").run(now, row.token_hash);
+      this.db.prepare("UPDATE password_resets SET expires_at = ? WHERE user_id = ? AND used_at IS NULL AND expires_at > ?").run(now, row.id, now);
+      this.db.prepare("DELETE FROM sessions WHERE user_id = ?").run(row.id);
+      this.db.prepare("DELETE FROM login_failures WHERE email = ?").run(row.email);
+      return { id: row.id, email: row.email, name: row.name };
+    });
+  }
+  // ---------- the business a user last worked in (follows them to any browser) ----------
+  lastBusiness(userId) {
+    const row = this.db.prepare("SELECT last_business_id FROM user_state WHERE user_id = ?").get(userId);
+    return row?.last_business_id ?? null;
+  }
+  /** Remember the business a user switched to. Only a business they belong to. */
+  setLastBusiness(userId, businessId) {
+    if (!/^[0-9a-f-]{36}$/.test(businessId) || !this.roleIn(userId, businessId)) throw new AuthError(404, "Business not found.");
+    this.db.prepare("INSERT INTO user_state (user_id, last_business_id) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET last_business_id = excluded.last_business_id").run(userId, businessId);
   }
   /** The user's role in a business, or null if they are not a member. */
   roleIn(userId, businessId) {
@@ -7089,18 +7212,24 @@ function accountRoutes(app, s, assistant, opts) {
   const authLimit = limiter(10, 10 * 6e4);
   const loginIpLimit = limiter(30, 10 * 6e4);
   const aiLimit = limiter(30, 6e4);
-  const setSession = (reply, userId) => {
-    reply.setCookie(SESSION_COOKIE, s.auth.createSession(userId), {
+  const setSession = (reply, userId, remember = true) => {
+    reply.setCookie(SESSION_COOKIE, s.auth.createSession(userId, { remember }), {
       httpOnly: true,
       sameSite: "lax",
       secure: opts.secureCookies,
       path: "/",
-      maxAge: Math.floor(SESSION_TTL_MS / 1e3)
+      ...remember ? { maxAge: Math.floor(SESSION_TTL_MS / 1e3) } : {}
     });
   };
   const me = (userId) => {
     const user = userId ? s.db.prepare("SELECT id, email, name FROM users WHERE id = ?").get(userId) : null;
-    return { user: user ?? null, businesses: user ? s.platform.businessesForUser(user.id) : [], aiAvailable: s.ai.available, googleSignIn: !!opts.google };
+    return {
+      user: user ?? null,
+      businesses: user ? s.platform.businessesForUser(user.id) : [],
+      lastBusinessId: user ? s.auth.lastBusiness(user.id) : null,
+      aiAvailable: s.ai.available,
+      googleSignIn: !!opts.google
+    };
   };
   app.get("/api/auth/me", async (req) => me(req.user?.id ?? null));
   app.post("/api/auth/register", async (req, reply) => {
@@ -7124,7 +7253,7 @@ function accountRoutes(app, s, assistant, opts) {
     return reply.status(201).send({ ...me(user.id), createdBusinessId: business?.id ?? null });
   });
   app.post("/api/auth/login", async (req, reply) => {
-    const body = parse(z2.object({ email: z2.string().max(120), password: z2.string().max(200) }), req.body);
+    const body = parse(z2.object({ email: z2.string().max(120), password: z2.string().max(200), remember: z2.boolean().optional() }), req.body);
     loginIpLimit(req, "login");
     authLimit(req, body.email.toLowerCase());
     const user = await s.auth.checkCredentials(body.email, body.password);
@@ -7132,13 +7261,63 @@ function accountRoutes(app, s, assistant, opts) {
       console.warn(`[auth] failed sign-in from ${req.ip}`);
       throw new AuthError(401, "That email and password don't match.");
     }
-    setSession(reply, user.id);
+    setSession(reply, user.id, body.remember !== false);
     return me(user.id);
   });
   app.post("/api/auth/logout", async (req, reply) => {
     s.auth.endSession(req.cookies[SESSION_COOKIE]);
     reply.clearCookie(SESSION_COOKIE, { path: "/" });
     return me(null);
+  });
+  const forgotLimit = limiter(5, 15 * 6e4);
+  const forgotIpLimit = limiter(20, 15 * 6e4);
+  const resetLimit = limiter(10, 15 * 6e4);
+  app.post("/api/auth/forgot", async (req) => {
+    const body = parse(z2.object({ email: z2.string().trim().email().max(120) }), req.body);
+    forgotIpLimit(req, "forgot");
+    forgotLimit(req, `forgot|${body.email.toLowerCase()}`);
+    const reset = s.auth.requestReset(body.email);
+    if (reset) {
+      const link = `${opts.appUrl}/reset-password#token=${reset.token}`;
+      sendResetLink(reset.user, link).catch((err) => console.error("[auth] couldn't send the password reset email:", err));
+    }
+    return { ok: true, delivery: s.mailer.configured ? "email" : "console" };
+  });
+  const sendResetLink = async (user, link) => {
+    if (!s.mailer.configured) {
+      console.info(`[auth] Email isn't set up (SMTP_* in .env), so here is the password reset link for ${user.email}:
+  ${link}`);
+      return;
+    }
+    const mins = Math.round(RESET_TTL_MS / 6e4);
+    await s.mailer.send({
+      to: user.email,
+      toName: user.name,
+      fromName: "Amicable",
+      subject: "Reset your Amicable password",
+      text: `Hi ${user.name},
+
+Someone (hopefully you) asked to reset the password for your Amicable account. Open this link within ${mins} minutes to choose a new one:
+
+${link}
+
+The link works once. If you didn't ask for this, ignore this email; your password stays the same.
+`
+    });
+  };
+  app.post("/api/auth/reset", async (req, reply) => {
+    resetLimit(req, "reset");
+    const body = parse(z2.object({ token: z2.string().min(1).max(100), password: z2.string().min(1).max(200) }), req.body);
+    const user = await s.auth.resetPassword(body.token, body.password);
+    setSession(reply, user.id);
+    console.info(`[auth] password reset for ${user.id.slice(0, 8)}`);
+    return me(user.id);
+  });
+  app.put("/api/auth/last-business", async (req) => {
+    const user = currentUser(req);
+    const body = parse(z2.object({ businessId: z2.string().max(80) }), req.body);
+    s.auth.setLastBusiness(user.id, body.businessId);
+    return { ok: true };
   });
   const googleLimit = limiter(30, 10 * 6e4);
   app.get("/api/auth/google/start", async (req, reply) => {
@@ -8128,7 +8307,7 @@ async function buildApp(deps) {
   });
   app.get("/api/health", async () => ({ ok: true, aiAvailable: s.ai.available }));
   const google = deps.google ? new GoogleSignIn(deps.google, deps.googleFetch ?? fetch, s.clock) : null;
-  accountRoutes(app, s, assistant, { secureCookies: !!deps.secureCookies, google });
+  accountRoutes(app, s, assistant, { secureCookies: !!deps.secureCookies, google, appUrl: (deps.appUrl ?? "http://localhost:5173").replace(/\/+$/, "") });
   workspaceRoutes(app, s);
   restaurantRoutes(app, s);
   publicRoutes(app, s, agent, { ordersPer10Min: deps.ordersPer10Min ?? 30 });
@@ -8446,7 +8625,9 @@ async function boot() {
     secureCookies: true,
     google: googleConfigFromEnv(),
     trustProxy: parseTrustProxy(process.env.TRUST_PROXY ?? "1"),
-    cloud: cloudFromEnv(db, (bid) => services.forgetBusiness(bid))
+    cloud: cloudFromEnv(db, (bid) => services.forgetBusiness(bid)),
+    // Links in emails (password reset) point at the live site.
+    appUrl: process.env.APP_URL?.trim() || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : "https://amicable-theta.vercel.app")
   });
   await app.ready();
   return { app, services };

@@ -78,6 +78,8 @@ async function boot() {
     google: googleConfigFromEnv(),
     trustProxy: parseTrustProxy(process.env.TRUST_PROXY ?? "1"),
     cloud: cloudFromEnv(db, (bid) => services.forgetBusiness(bid)),
+    // Links in emails (password reset) point at the live site.
+    appUrl: process.env.APP_URL?.trim() || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : "https://amicable-theta.vercel.app"),
   });
   await app.ready();
   return { app, services };

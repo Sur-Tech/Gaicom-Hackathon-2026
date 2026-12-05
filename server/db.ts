@@ -43,6 +43,34 @@ CREATE TABLE IF NOT EXISTS oauth_accounts (
 );
 CREATE INDEX IF NOT EXISTS idx_oauth_user ON oauth_accounts(user_id);
 
+-- Password reset links. Only a SHA-256 hash of each token is stored; a token works once,
+-- expires after 20 minutes, and asking for a new one cancels the old ones (expires_at = now).
+CREATE TABLE IF NOT EXISTS password_resets (
+  token_hash  TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at  INTEGER NOT NULL,
+  expires_at  INTEGER NOT NULL,
+  used_at     INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_resets_user ON password_resets(user_id, created_at);
+
+-- Wrong-password count per email, kept in the database so a restart doesn't reset it.
+-- Keyed by email (not user), so unknown emails are counted and locked exactly like real ones.
+CREATE TABLE IF NOT EXISTS login_failures (
+  email         TEXT PRIMARY KEY COLLATE NOCASE,
+  count         INTEGER NOT NULL,
+  first_at      INTEGER NOT NULL,
+  locked_until  INTEGER
+);
+
+-- Small per-account facts that outlive a session. New tables (rather than new columns on
+-- users), so database files made before them need no migration.
+CREATE TABLE IF NOT EXISTS user_state (
+  user_id           TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  last_business_id  TEXT REFERENCES businesses(id) ON DELETE SET NULL,
+  last_login_at     INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS businesses (
   id            TEXT PRIMARY KEY,
   slug          TEXT NOT NULL UNIQUE,

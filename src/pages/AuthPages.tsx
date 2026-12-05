@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { rememberBusiness, useSession } from "../session";
 import { ErrorNote, Field, useAction, useDocumentTitle } from "../components/ui";
@@ -76,11 +76,12 @@ export function LoginPage() {
   const [params] = useSearchParams();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [remember, setRemember] = useState(true);
   const { busy, error, run } = useAction();
   const googleError = useGoogleError();
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const me = await run(() => api<MeResponse>("/api/auth/login", { body: { email, password } }));
+    const me = await run(() => api<MeResponse>("/api/auth/login", { body: { email, password, remember } }));
     if (!me) return;
     setMe(me);
     navigate(safeNext(params.get("next")));
@@ -97,6 +98,10 @@ export function LoginPage() {
         <GoogleButton next={safeNext(params.get("next"))} label="Continue with Google" />
         <Field label="Email"><input className="in" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
         <Field label="Password"><input className="in" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
+        <div className="auth-row">
+          <label className="check"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember me</label>
+          <Link to="/forgot-password" state={{ email }}>Forgot password?</Link>
+        </div>
         <button className="b b-primary b-lg" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
         <p className="switch">New here? <Link to="/signup">Create an account</Link></p>
       </form>
@@ -127,8 +132,8 @@ export function SignupPage() {
       }),
     );
     if (!res) return;
+    await rememberBusiness(res.createdBusinessId);
     setMe(res);
-    rememberBusiness(res.createdBusinessId);
     navigate(`/onboarding/${res.createdBusinessId}`);
   };
   return (
@@ -171,6 +176,109 @@ export function SignupPage() {
         </fieldset>
         <button className="b b-primary b-lg" disabled={busy}>{busy ? "Creating…" : "Create account and continue"}</button>
         <p className="switch">Already have an account? <Link to="/login">Sign in</Link></p>
+      </form>
+    </AuthLayout>
+  );
+}
+
+export function ForgotPasswordPage() {
+  useDocumentTitle("Reset your password · Amicable");
+  const loc = useLocation();
+  const [email, setEmail] = useState(() => (loc.state as { email?: string } | null)?.email ?? "");
+  const [sent, setSent] = useState<{ delivery: "email" | "console" } | null>(null);
+  const { busy, error, run } = useAction();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const res = await run(() => api<{ ok: true; delivery: "email" | "console" }>("/api/auth/forgot", { body: { email } }));
+    if (res) setSent(res);
+  };
+  return (
+    <AuthLayout>
+      <form className="auth-form" onSubmit={submit}>
+        <span className="auth-mobile-brand"><BrandRow /></span>
+        <div>
+          <h1>Forgot your password?</h1>
+          <p className="lead">Enter the email you sign in with and we'll send you a link to choose a new one.</p>
+        </div>
+        <ErrorNote error={error} />
+        {sent ? (
+          <>
+            {/* The same message whether or not the email has an account. */}
+            <div className="note note-ok" role="status">
+              <span>If <b>{email}</b> has an Amicable account, a reset link is on its way. It works once, for 20 minutes.</span>
+            </div>
+            {sent.delivery === "console" && (
+              <div className="note note-warn" role="note">
+                <span><b>Local/demo mode:</b> email isn't set up on this server (SMTP settings in <code>.env</code>), so the link is printed in the terminal running the server instead.</span>
+              </div>
+            )}
+            <button type="button" className="b b-lg" onClick={() => setSent(null)}>Send another link</button>
+          </>
+        ) : (
+          <>
+            <Field label="Email"><input className="in" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
+            <button className="b b-primary b-lg" disabled={busy}>{busy ? "Sending…" : "Send reset link"}</button>
+          </>
+        )}
+        <p className="switch">Remembered it? <Link to="/login">Sign in</Link></p>
+      </form>
+    </AuthLayout>
+  );
+}
+
+/** Reads the token from #token=… once, then removes it from the address bar and history. */
+function useResetToken(): string {
+  const [token] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("token") ?? "");
+  useEffect(() => {
+    if (window.location.hash) window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+  }, []);
+  return token;
+}
+
+export function ResetPasswordPage() {
+  useDocumentTitle("Choose a new password · Amicable");
+  const { setMe } = useSession();
+  const navigate = useNavigate();
+  const token = useResetToken();
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [mismatch, setMismatch] = useState(false);
+  const { busy, error, run } = useAction();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setMismatch(password !== confirm);
+    if (password !== confirm) return;
+    const me = await run(() => api<MeResponse>("/api/auth/reset", { body: { token, password } }));
+    if (!me) return;
+    setMe(me);
+    navigate("/app", { replace: true });
+  };
+  return (
+    <AuthLayout>
+      <form className="auth-form" onSubmit={submit}>
+        <span className="auth-mobile-brand"><BrandRow /></span>
+        <div>
+          <h1>Choose a new password</h1>
+          <p className="lead">You'll be signed out everywhere else, then signed in here.</p>
+        </div>
+        {!token ? (
+          <>
+            <ErrorNote error="This reset link is incomplete. Open the link from the email again, or ask for a new one." />
+            <Link className="b b-primary b-lg" to="/forgot-password">Ask for a new link</Link>
+          </>
+        ) : (
+          <>
+            <ErrorNote error={mismatch ? "The two passwords don't match." : error} />
+            <Field label="New password" required help="At least 8 characters, with a letter and a number.">
+              <input className="in" type="password" required minLength={8} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+            </Field>
+            <Field label="New password again" required>
+              <input className="in" type="password" required minLength={8} autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+            </Field>
+            <button className="b b-primary b-lg" disabled={busy}>{busy ? "Saving…" : "Save and sign in"}</button>
+            {error && <p className="switch"><Link to="/forgot-password">Ask for a new link</Link></p>}
+          </>
+        )}
       </form>
     </AuthLayout>
   );

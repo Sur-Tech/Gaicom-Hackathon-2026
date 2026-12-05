@@ -3,7 +3,7 @@ import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useSession, chooseBusinessId } from "./session";
 import { Spinner } from "./components/ui";
 import LandingPage from "./pages/HomePage";
-import { LoginPage, SignupPage } from "./pages/AuthPages";
+import { ForgotPasswordPage, LoginPage, ResetPasswordPage, SignupPage } from "./pages/AuthPages";
 
 const OnboardingPage = lazy(() => import("./pages/OnboardingPage"));
 const AppShell = lazy(() => import("./components/AppShell"));
@@ -37,6 +37,8 @@ export default function App() {
         <Route path="/" element={<LandingPage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/signup" element={<SignupPage />} />
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/onboarding/:bid" element={<RequireUser><OnboardingPage /></RequireUser>} />
         <Route path="/app/*" element={<RequireUser><AppEntry /></RequireUser>} />
         <Route path="/b/:slug" element={<StorefrontPage />} />

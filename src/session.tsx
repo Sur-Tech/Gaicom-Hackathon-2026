@@ -23,7 +23,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, []);
   useEffect(() => {
     refresh()
-      .catch(() => setMe({ user: null, businesses: [], aiAvailable: false, googleSignIn: false }))
+      .catch(() => setMe({ user: null, businesses: [], lastBusinessId: null, aiAvailable: false, googleSignIn: false }))
       .finally(() => setLoading(false));
   }, [refresh]);
   return <SessionCtx.Provider value={{ me, loading, refresh, setMe }}>{children}</SessionCtx.Provider>;
@@ -53,13 +53,21 @@ const BizCtx = createContext<BizValue | null>(null);
 const RANK: Record<Role, number> = { staff: 1, manager: 2, owner: 3 };
 const KEY = "stormdesk.business";
 
-export function rememberBusiness(id: string) {
+/**
+ * Remember the business in this browser and on the account (so another browser opens it too).
+ * Await it before refreshing `me` or leaving the page, so the saved choice is the new one.
+ * Never rejects: if the server can't be reached, this browser still remembers it.
+ */
+export async function rememberBusiness(id: string): Promise<void> {
   localStorage.setItem(KEY, id);
+  await api("/api/auth/last-business", { method: "PUT", body: { businessId: id } }).catch(() => undefined);
 }
 
+/** The account's saved business first, then this browser's, then the first one. */
 export function chooseBusinessId(me: MeResponse): string | null {
-  const saved = localStorage.getItem(KEY);
-  if (saved && me.businesses.some((b) => b.id === saved)) return saved;
+  for (const id of [me.lastBusinessId, localStorage.getItem(KEY)]) {
+    if (id && me.businesses.some((b) => b.id === id)) return id;
+  }
   return me.businesses[0]?.id ?? null;
 }
 

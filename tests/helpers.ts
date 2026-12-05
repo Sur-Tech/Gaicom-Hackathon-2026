@@ -54,7 +54,7 @@ export interface Env {
 }
 
 export async function makeEnv(
-  opts: { client?: ModelClient | null; voice?: (db: ReturnType<typeof openDb>, clock: () => number) => VoiceService; ordersPer10Min?: number; trustProxy?: number | string[] | false; google?: GoogleConfig | null; googleFetch?: typeof fetch; weatherFetch?: typeof fetch; mailer?: Mailer; caller?: Caller } = {},
+  opts: { client?: ModelClient | null; voice?: (db: ReturnType<typeof openDb>, clock: () => number) => VoiceService; ordersPer10Min?: number; trustProxy?: number | string[] | false; google?: GoogleConfig | null; googleFetch?: typeof fetch; weatherFetch?: typeof fetch; mailer?: Mailer; caller?: Caller; appUrl?: string } = {},
 ): Promise<Env> {
   let now = T0;
   const db = openDb(":memory:");
@@ -66,7 +66,7 @@ export async function makeEnv(
   const weatherFetch = opts.weatherFetch ?? ((async () => { throw new Error("no network in tests"); }) as unknown as typeof fetch);
   const s = new Services({ db, ai, uploadsDir, clock, voice, weatherFetch, mailer: opts.mailer ?? new Mailer(null, null), caller: opts.caller ?? new Caller(null) });
   const { app } = await buildApp({
-    services: s, ordersPer10Min: opts.ordersPer10Min ?? 1000, trustProxy: opts.trustProxy, google: opts.google, googleFetch: opts.googleFetch,
+    services: s, ordersPer10Min: opts.ordersPer10Min ?? 1000, trustProxy: opts.trustProxy, google: opts.google, googleFetch: opts.googleFetch, appUrl: opts.appUrl,
   });
   return { s, app, setNow: (t) => (now = t), advance: (ms) => (now += ms), now: () => now };
 }

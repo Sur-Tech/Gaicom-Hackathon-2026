@@ -22,6 +22,8 @@ const { app } = await buildApp({
   secureCookies: process.env.COOKIE_SECURE === "true",
   google: googleConfigFromEnv(),
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
+  // Links in emails must point at the site, never at whatever Host header a request sent.
+  appUrl: process.env.APP_URL?.trim() || (production ? `http://localhost:${PORT}` : "http://localhost:5173"),
 });
 
 // Time passing changes kitchen plans (overruns, oven timers), so re-plan regularly.

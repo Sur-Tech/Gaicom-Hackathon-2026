@@ -50,15 +50,18 @@ describe("accounts and onboarding", () => {
   });
 
   it("behind a trusted proxy, rate limits apply to each visitor rather than to the proxy", async () => {
+    // A different email each time: one email is locked after 5 wrong passwords for everyone
+    // (tests/auth.test.ts); this is about the per-address cap of 30 tries across all emails.
+    let n = 0;
     const attempt = (app: Awaited<ReturnType<typeof makeEnv>>["app"], visitor: string) =>
-      app.inject({ method: "POST", url: "/api/auth/login", headers: { "x-forwarded-for": visitor }, payload: { email: "same@x.example", password: "wrongpass1" } });
+      app.inject({ method: "POST", url: "/api/auth/login", headers: { "x-forwarded-for": visitor }, payload: { email: `user${n++}@x.example`, password: "wrongpass1" } });
     const proxied = (await makeEnv({ trustProxy: 1 })).app;
-    for (let i = 0; i < 10; i++) expect((await attempt(proxied, "198.51.100.1")).statusCode).toBe(401);
+    for (let i = 0; i < 30; i++) expect((await attempt(proxied, "198.51.100.1")).statusCode).toBe(401);
     expect((await attempt(proxied, "198.51.100.1")).statusCode).toBe(429);
     expect((await attempt(proxied, "198.51.100.2")).statusCode).toBe(401); // a different visitor isn't locked out
     // Without TRUST_PROXY the header is ignored, so a client can't dodge limits by forging it.
     const direct = (await makeEnv()).app;
-    for (let i = 0; i < 10; i++) await attempt(direct, `203.0.113.${i}`);
+    for (let i = 0; i < 30; i++) await attempt(direct, `203.0.113.${i}`);
     expect((await attempt(direct, "203.0.113.99")).statusCode).toBe(429);
   });
 

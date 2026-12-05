@@ -31,6 +31,8 @@ export interface AppDeps {
   /** Tests only: stands in for the network calls to Google. */
   googleFetch?: typeof fetch;
   logger?: boolean;
+  /** Where visitors open the site, for links in emails (password reset). Default http://localhost:5173. */
+  appUrl?: string;
   /** Website orders allowed per IP per 10 minutes. */
   ordersPer10Min?: number;
   /**
@@ -142,7 +144,7 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
   app.get("/api/health", async () => ({ ok: true, aiAvailable: s.ai.available }));
 
   const google = deps.google ? new GoogleSignIn(deps.google, deps.googleFetch ?? fetch, s.clock) : null;
-  accountRoutes(app, s, assistant, { secureCookies: !!deps.secureCookies, google });
+  accountRoutes(app, s, assistant, { secureCookies: !!deps.secureCookies, google, appUrl: (deps.appUrl ?? "http://localhost:5173").replace(/\/+$/, "") });
   workspaceRoutes(app, s);
   restaurantRoutes(app, s);
   publicRoutes(app, s, agent, { ordersPer10Min: deps.ordersPer10Min ?? 30 });

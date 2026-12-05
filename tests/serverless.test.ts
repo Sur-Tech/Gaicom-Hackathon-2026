@@ -121,6 +121,22 @@ describe("signed session cookies (SESSION_SECRET)", () => {
     expect(env.s.auth.userForToken(token)).toBeNull(); // expired after 14 days
   });
 
+  it("a password reset signs out signed cookies made before it, and the remember-me choice sets the length", async () => {
+    process.env.SESSION_SECRET = "test-secret-0123456789abcdef";
+    const env = await makeEnv();
+    const r = await restaurant(env.s, "Slice Spot");
+    const before = env.s.auth.createSession(r.user.id);
+    const short = env.s.auth.createSession(r.user.id, { remember: false });
+    const claims = (t: string) => JSON.parse(Buffer.from(t.split(".")[1], "base64url").toString("utf8")) as { e: number };
+    expect(claims(short).e).toBeLessThan(claims(before).e);
+    env.advance(60_000);
+    const reset = env.s.auth.requestReset(r.user.email)!;
+    await env.s.auth.resetPassword(reset.token, "a-brand-new-password-2026");
+    expect(env.s.auth.userForToken(before)).toBeNull();
+    env.advance(1000);
+    expect(env.s.auth.userForToken(env.s.auth.createSession(r.user.id))?.id).toBe(r.user.id);
+  });
+
   it("without SESSION_SECRET, sessions stay database rows (local server)", async () => {
     const env = await makeEnv();
     const r = await restaurant(env.s, "Slice Spot");
