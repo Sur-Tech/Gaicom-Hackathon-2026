@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { Brain } from "lucide-react";
 import { api } from "../../api";
 import { useBiz } from "../../session";
 import { Markdown } from "../../components/Markdown";
 import { AiOffNote, Icon, PageHeader } from "../../components/ui";
 import { MicButton, SpeakerToggle, VoiceStatus } from "../../components/Voice";
 import { useVoiceChat } from "../../voice";
+import { MemoryPanel, type MemoryView } from "../../components/MemoryPanel";
 
 interface Action { kind: string; label: string; link: string }
 interface Turn { role: "me" | "ai" | "error"; text: string; actions?: Action[] }
@@ -19,6 +21,35 @@ export default function AssistantPage() {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
+  const [params] = useSearchParams();
+  const [showMem, setShowMem] = useState(() => params.get("memory") === "1" || localStorage.getItem("amicable.memoryPanel") !== "off");
+  const [mem, setMem] = useState<MemoryView | null>(null);
+  const [fresh, setFresh] = useState<Set<string>>(new Set());
+  const [learned, setLearned] = useState<string | null>(null);
+  const memRef = useRef<MemoryView | null>(null);
+  memRef.current = mem;
+
+  const loadMemory = useCallback(async (announce: boolean) => {
+    try {
+      const next = await api<MemoryView>(b("/memory"));
+      const before = new Set(memRef.current?.memories.map((m) => m.id) ?? []);
+      const added = memRef.current ? next.memories.filter((m) => !before.has(m.id)) : [];
+      setMem(next);
+      if (announce && added.length) {
+        setFresh(new Set(added.map((m) => m.id)));
+        setLearned(added[0].text);
+      }
+    } catch {
+      /* the panel shows its own errors when used; a missed refresh is harmless */
+    }
+  }, [b]);
+  useEffect(() => { void loadMemory(false); }, [loadMemory]);
+  useEffect(() => {
+    if (!learned) return;
+    const t = setTimeout(() => setLearned(null), 6000);
+    return () => clearTimeout(t);
+  }, [learned]);
+  const toggleMem = () => setShowMem((v) => { localStorage.setItem("amicable.memoryPanel", v ? "off" : "on"); return !v; });
 
   useEffect(() => {
     sessionStorage.setItem(KEY(business.id), JSON.stringify({ turns: turns.slice(-40), sessionId }));
@@ -46,6 +77,10 @@ export default function AssistantPage() {
       setSessionId(r.sessionId);
       setTurns((t) => [...t, { role: "ai", text: r.reply, actions: r.actions }]);
       voice.replied(r.reply);
+      // Learning happens in the background after the reply; look for new notes a little later.
+      void loadMemory(true);
+      setTimeout(() => void loadMemory(true), 3000);
+      setTimeout(() => void loadMemory(true), 8000);
     } catch (e) {
       setTurns((t) => [...t, { role: "error", text: (e as Error).message }]);
     } finally {
@@ -69,11 +104,15 @@ export default function AssistantPage() {
         actions={
           <>
             <SpeakerToggle voice={voice} />
+            <button className={`b mem-toggle${showMem ? " on" : ""}`} onClick={toggleMem} aria-pressed={showMem}>
+              <Brain size={16} aria-hidden="true" /> Memory{mem ? ` (${mem.memories.length})` : ""}
+            </button>
             {!!turns.length && <button className="b" onClick={() => { voice.stopSpeaking(); setTurns([]); setSessionId(null); }}>New conversation</button>}
           </>
         }
       />
       <AiOffNote available={aiAvailable} />
+      <div className={`asst-wrap${showMem ? " with-mem" : ""}`}>
       <div className="chat">
         <div className="chat-log" ref={logRef} aria-live="polite">
           {!turns.length && (
@@ -102,6 +141,11 @@ export default function AssistantPage() {
           )}
           {busy && <div className="msg ai muted">Working on it…</div>}
         </div>
+        {learned && (
+          <button className="mem-learned" onClick={() => { if (!showMem) toggleMem(); }} aria-live="polite">
+            <Brain size={14} aria-hidden="true" /> <b>Learned:</b> {learned}
+          </button>
+        )}
         <VoiceStatus voice={voice} />
         <form className="chat-form" onSubmit={submit}>
           <label className="sr-only" htmlFor="ask">Message</label>
@@ -112,6 +156,8 @@ export default function AssistantPage() {
           <MicButton voice={voice} disabled={busy || !aiAvailable} />
           <button className="b b-primary" disabled={busy || !text.trim() || !aiAvailable} aria-label="Send"><Icon name="Send" size={16} /></button>
         </form>
+      </div>
+      {showMem && <MemoryPanel view={mem} setView={setMem} fresh={fresh} onClose={toggleMem} />}
       </div>
       <p className="tiny faint">AI can make mistakes. Drafts and summaries are for your review; nothing is sent to customers automatically. Not legal, tax or accounting advice.</p>
     </>

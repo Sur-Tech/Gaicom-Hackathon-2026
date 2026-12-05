@@ -10,6 +10,7 @@ import { ctx, currentUser, HttpError, limiter, optText, parse, requireRole, requ
 import { buildDashboard, briefingFacts } from "../insights";
 import { tx } from "../db";
 import { writeBriefing } from "../ai/writers";
+import { looksSensitive } from "../ai/memory";
 import { GoogleAuthError, type GoogleSignIn } from "../googleAuth";
 
 const GOOGLE_COOKIE = "sd_google";
@@ -253,5 +254,42 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
     const c = ctx(req);
     const body = parse(z.object({ sessionId: z.string().max(80).nullish(), text: z.string().min(1).max(4000) }), req.body);
     return assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text);
+  });
+
+  // ---------- what the assistant remembers (the signed-in person's own notes, this business only) ----------
+
+  const memoryView = (bid: string, userId: string) => ({ learning: s.memory.learning(bid, userId), memories: s.memory.list(bid, userId) });
+  const memoryLimit = limiter(60, 60_000);
+
+  app.get("/api/b/:bid/memory", async (req) => {
+    const c = ctx(req);
+    return memoryView(c.business.id, c.user.id);
+  });
+  app.post("/api/b/:bid/memory", async (req) => {
+    memoryLimit(req, "memory");
+    const c = ctx(req);
+    const body = parse(z.object({ text: z.string().trim().min(3).max(200), kind: z.enum(["preference", "fact", "style"]).default("fact") }), req.body);
+    if (looksSensitive(body.text)) throw new HttpError(400, "That looks private (a password, card or ID number), so it isn't stored.");
+    s.memory.add(c.business.id, c.user.id, body.text, body.kind, "told");
+    return memoryView(c.business.id, c.user.id);
+  });
+  app.put("/api/b/:bid/memory/settings", async (req) => {
+    memoryLimit(req, "memory");
+    const c = ctx(req);
+    const body = parse(z.object({ learning: z.boolean() }), req.body);
+    s.memory.setLearning(c.business.id, c.user.id, body.learning);
+    return memoryView(c.business.id, c.user.id);
+  });
+  app.delete<{ Params: { bid: string; memoryId: string } }>("/api/b/:bid/memory/:memoryId", async (req) => {
+    memoryLimit(req, "memory");
+    const c = ctx(req);
+    if (!s.memory.remove(c.business.id, c.user.id, req.params.memoryId)) throw new HttpError(404, "That note doesn't exist.");
+    return memoryView(c.business.id, c.user.id);
+  });
+  app.delete("/api/b/:bid/memory", async (req) => {
+    memoryLimit(req, "memory");
+    const c = ctx(req);
+    s.memory.clear(c.business.id, c.user.id);
+    return memoryView(c.business.id, c.user.id);
   });
 }

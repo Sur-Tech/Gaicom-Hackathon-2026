@@ -272,6 +272,28 @@ CREATE TABLE IF NOT EXISTS ai_usage (
   created_at    INTEGER NOT NULL
 );
 
+-- ---------- AI memory ----------
+-- What the assistant has learned about one person at one business (never shared across
+-- businesses or teammates). New tables, so older database files need no migration.
+CREATE TABLE IF NOT EXISTS ai_memories (
+  id            TEXT PRIMARY KEY,
+  business_id   TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind          TEXT NOT NULL CHECK (kind IN ('preference','fact','style')),
+  text          TEXT NOT NULL,
+  source        TEXT NOT NULL CHECK (source IN ('learned','told')),
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memories_owner ON ai_memories(business_id, user_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS ai_memory_settings (
+  business_id   TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  learning      INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (business_id, user_id)
+);
+
 -- ---------- restaurant pack ----------
 CREATE TABLE IF NOT EXISTS orders (
   id               TEXT PRIMARY KEY,

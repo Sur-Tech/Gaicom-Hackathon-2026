@@ -12,6 +12,7 @@ import { TOOLS, TOOL_BY_ID, toolsForCategories } from "../../shared/platform";
 import { formatCents } from "../../shared/pricing";
 import { formatDateTime, localDate, startOfLocalDay, zonedToEpoch } from "../../shared/time";
 import { buildInsights, briefingFacts, insightFacts } from "../insights";
+import { looksSensitive } from "./memory";
 import type { BusinessProfile } from "../../shared/platformTypes";
 
 interface AssistantSession {
@@ -19,12 +20,14 @@ interface AssistantSession {
   userId: string;
   bid: string;
   messages: MessageParam[];
+  /** Plain user/assistant text of recent turns, for background learning. */
+  turns: { user: string; assistant: string }[];
   busy: boolean;
   lastActivity: number;
 }
 
 export interface AssistantAction {
-  kind: "task" | "customer" | "document" | "invoice" | "appointment";
+  kind: "task" | "customer" | "document" | "invoice" | "appointment" | "memory";
   label: string;
   link: string;
 }
@@ -45,7 +48,7 @@ export class Assistant {
       const found = this.sessions.get(id);
       if (found && found.userId === userId && found.bid === bid) return found;
     }
-    const s: AssistantSession = { id: crypto.randomUUID(), userId, bid, messages: [], busy: false, lastActivity: now };
+    const s: AssistantSession = { id: crypto.randomUUID(), userId, bid, messages: [], turns: [], busy: false, lastActivity: now };
     this.sessions.set(s.id, s);
     return s;
   }
@@ -58,6 +61,12 @@ export class Assistant {
     const t: ToolDef[] = [
       { name: "business_overview", strict: true, description: "Today's snapshot: tasks, overdue items, appointments, customers waiting for replies, expiring documents, kitchen/invoice/lead status.", input_schema: obj({}) },
       { name: "recommend_tools", strict: true, description: "List platform tools this business hasn't turned on yet that fit its industry, with what each does.", input_schema: obj({}) },
+      {
+        name: "remember", strict: true,
+        description: "Save a note about the user for future chats, when they ask you to remember something or state a lasting preference. Never save passwords, card or bank numbers, or ID numbers.",
+        input_schema: obj({ note: { type: "string", description: "One short third-person sentence, e.g. \"Prefers replies under 5 bullet points.\"" }, kind: { type: "string", enum: ["preference", "fact", "style"] } }),
+      },
+      { name: "forget", strict: true, description: "Delete saved notes about the user that mention these words, when they ask you to forget something.", input_schema: obj({ about: { type: "string" } }) },
     ];
     if (this.on(bid, "tasks")) {
       t.push(
@@ -115,7 +124,7 @@ export class Assistant {
     return t;
   }
 
-  private system(b: BusinessProfile, userName: string): string {
+  private system(b: BusinessProfile, userId: string, userName: string): string {
     const enabled = TOOLS.filter((t) => this.on(b.id, t.id)).map((t) => `${t.name} (${t.route ?? "in app"})`);
     return `You are Amicable's AI business assistant, helping ${userName} run ${b.name}. You can use tools to read and change this business's records.
 
@@ -131,7 +140,7 @@ Rules
 Tools this business has turned on: ${enabled.join("; ") || "none yet"}.
 
 BUSINESS PROFILE
-${businessContext(b)}`;
+${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
   }
 
   async chat(userId: string, userName: string, bid: string, sessionId: string | null, text: string): Promise<{ sessionId: string; reply: string; actions: AssistantAction[] }> {
@@ -147,21 +156,24 @@ ${businessContext(b)}`;
     const b = this.s.platform.getBusiness(bid);
     s.messages.push({ role: "user", content: msg });
     try {
-      const system = this.system(b, userName);
+      const system = this.system(b, userId, userName);
       const tools = this.tools(bid);
       for (let round = 0; round < MAX_ROUNDS; round++) {
         const res = await this.s.ai.create(bid, "assistant", { system, messages: s.messages, tools, maxTokens: 6000, effort: "medium" });
         s.messages.push({ role: "assistant", content: res.content as ContentBlock[] });
         const uses = res.content.filter((c): c is ToolUseBlock => c.type === "tool_use");
         if (res.stop_reason !== "tool_use" || !uses.length) {
-          return { sessionId: s.id, reply: textOf(res.content as ContentBlock[]) || "Done.", actions };
+          const reply = textOf(res.content as ContentBlock[]) || "Done.";
+          s.turns = [...s.turns, { user: msg, assistant: reply }].slice(-6);
+          this.s.memory.observe(bid, userId, userName, b.name, s.turns);
+          return { sessionId: s.id, reply, actions };
         }
         const results: ToolResultBlockParam[] = [];
         for (const u of uses) {
           let out: unknown;
           let isError = false;
           try {
-            out = await this.run(b, userName, u.name, u.input, actions);
+            out = await this.run(b, userId, userName, u.name, u.input, actions);
           } catch (err) {
             isError = true;
             const known = err instanceof PlatformError || err instanceof ServiceError || err instanceof AIUnavailableError;
@@ -181,7 +193,7 @@ ${businessContext(b)}`;
     }
   }
 
-  private async run(b: BusinessProfile, userName: string, name: string, input: unknown, actions: AssistantAction[]): Promise<unknown> {
+  private async run(b: BusinessProfile, userId: string, userName: string, name: string, input: unknown, actions: AssistantAction[]): Promise<unknown> {
     const bid = b.id;
     const ws = this.s.workspace(bid);
     const tz = b.timezone;
@@ -199,6 +211,17 @@ ${businessContext(b)}`;
             .map((t) => ({ name: t.name, does: t.summary, where: "AI Tools library" })),
           coming_soon: toolsForCategories(b.categories).filter((t) => t.availability !== "built").map((t) => t.name),
         };
+      }
+      case "remember": {
+        const i = input as { note: string; kind: "preference" | "fact" | "style" };
+        if (looksSensitive(String(i.note ?? ""))) return { ok: false, error: "That looks private (a password, number or ID), so it wasn't saved." };
+        const saved = this.s.memory.add(bid, userId, i.note, i.kind, "told");
+        if (saved) actions.push({ kind: "memory", label: `Remembered: ${saved.text}`, link: "/app/assistant?memory=1" });
+        return { ok: true, saved: saved?.text ?? null, note: saved ? "Saved. They can see or delete it on the AI Assistant page." : "Already remembered (or empty)." };
+      }
+      case "forget": {
+        const gone = this.s.memory.forgetAbout(bid, userId, (input as { about: string }).about);
+        return { ok: true, forgot: gone, note: gone.length ? undefined : "No saved note matched." };
       }
       case "list_tasks": {
         const tasks = ws.listTasks({ includeDone: (input as { include_done: boolean }).include_done, limit: 50 });
