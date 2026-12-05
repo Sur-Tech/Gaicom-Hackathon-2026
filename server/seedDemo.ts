@@ -193,6 +193,15 @@ kitchen.recompute("seed");
     [-7, 18_900, "PSE&G", "Electric bill", "Rent & Utilities"], [-5, 47_710, "Riverton Produce", "Weekly produce", "Inventory / Cost of Goods"],
     [-3, 12_400, "BoxCo", "Pizza boxes", "Inventory / Cost of Goods"], [-2, 6_500, "Riverton Gazette", "Coupon ad", "Marketing & Advertising"],
   ] as const) asOf(at(d, "10:00"), () => ws.createExpense({ spentAt: at(d, "10:00"), amountCents: amt, vendor, description: desc, category: cat }));
+  // A supplier, and two earlier reorder emails on the same weekday as today, so Amicable has a
+  // learned habit to offer in the demo ("You usually reorder mozzarella on Saturdays...").
+  asOf(at(-30, "09:00"), () => ws.createCustomer({ name: "Jersey Dairy", email: "orders@jerseydairy.example", notes: "Supplier: mozzarella and dairy", source: "manual" }));
+  {
+    const reorder = (daysAgo: number) => ({ item: "mozzarella", qty: 20, unit: "pounds", supplier: "Jersey Dairy", at: at(-daysAgo, "09:30"), weekday: new Date(at(-daysAgo, "12:00")).getUTCDay() });
+    const emails = [14, 7].map((d) => ({ to: "Jersey Dairy", at: at(-d, "09:30"), greeting: "Hi {name} team,", closing: "Thanks, / Alex" }));
+    setSetting(s.db, P, `amicable_habits:${alex.id}`, { emails, reorders: [reorder(14), reorder(7)], checkins: [], answers: {}, hidden: [] });
+    s.learning.refreshNotes(P, alex.id);
+  }
   // A caller asking about catering, waiting for the manager.
   asOf(at(0, "10:42"), () => {
     const cust = ws.createCustomer({ name: "Denise Park", phone: "(555) 014-7781", source: "phone" });

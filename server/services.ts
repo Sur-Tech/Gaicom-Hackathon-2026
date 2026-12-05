@@ -14,6 +14,7 @@ import { OrderService } from "./restaurant/orders";
 import { WeatherService } from "./weather";
 import { Mailer } from "./mailer";
 import { Caller } from "./caller";
+import { Learning } from "./ai/learning";
 import { getSetting } from "./db";
 
 export interface ServicesOptions {
@@ -43,6 +44,8 @@ export class Services {
   /** Weather and the expected-crowd forecast (Open-Meteo, no key needed). */
   readonly weather: WeatherService;
   readonly mailer: Mailer;
+  /** What Amicable learns from the owner's habits and the business data. */
+  readonly learning: Learning;
   readonly caller: Caller;
   readonly clock: () => number;
   /** "orders" (businessId, orderIds) whenever any restaurant's orders or plan change. */
@@ -58,6 +61,7 @@ export class Services {
     this.platform = new Platform(this.db, this.clock, () => this.ai.available);
     this.docs = new DocumentStore(this.db, opts.uploadsDir, this.ai, this.clock);
     this.memory = new MemoryStore(this.db, this.ai, this.clock);
+    this.learning = new Learning(this.db, this.memory, this.clock);
     this.voice = opts.voice ?? VoiceService.fromEnv(this.db, fetch, this.clock);
     this.mailer = opts.mailer ?? Mailer.fromEnv();
     this.caller = opts.caller ?? Caller.fromEnv();

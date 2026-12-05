@@ -36,6 +36,8 @@ interface AssistantSession {
   /** The owner's latest message. */
   lastUserText: string;
   prevReply: string;
+  /** A learned suggestion Amicable just offered ("You usually reorder ... Want me to?"). */
+  offer: { id: string; prompt: string } | null;
   busy: boolean;
   lastActivity: number;
 }
@@ -121,7 +123,7 @@ export class Assistant {
       const found = this.sessions.get(id);
       if (found && found.userId === userId && found.bid === bid) return found;
     }
-    const s: AssistantSession = { id: crypto.randomUUID(), userId, bid, messages: [], turns: [], pending: null, turn: 0, lastUserText: "", prevReply: "", busy: false, lastActivity: now };
+    const s: AssistantSession = { id: crypto.randomUUID(), userId, bid, messages: [], turns: [], pending: null, turn: 0, lastUserText: "", prevReply: "", offer: null, busy: false, lastActivity: now };
     this.sessions.set(s.id, s);
     return s;
   }
@@ -308,7 +310,7 @@ TEXT MODE: be concise and practical; short Markdown lists are fine when they hel
 Tools this business has turned on: ${enabled.join("; ") || "none yet"}.
 
 BUSINESS PROFILE
-${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
+${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.s.learning.promptBlock(b.id, userId, b.timezone)}`;
   }
 
   /**
@@ -330,7 +332,11 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
     if (d.tasks.overdue.length) bits.push(`${d.tasks.overdue.length} overdue task${d.tasks.overdue.length === 1 ? "" : "s"}`);
     if (d.appointments?.today?.length) bits.push(`${d.appointments.today.length} appointment${d.appointments.today.length === 1 ? "" : "s"} today`);
     const list = bits.length > 1 ? `${bits.slice(0, -1).join(", ")} and ${bits[bits.length - 1]}` : bits[0];
-    const reply = `Hey ${first}. ${list ? `So right now you've got ${list}.` : "Pretty quiet right now, nothing urgent."} What do you want to start with?`;
+    // A learned habit for today goes first ("You usually reorder mozzarella on Saturdays...").
+    const tz = this.s.platform.getBusiness(bid).timezone;
+    const habit = this.s.learning.habitSuggestions(bid, userId, tz)[0];
+    s.offer = habit ? { id: habit.id, prompt: habit.prompt } : null;
+    const reply = `Hey ${first}. ${list ? `So right now you've got ${list}.` : "Pretty quiet right now, nothing urgent."} ${habit ? habit.text : "What do you want to start with?"}`;
     s.messages.push({ role: "assistant", content: reply });
     s.lastActivity = this.s.clock();
     return { sessionId: s.id, reply };
@@ -338,9 +344,25 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
 
   async chat(userId: string, userName: string, bid: string, sessionId: string | null, text: string, mode: ChatMode = "text"): Promise<{ sessionId: string; reply: string; actions: AssistantAction[] }> {
     if (!this.s.ai.available) throw new AIUnavailableError();
-    const msg = String(text ?? "").trim().slice(0, 4000);
+    let msg = String(text ?? "").trim().slice(0, 4000);
     if (!msg) throw new PlatformError(400, "Type a message first.");
     const s = this.session(sessionId, userId, bid);
+    this.s.learning.checkIn(bid, userId, this.s.platform.getBusiness(bid).timezone);
+    // Answer to a learned suggestion: yes runs it, no is remembered (twice = never again).
+    if (s.offer && !s.busy) {
+      const offer = s.offer;
+      s.offer = null;
+      if (saysYes(msg) && msg.split(/\s+/).length <= 8) {
+        this.s.learning.answered(bid, userId, offer.id, true);
+        msg = offer.prompt;
+      } else if (NO.test(msg) || /\b(not now|no thanks|skip( it)?|later)\b/i.test(msg)) {
+        this.s.learning.answered(bid, userId, offer.id, false);
+        const reply = "No problem, I'll leave it.";
+        s.messages.push({ role: "user", content: msg }, { role: "assistant", content: reply });
+        s.prevReply = reply;
+        return { sessionId: s.id, reply, actions: [] };
+      }
+    }
     if (s.busy) throw new PlatformError(409, "Still working on your last message.");
     s.busy = true;
     s.lastActivity = this.s.clock();
@@ -706,6 +728,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
         }
         this.s.platform.logActivity(bid, actor, "email", `Emailed ${who}: ${subject}`, "/app");
         actions.push({ kind: "email", label: `Emailed ${who}`, link: "/app" });
+        this.s.learning.emailSent(bid, userId, tz, { toName, to: toEmail, subject, body });
         return { ok: true, to: toEmail, to_name: toName, subject };
       }
       case "make_call": {

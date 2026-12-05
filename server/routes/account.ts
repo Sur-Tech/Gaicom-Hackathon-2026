@@ -282,6 +282,22 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
     const since = Math.max(Number((req.query as { since?: string }).since) || now - 60_000, now - 24 * 3600_000);
     return { now, alerts: alertsSince(s.db, bid, since, now) };
   });
+  // What Amicable has learned (the owner's habits + business data); each item can be deleted.
+  app.get("/api/b/:bid/amicable/learned", async (req) => {
+    const c = ctx(req);
+    return { items: s.learning.list(c.business.id, c.user.id, c.business.timezone) };
+  });
+  app.delete<{ Params: { bid: string; id: string } }>("/api/b/:bid/amicable/learned/:id", async (req) => {
+    const c = ctx(req);
+    return { ok: s.learning.remove(c.business.id, c.user.id, req.params.id) };
+  });
+  // The owner took or turned down a suggestion chip.
+  app.post<{ Params: { bid: string; id: string } }>("/api/b/:bid/amicable/suggestions/:id", async (req) => {
+    const c = ctx(req);
+    const body = parse(z.object({ yes: z.boolean() }), req.body);
+    s.learning.answered(c.business.id, c.user.id, req.params.id.slice(0, 120), body.yes);
+    return { ok: true };
+  });
   // How the owner wants Amicable to talk to them.
   app.get("/api/b/:bid/amicable/prefs", async (req) => ({ ...getPrefs(s.db, ctx(req).business.id), poweredBy: providerName(s.ai.client) }));
   app.put("/api/b/:bid/amicable/prefs", async (req) => {
