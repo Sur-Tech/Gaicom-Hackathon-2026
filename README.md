@@ -52,7 +52,7 @@ Also see [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) (three-minute judging demo
 - **Backend:** Fastify 5, `@fastify/static`, `@fastify/cookie`, zod 4 validation.
 - **Database:** SQLite through Node's built-in `node:sqlite`, in WAL mode. No database server to install.
 - **Real-time updates:** Server-Sent Events, for the kitchen board and customer order pages.
-- **AI:** Google Gemini (`gemini-3.8-flash` by default, `gemini-3.6-flash` as the retry model) or Groq (`openai/gpt-oss-120b`; `qwen/qwen3.8-27b` reads images and is the retry model), both through their OpenAI-compatible APIs, using a tool-calling loop. Set `GEMINI_API_KEY` and/or `GROQ_API_KEY` in `.env`. With both, Gemini answers first and Groq takes over if Gemini fails or hits a rate limit (`AI_PROVIDER=groq` swaps them).
+- **AI:** Google Gemini (`gemini-3.6-flash` by default, `gemini-3.5-flash` as the retry model) or Groq (`openai/gpt-oss-120b`; `qwen/qwen3.8-27b` reads images and is the retry model), both through their OpenAI-compatible APIs, using a tool-calling loop. Set `GEMINI_API_KEY` and/or `GROQ_API_KEY` in `.env`. With both, Gemini answers first and Groq takes over if Gemini fails or hits a rate limit (`AI_PROVIDER=groq` swaps them).
 - **Frontend:** React 19, React Router 7, Vite 8; plain CSS, with no UI framework.
 - **Voice (simulator):** the browser's Web Speech API, for recognition and speech output.
 - **Tests:** Vitest 5.

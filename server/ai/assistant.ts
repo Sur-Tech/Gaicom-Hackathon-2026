@@ -429,6 +429,10 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
       const page = this.pages(bid).find((k) => k === want || k === want.replace(/s$/, "") || PAGES[k].label.toLowerCase() === want);
       if (page) return { name: "navigate", input: { page } };
     }
+    // Weather / "how busy tonight": answered from live data on the server (no model call, nothing invented).
+    if (/\b(weather|rain|snow|temperature|how busy|busy tonight|crowd|rush|how slammed)\b/.test(said) && said.split(" ").length <= 16 && !/\b(email|call|text|task|remind)\b/.test(said)) {
+      return { name: "today_outlook", input: { crowd: this.on(bid, "kitchen_display") || this.on(bid, "menu") } };
+    }
     const ord = said.match(/^mark (?:order )?(?:number )?#?(\d+) (?:as )?(ready|completed|complete|picked up|preparing|baking|in the oven)$/);
     if (ord && this.on(bid, "kitchen_display")) {
       const st = { ready: "ready", completed: "completed", complete: "completed", "picked up": "completed", preparing: "preparing", baking: "baking", "in the oven": "baking" }[ord[2]];
@@ -734,6 +738,16 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
         this.s.platform.logActivity(bid, actor, "call", `Called ${who ?? spoken}: "${message.slice(0, 120)}"`, "/app");
         actions.push({ kind: "call", label: `Calling ${who ?? spoken}`, link: "/app" });
         return { ok: true, to: spoken, to_name: who, status: call.status };
+      }
+      case "today_outlook": {
+        const w = await this.s.weather.weather(bid).catch(() => null);
+        const parts: string[] = [];
+        if (w) {
+          const wet = w.next12.find((h) => h.precipChance >= 50);
+          parts.push(`It's ${w.now.tempF} and ${w.now.label.toLowerCase()} right now, with a high of ${w.today.highF} and a low of ${w.today.lowF}${wet ? `, and rain likely around ${wet.hour}` : ""}.`);
+        } else parts.push("I can't reach the weather service right now.");
+        if ((input as { crowd: boolean }).crowd) parts.push((await this.s.weather.crowd(bid)).tip);
+        return { ok: true, say: parts.join(" ") };
       }
       case "get_weather": {
         const w = await this.s.weather.weather(bid).catch(() => null);

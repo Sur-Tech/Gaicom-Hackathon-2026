@@ -31,7 +31,7 @@ describe("Gemini client", () => {
     const out = await new GeminiClient("gm-key").create({ max_tokens: 500, system: "s", messages: [{ role: "user", content: "remind me to call Sam" }], tools: [TOOL], effort: "low" });
     expect(calls[0].url).toBe("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
     expect(calls[0].auth).toBe("Bearer gm-key");
-    expect(calls[0].body).toMatchObject({ model: "gemini-3.8-flash", max_tokens: 500, reasoning_effort: "low" });
+    expect(calls[0].body).toMatchObject({ model: "gemini-3.6-flash", max_tokens: 3500, reasoning_effort: "low" });
     const params = (calls[0].body.tools as { function: { parameters: Record<string, unknown> } }[])[0].function.parameters;
     expect(params).toEqual({
       type: "object", required: ["title", "notes", "priority"],
@@ -48,7 +48,20 @@ describe("Gemini client", () => {
     const client = new FallbackClient(new GeminiClient("gm"), new GroqClient("gq"));
     const out = await client.create({ max_tokens: 100, system: "s", messages: [{ role: "user", content: "hi" }] });
     expect(out.content).toEqual([{ type: "text", text: "Groq here." }]);
-    expect(calls.map((c) => c.body.model)).toEqual(["gemini-3.8-flash", "gemini-3.6-flash", "openai/gpt-oss-120b"]);
+    expect(calls.map((c) => c.body.model)).toEqual(["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "openai/gpt-oss-120b"]);
+  });
+
+  it("sends Gemini's thought signature back with the tool call (Gemini 3 requires it); Groq never gets it", async () => {
+    const sig = { google: { thought_signature: "SIG123" } };
+    const calls = stubFetch((c) => (c.body.messages as unknown[]).length > 2 ? ok({ content: "It's 63." }) : ok({ content: null, tool_calls: [{ id: "t1", function: { name: "create_task", arguments: '{"title":"x"}' }, extra_content: sig }] }));
+    const g = new GeminiClient("gm");
+    const first = await g.create({ max_tokens: 100, system: "s", messages: [{ role: "user", content: "hi" }], tools: [TOOL] });
+    expect(first.content[0]).toMatchObject({ type: "tool_use", extra: sig });
+    const history = [{ role: "user" as const, content: "hi" }, { role: "assistant" as const, content: first.content }, { role: "user" as const, content: [{ type: "tool_result" as const, tool_use_id: "t1", content: "{}" }] }];
+    await g.create({ max_tokens: 100, system: "s", messages: history, tools: [TOOL] });
+    expect((calls[1].body.messages as { tool_calls?: { extra_content?: unknown }[] }[])[2].tool_calls![0].extra_content).toEqual(sig);
+    await new GroqClient("gq").create({ max_tokens: 100, system: "s", messages: history, tools: [TOOL] });
+    expect((calls[2].body.messages as { tool_calls?: { extra_content?: unknown }[] }[])[2].tool_calls![0].extra_content).toBeUndefined();
   });
 
   it("nested arrays of objects are cleaned too", () => {

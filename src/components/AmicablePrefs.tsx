@@ -4,11 +4,12 @@ import { api } from "../api";
 import { useBiz } from "../session";
 import { ErrorNote, Field, Spinner, useAction, useLoad } from "./ui";
 
-interface Prefs { callMe: string; tone: "friendly" | "professional" | "playful"; chattiness: "brief" | "normal" | "detailed"; priorities: string; signOff: string }
+interface Prefs { poweredBy?: string; callMe: string; tone: "friendly" | "professional" | "playful"; chattiness: "brief" | "normal" | "detailed"; priorities: string; signOff: string }
 
 export function AmicablePrefsForm() {
   const { b, can } = useBiz();
   const { data } = useLoad<Prefs>(b("/amicable/prefs"));
+  const poweredBy = data?.poweredBy;
   const [f, setF] = useState<Prefs | null>(null);
   const [saved, setSaved] = useState(false);
   const save = useAction();
@@ -18,6 +19,7 @@ export function AmicablePrefsForm() {
   const off = !can("manager");
   return (
     <form className="stack-sm" onSubmit={async (e) => { e.preventDefault(); const r = await save.run(() => api<Prefs>(b("/amicable/prefs"), { method: "PUT", body: f })); if (r) { setF(r); setSaved(true); } }}>
+      {poweredBy && poweredBy !== "none" && <p className="small muted" style={{ margin: 0 }}>Powered by {poweredBy.replace(/ \(backup: (.*)\)/, ", with $1 as backup")}</p>}
       <Field label="What should Amicable call you?" help="Leave empty to use your first name."><input className="in" maxLength={40} value={f.callMe} onChange={set("callMe")} disabled={off} placeholder="e.g. Sam, Chef, boss" /></Field>
       <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
         <Field label="Tone">

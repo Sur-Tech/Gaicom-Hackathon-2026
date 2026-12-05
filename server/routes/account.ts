@@ -14,6 +14,7 @@ import { looksSensitive } from "../ai/memory";
 import { GoogleAuthError, type GoogleSignIn } from "../googleAuth";
 import { MAX_PERSONA, MAX_TTS_CHARS, TTSError } from "../ai/tts";
 import { getPrefs, setPrefs } from "../ai/prefs";
+import { providerName } from "../ai/client";
 import { alertsSince } from "../alerts";
 import type {} from "@fastify/multipart";
 
@@ -282,7 +283,7 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
     return { now, alerts: alertsSince(s.db, bid, since, now) };
   });
   // How the owner wants Amicable to talk to them.
-  app.get("/api/b/:bid/amicable/prefs", async (req) => getPrefs(s.db, ctx(req).business.id));
+  app.get("/api/b/:bid/amicable/prefs", async (req) => ({ ...getPrefs(s.db, ctx(req).business.id), poweredBy: providerName(s.ai.client) }));
   app.put("/api/b/:bid/amicable/prefs", async (req) => {
     requireRole(req, "manager");
     const c = ctx(req);

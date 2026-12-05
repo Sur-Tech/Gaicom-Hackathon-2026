@@ -10,7 +10,11 @@ import type { DB } from "../db";
 // ---------- internal message format ----------
 
 export type TextBlock = { type: "text"; text: string };
-export type ToolUseBlock = { type: "tool_use"; id: string; name: string; input: unknown };
+export type ToolUseBlock = {
+  type: "tool_use"; id: string; name: string; input: unknown;
+  /** Provider data that must go back with this call next turn (Gemini 3's thought signature). */
+  extra?: Record<string, unknown>;
+};
 export type ToolResultBlockParam = { type: "tool_result"; tool_use_id: string; content: string; is_error?: boolean };
 export type ImageBlockParam = { type: "image"; source: { type: "base64"; media_type: string; data: string } };
 export type ContentBlock = TextBlock | ToolUseBlock;
@@ -70,11 +74,11 @@ type OAIUserPart = { type: "text"; text: string } | { type: "image_url"; image_u
 export type OAIMessage =
   | { role: "system"; content: string }
   | { role: "user"; content: string | OAIUserPart[] }
-  | { role: "assistant"; content: string | null; tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[] }
+  | { role: "assistant"; content: string | null; tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string }; extra_content?: Record<string, unknown> }[] }
   | { role: "tool"; tool_call_id: string; content: string };
 
 interface OAIResponse {
-  choices?: { finish_reason: string; message: { content?: string | null; tool_calls?: { id: string; function: { name: string; arguments: string } }[] } }[];
+  choices?: { finish_reason: string; message: { content?: string | null; tool_calls?: { id: string; function: { name: string; arguments: string }; extra_content?: Record<string, unknown> }[] } }[];
   usage?: { prompt_tokens?: number; completion_tokens?: number };
   error?: { message?: string; code?: string };
 }
@@ -86,7 +90,8 @@ class GroqHTTPError extends Error {
 }
 
 /** Internal messages → OpenAI-style chat messages. */
-export function toOpenAIMessages(system: string, messages: MessageParam[]): OAIMessage[] {
+/** keepExtra: send provider data back on tool calls (Gemini needs it; Groq would reject it). */
+export function toOpenAIMessages(system: string, messages: MessageParam[], keepExtra = false): OAIMessage[] {
   const out: OAIMessage[] = [{ role: "system", content: system }];
   for (const m of messages) {
     if (typeof m.content === "string") {
@@ -97,7 +102,7 @@ export function toOpenAIMessages(system: string, messages: MessageParam[]): OAIM
       const text = m.content.filter((b): b is TextBlock => b.type === "text").map((b) => b.text).join("\n").trim();
       const calls = m.content
         .filter((b): b is ToolUseBlock => b.type === "tool_use")
-        .map((b) => ({ id: b.id, type: "function" as const, function: { name: b.name, arguments: JSON.stringify(b.input ?? {}) } }));
+        .map((b) => ({ id: b.id, type: "function" as const, function: { name: b.name, arguments: JSON.stringify(b.input ?? {}) }, ...(keepExtra && b.extra ? { extra_content: b.extra } : {}) }));
       out.push({ role: "assistant", content: text || null, ...(calls.length ? { tool_calls: calls } : {}) });
       continue;
     }
@@ -143,6 +148,8 @@ interface ProviderConfig {
   extra: (model: string, req: ModelRequest) => Record<string, unknown>;
   /** Adjust tool schemas to what the provider accepts. */
   schema?: (s: Record<string, unknown>) => Record<string, unknown>;
+  /** Send provider data (extra_content) back on tool calls. */
+  keepExtra?: boolean;
 }
 
 const GROQ: ProviderConfig = {
@@ -154,9 +161,9 @@ const GROQ: ProviderConfig = {
 // ---------- Gemini (Google), through its OpenAI-compatible endpoint ----------
 
 const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
-export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.6-flash";
 /** Retry model when the main one fails (and the one that reads images if the main can't). */
-export const DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.6-flash";
+export const DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.5-flash";
 
 /**
  * Gemini accepts a subset of JSON Schema for tools: no type arrays (["string","null"]),
@@ -184,7 +191,9 @@ export function geminiSchema(schema: Record<string, unknown>): Record<string, un
 const GEMINI: ProviderConfig = {
   name: "Gemini",
   url: GEMINI_URL,
-  extra: (_model, req) => ({ max_tokens: req.max_tokens, reasoning_effort: req.effort ?? "low" }),
+  // Gemini counts its hidden thinking against max_tokens, so leave room for it.
+  extra: (_model, req) => ({ max_tokens: req.max_tokens + 3000, reasoning_effort: req.effort ?? "low" }),
+  keepExtra: true,
   schema: geminiSchema,
 };
 
@@ -219,12 +228,12 @@ export class GroqClient implements ModelClient {
     }
   }
 
-  private async call(model: string, req: ModelRequest): Promise<ModelResponse> {
+  protected async call(model: string, req: ModelRequest): Promise<ModelResponse> {
     const schemas = new Map((req.tools ?? []).map((t) => [t.name, t.input_schema]));
     const fixSchema = this.provider.schema ?? ((s: Record<string, unknown>) => s);
     const body: Record<string, unknown> = {
       model,
-      messages: toOpenAIMessages(req.system, req.messages),
+      messages: toOpenAIMessages(req.system, req.messages, this.provider.keepExtra === true),
       ...this.provider.extra(model, req),
     };
     if (req.tools?.length) {
@@ -257,7 +266,7 @@ export class GroqClient implements ModelClient {
       } catch {
         throw new GroqHTTPError(502, "tool_use_failed", `unparseable arguments for ${c.function.name}`);
       }
-      content.push({ type: "tool_use", id: c.id, name: c.function.name, input: completeInput(input, schemas.get(c.function.name)) });
+      content.push({ type: "tool_use", id: c.id, name: c.function.name, input: completeInput(input, schemas.get(c.function.name)), ...(c.extra_content ? { extra: c.extra_content } : {}) });
     }
     if (req.tool_choice?.type === "tool" && !content.some((b) => b.type === "tool_use")) {
       throw new GroqHTTPError(502, "tool_use_failed", `model did not call ${req.tool_choice.name}`);
@@ -276,10 +285,44 @@ export class GroqClient implements ModelClient {
 export class GeminiClient extends GroqClient {
   protected override provider: ProviderConfig = GEMINI;
 
-  constructor(apiKey: string, model = DEFAULT_GEMINI_MODEL, fallbackModel = DEFAULT_GEMINI_FALLBACK_MODEL, timeoutMs = 90_000) {
+  /** Models that hit their quota, and until when to skip them. */
+  private coolUntil = new Map<string, number>();
+
+  constructor(apiKey: string, model = DEFAULT_GEMINI_MODEL, fallbackModel = DEFAULT_GEMINI_FALLBACK_MODEL, timeoutMs = 90_000, private extraModels: string[] = GEMINI_SPARE_MODELS) {
     super(apiKey, model, fallbackModel, timeoutMs);
   }
+
+  /**
+   * Gemini's free tier allows only a few requests a minute, counted per model. On a rate limit
+   * (or outage) try the next model, and skip models that are cooling down.
+   */
+  override async create(req: ModelRequest): Promise<ModelResponse> {
+    const now = Date.now();
+    const models = [...new Set([this.model, this.visionModel, ...this.extraModels])];
+    const ready = models.filter((m) => (this.coolUntil.get(m) ?? 0) <= now);
+    const order = (ready.length ? ready : models).slice(0, 3);
+    let last: unknown;
+    for (const m of order) {
+      try {
+        return await this.call(m, req);
+      } catch (err) {
+        last = err;
+        const status = err instanceof GroqHTTPError ? err.status : 0;
+        const retryable = !(err instanceof GroqHTTPError) || err.code === "tool_use_failed" || status === 429 || status >= 500;
+        if (status === 429) {
+          const wait = Number(/retry in ([\d.]+)s/i.exec(err instanceof Error ? err.message : "")?.[1]) || 60;
+          this.coolUntil.set(m, Date.now() + wait * 1000);
+        }
+        if (!retryable) throw err;
+        console.warn(`[ai] ${m} failed (${err instanceof Error ? err.message.slice(0, 120) : String(err)}); trying the next Gemini model`);
+      }
+    }
+    throw last;
+  }
 }
+
+/** Extra Gemini models to fall back on when the main ones are rate-limited (each has its own quota). */
+export const GEMINI_SPARE_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash"];
 
 /** Tries the main provider; if it fails (rate limit, outage, bad answer), the backup answers. */
 export class FallbackClient implements ModelClient {
