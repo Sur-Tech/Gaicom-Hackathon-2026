@@ -46,6 +46,8 @@ export interface AssistantAction {
   kind: "task" | "customer" | "document" | "invoice" | "appointment" | "memory" | "navigate" | "order" | "menu" | "email" | "call";
   label: string;
   link: string;
+  /** How to take it back with one tap (POST /amicable/undo), where that's possible. */
+  undo?: { kind: "task" | "menu" | "appointment" | "memory" | "expense"; id: string; available?: boolean };
 }
 
 const MAX_ROUNDS = 8;
@@ -471,6 +473,29 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
    * records the action and returns needs_confirmation; it runs only when the model calls the
    * same action again in a LATER owner message that says yes.
    */
+  /** Take back something Amicable just did (the Undo button next to an action). Returns what happened. */
+  undo(bid: string, userId: string, u: NonNullable<AssistantAction["undo"]>): string {
+    const ws = this.s.workspace(bid);
+    const actor = "Amicable (undo)";
+    switch (u.kind) {
+      case "task": ws.deleteTask(u.id); this.s.platform.logActivity(bid, actor, "task", "Removed a task Amicable added", "/app/tasks"); return "Removed that task.";
+      case "appointment": ws.updateAppointment(u.id, { status: "cancelled" }); this.s.platform.logActivity(bid, actor, "booking", "Cancelled a booking Amicable made", "/app/appointments"); return "Cancelled that booking.";
+      case "memory": this.s.memory.remove(bid, userId, u.id); return "Forgot that.";
+      case "expense": ws.deleteExpense(u.id); this.s.platform.logActivity(bid, actor, "expense", "Removed an expense Amicable recorded", "/app/finance"); return "Removed that expense.";
+      case "menu": {
+        const menu = getSetting<Menu>(this.s.db, bid, "menu");
+        const item = menu?.items.find((x) => x.id === u.id);
+        if (!menu || !item) throw new PlatformError(404, "That menu item is gone.");
+        item.available = u.available !== false;
+        setSetting(this.s.db, bid, "menu", menu);
+        this.s.orders(bid).invalidateMenu();
+        const what = `${item.name} ${item.available ? "is back on" : "is off"} the menu`;
+        this.s.platform.logActivity(bid, actor, "menu", what, "/app/menu");
+        return `${what}.`;
+      }
+    }
+  }
+
   /** Fill an order call ("order ready", "running late", "catering confirmation") from the real order. */
   orderCallTemplate(b: BusinessProfile, template: string, orderNumber: number | null, lateMin: number | null): { message: string; phone: string | null; customer: string } | { error: string } {
     if (!orderNumber) return { error: "Which order number is the call about?" };
@@ -631,14 +656,14 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         this.s.orders(bid).invalidateMenu();
         const what = `${item.name} ${i.available ? "is back on" : "is off"} the menu`;
         this.s.platform.logActivity(bid, actor, "menu", what, "/app/menu");
-        actions.push({ kind: "menu", label: what, link: "/app/menu" });
+        actions.push({ kind: "menu", label: what, link: "/app/menu", undo: { kind: "menu", id: item.id, available: !i.available } });
         return { ok: true, done: what };
       }
       case "remember": {
         const i = input as { note: string; kind: "preference" | "fact" | "style" };
         if (looksSensitive(String(i.note ?? ""))) return { ok: false, error: "That looks private (a password, number or ID), so it wasn't saved." };
         const saved = this.s.memory.add(bid, userId, i.note, i.kind, "told");
-        if (saved) actions.push({ kind: "memory", label: `Remembered: ${saved.text}`, link: "/app/assistant?memory=1" });
+        if (saved) actions.push({ kind: "memory", label: `Remembered: ${saved.text}`, link: "/app/assistant?memory=1", undo: { kind: "memory", id: saved.id } });
         return { ok: true, saved: saved?.text ?? null, note: saved ? "Saved. They can see or delete it on the Amicable page." : "Already remembered (or empty)." };
       }
       case "forget": {
@@ -659,7 +684,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         }
         const task = ws.createTask({ title: i.title, notes: i.notes, dueAt, priority: i.priority, source: "assistant" });
         this.s.platform.logActivity(bid, actor, "task", `Added task: ${task.title}`, "/app/tasks");
-        actions.push({ kind: "task", label: task.title, link: "/app/tasks" });
+        actions.push({ kind: "task", label: `Added task: ${task.title}`, link: "/app/tasks", undo: { kind: "task", id: task.id } });
         return { ok: true, task: { id: task.id, title: task.title, due: when(task.dueAt) }, link: "/app/tasks" };
       }
       case "complete_task": {
@@ -691,7 +716,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         if (!/^\d{4}-\d{2}-\d{2}$/.test(i.date) || !/^\d{2}:\d{2}$/.test(i.time)) return { ok: false, error: "Use date YYYY-MM-DD and time HH:MM." };
         const a = ws.createAppointment({ customerName: i.customer_name, contact: i.contact, service: i.service, startsAt: zonedToEpoch(i.date, i.time, tz), durationMin: i.duration_min || 60, notes: i.notes, source: "assistant" });
         this.s.platform.logActivity(bid, actor, "booking", `Booked ${a.service} for ${a.customerName} (${when(a.startsAt)})`, "/app/appointments");
-        actions.push({ kind: "appointment", label: `${a.service} — ${when(a.startsAt)}`, link: "/app/appointments" });
+        actions.push({ kind: "appointment", label: `Booked ${a.service} — ${when(a.startsAt)}`, link: "/app/appointments", undo: { kind: "appointment", id: a.id } });
         return { ok: true, booked: { when: when(a.startsAt), service: a.service }, link: "/app/appointments" };
       }
       case "search_documents": {
@@ -851,7 +876,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         const spentAt = i.date && /^\d{4}-\d{2}-\d{2}$/.test(i.date) ? zonedToEpoch(i.date, "12:00", tz) : this.s.clock();
         const e = ws.createExpense({ spentAt, amountCents: Math.round(i.amount_dollars * 100), vendor: i.vendor, description: i.description, category: i.category || "Other" });
         this.s.platform.logActivity(bid, actor, "expense", `Recorded ${formatCents(e.amountCents)} expense${e.vendor ? ` (${e.vendor})` : ""}`, "/app/finance");
-        actions.push({ kind: "invoice", label: `Expense ${formatCents(e.amountCents)}`, link: "/app/finance" });
+        actions.push({ kind: "invoice", label: `Recorded a ${formatCents(e.amountCents)} expense`, link: "/app/finance", undo: { kind: "expense", id: e.id } });
         return { ok: true, recorded: formatCents(e.amountCents), category: e.category };
       }
       case "inbox_messages": {

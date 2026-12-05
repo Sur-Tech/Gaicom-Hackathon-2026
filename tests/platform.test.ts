@@ -346,13 +346,17 @@ describe("AI features (scripted model)", () => {
     await app.inject({ method: "POST", url: `/api/b/${bid}/tools/tasks/enable`, cookies });
     const r = (await app.inject({ method: "POST", url: `/api/b/${bid}/assistant`, cookies, payload: { text: "Remind me to call the Bishops Monday at 10" } })).json();
     expect(r.reply).toMatch(/Done/);
-    expect(r.actions).toEqual([{ kind: "task", label: "Call the Bishops about their listing", link: "/app/tasks" }]);
+    expect(r.actions).toMatchObject([{ kind: "task", label: "Added task: Call the Bishops about their listing", link: "/app/tasks", undo: { kind: "task" } }]);
     expect(s.workspace(bid).listTasks()[0]).toMatchObject({ priority: "high", source: "assistant" });
     expect(calls[0].system).toContain("Harbor Point Realty");
     const toolNames = calls[0].tools!.map((t) => t.name);
     expect(toolNames).toContain("create_task");
     expect(toolNames).not.toContain("create_invoice"); // invoices are off for this business
     expect(toolNames).not.toContain("list_appointments");
+    // One tap takes it back.
+    const undone = await app.inject({ method: "POST", url: `/api/b/${bid}/amicable/undo`, cookies, payload: r.actions[0].undo });
+    expect(undone.json()).toEqual({ ok: true, said: "Removed that task." });
+    expect(s.workspace(bid).listTasks()).toHaveLength(0);
   });
 
   it("AI endpoints say clearly when no API key is configured", async () => {

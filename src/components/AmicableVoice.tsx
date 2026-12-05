@@ -13,10 +13,15 @@ import { DEFAULT_RATE, canPlaySound, englishVoices, pickVoice, setVoicePrefs, sp
 import "../styles/memory.css";
 import "../styles/amicable-voice.css";
 import { notify } from "../notify";
+import { SmartChips } from "./SmartChips";
 
-interface Action { kind: string; label: string; link?: string }
+interface Action { kind: string; label: string; link?: string; undo?: { kind: string; id: string; available?: boolean } }
 interface Reply { sessionId: string; reply: string; actions?: Action[] }
-interface Toast { id: number; text: string }
+interface Toast { id: number; text: string; undo?: Action["undo"] }
+/** The command bar (Ctrl+K) asks Amicable through these events. */
+export const ASK_EVENT = "amicable:ask";
+export const LISTEN_EVENT = "amicable:listen";
+const HINT_KEY = "amicable.hint.seen";
 export interface VoiceStatus {
   provider: "elevenlabs" | "groq" | "browser";
   cloned: { name: string; clonedAt: number | null } | null;
@@ -85,11 +90,24 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
     return () => window.removeEventListener(PREFS_EVENT, load);
   }, [b]);
 
-  const toast = (text: string) => {
+  const toast = (text: string, undo?: Action["undo"]) => {
     const id = Date.now() + Math.random();
-    setToasts((t) => [...t.slice(-2), { id, text }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4500);
+    setToasts((t) => [...t.slice(-2), { id, text, undo }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), undo ? 9000 : 4500);
   };
+  const undoToast = async (t: Toast) => {
+    setToasts((x) => x.filter((y) => y.id !== t.id));
+    try {
+      const r = await api<{ said: string }>(b("/amicable/undo"), { body: t.undo });
+      toast(`Undone. ${r.said}`);
+      onChanged();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Couldn't undo that.");
+    }
+  };
+  const [hint, setHint] = useState(() => typeof localStorage !== "undefined" && !localStorage.getItem(HINT_KEY));
+  const seen = () => { setHint(false); localStorage.setItem(HINT_KEY, "1"); };
+  const [chipKey, setChipKey] = useState(0);
   const keep = (id: string) => {
     sid.current = id;
     sessionStorage.setItem(key, id);
@@ -115,7 +133,7 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
         nav(a.link);
         continue;
       }
-      toast(a.label);
+      toast(a.label, a.undo);
       if (a.kind === "menu" || a.kind === "order") {
         // Show the change: go to the page it happened on, or refresh it if we're already there.
         const path = a.link?.split("?")[0];
@@ -123,6 +141,7 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
         else if (a.kind === "menu") onChanged();
       } else onChanged();
     }
+    setChipKey((k) => k + 1);
     return r.reply;
   };
   const natural = !!status && status.provider !== "browser";
@@ -153,6 +172,7 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
   };
 
   const begin = () => {
+    seen();
     setOpen(true);
     if (talk.canListen && talk.phase === "idle") void talk.start(greet);
   };
@@ -167,6 +187,20 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
     setTyped("");
     void talk.send(t);
   };
+
+  // The command bar: typed requests go straight to Amicable, the mic starts listening.
+  const sendRef = useRef(talk.send);
+  sendRef.current = talk.send;
+  const beginRef = useRef(begin);
+  beginRef.current = begin;
+  useEffect(() => {
+    const onAsk = (e: Event) => { seen(); setOpen(true); void sendRef.current(String((e as CustomEvent<string>).detail ?? "")); };
+    const onListen = () => beginRef.current();
+    window.addEventListener(ASK_EVENT, onAsk);
+    window.addEventListener(LISTEN_EVENT, onListen);
+    return () => { window.removeEventListener(ASK_EVENT, onAsk); window.removeEventListener(LISTEN_EVENT, onListen); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Escape ends the conversation.
   useEffect(() => {
@@ -183,7 +217,12 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
     <>
       <div className={`amv-glow${live ? ` on amv-g-${talk.phase}` : ""}`} aria-hidden="true"><i /><i /></div>
       <div className="amv-toasts" role="status" aria-live="polite">
-        {toasts.map((t) => <div key={t.id} className="amv-toast"><span className="amv-tick" aria-hidden="true">✓</span>{t.text}</div>)}
+        {toasts.map((t) => (
+          <div key={t.id} className="amv-toast">
+            <span className="amv-tick" aria-hidden="true">✓</span>{t.text}
+            {t.undo && <button type="button" className="b b-sm b-ghost" style={{ marginLeft: 8, pointerEvents: "auto" }} onClick={() => void undoToast(t)}>Undo</button>}
+          </div>
+        ))}
       </div>
 
       {open && (
@@ -208,6 +247,7 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
                 {talk.canListen ? <>Just talk. Try <q>How's today going?</q>, <q>Show me the kitchen</q> or <q>Take the garlic knots off the menu</q>. Say <q>that's all</q> when you're done.{wake ? <> Any time, just say <q>Amicable</q>.</> : null}</> : "Ask me anything about the business, or tell me what to open or change."}
               </p>
             )}
+            {!live && <SmartChips onPick={(p) => void talk.send(p)} refreshKey={chipKey} />}
             {talk.heard && <p className="amv-you"><span>You</span>{talk.heard}</p>}
             {talk.reply && (
               <p className="amv-ami">
@@ -238,6 +278,12 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
         </section>
       )}
 
+      {hint && !open && (
+        <div className="first-hint" role="note">
+          <span>Tap here (or press <kbd className="k">Ctrl K</kbd>) and just ask. Amicable runs the business with you.</span>
+          <button type="button" onClick={seen} aria-label="Got it"><X size={14} /></button>
+        </div>
+      )}
       <button className={`amv-fab${open ? " open" : ""}${live ? " live" : ""}${talk.dozing && !live ? " dozing" : ""}`} onClick={() => (open ? close() : begin())} aria-label={open ? "Close Amicable" : "Talk to Amicable"} aria-expanded={open}>
         <AmicableOrb phase={talk.phase} size={30} dozing={talk.dozing} />
         <span>{fabText}</span>

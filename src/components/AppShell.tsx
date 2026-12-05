@@ -9,6 +9,7 @@ import { Icon, Spinner } from "./ui";
 import { BrandLogo } from "./BrandLogo";
 import { AmicableVoice } from "./AmicableVoice";
 import { Notifier } from "./Notifier";
+import { CommandBar } from "./CommandBar";
 import "../styles/workspace.css";
 
 const Dashboard = lazy(() => import("../pages/app/DashboardPage"));
@@ -207,6 +208,7 @@ function Shell() {
       </div>
       <AmicableVoice onChanged={() => setRefresh((n) => n + 1)} />
       <Notifier />
+      <CommandBar />
     </div>
   );
 }

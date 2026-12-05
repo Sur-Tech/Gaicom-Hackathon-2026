@@ -4,7 +4,7 @@ import {
   AlertTriangle, ArrowDown, ArrowUp, BarChart3, Bell, Bot, Briefcase, Building2, CalendarDays, Car, Check, CheckSquare, ChefHat, ChevronRight,
   ClipboardList, Clock, CreditCard, Download, FilePlus2, FileText, Grid3x3, Hammer, HardHat, House, Inbox, KanbanSquare, LayoutDashboard, Loader2,
   Lock, LogOut, Mail, Megaphone, MessageCircle, Package, Phone, Pizza, Plus, Receipt, Scissors, Search, Send, Settings, ShoppingBag, Sparkles,
-  Store, Sun, Trash2, TrendingUp, Upload, Users, UtensilsCrossed, Wallet, Workflow, Wrench, X, ArrowLeft, ArrowRight, ChevronLeft, MapPin, Pencil, PhoneCall, Printer, User, UserMinus, Mic, MicOff, Volume2, VolumeX, Square, Cloud, CloudSun, CloudFog, CloudDrizzle, CloudRain, CloudSnow, CloudLightning, Lightbulb, BellRing, type LucideIcon,
+  Store, Sun, Trash2, TrendingUp, Upload, Users, UtensilsCrossed, Wallet, Workflow, Wrench, X, ArrowLeft, ArrowRight, ChevronLeft, MapPin, Pencil, PhoneCall, Printer, User, UserMinus, Mic, MicOff, Volume2, VolumeX, Square, Cloud, CloudSun, CloudFog, CloudDrizzle, CloudRain, CloudSnow, CloudLightning, Lightbulb, BellRing, Undo2, type LucideIcon,
 } from "lucide-react";
 import { useDialog } from "./useDialog";
 
@@ -13,7 +13,7 @@ const ICONS: Record<string, LucideIcon> = {
   ClipboardList, Clock, CreditCard, Download, FilePlus2, FileText, Grid3x3, Hammer, HardHat, House, Inbox, KanbanSquare, LayoutDashboard, Loader2,
   Lock, LogOut, Mail, Megaphone, MessageCircle, Package, Phone, Pizza, Plus, Receipt, Scissors, Search, Send, Settings, ShoppingBag, Sparkles,
   Store, Sun, Trash2, TrendingUp, Upload, Users, UtensilsCrossed, Wallet, Workflow, Wrench, X, ArrowLeft, ArrowRight, ChevronLeft, MapPin, Pencil, PhoneCall, Printer, User, UserMinus, Mic, MicOff, Volume2, VolumeX, Square,
-  Cloud, CloudSun, CloudFog, CloudDrizzle, CloudRain, CloudSnow, CloudLightning, Lightbulb, BellRing,
+  Cloud, CloudSun, CloudFog, CloudDrizzle, CloudRain, CloudSnow, CloudLightning, Lightbulb, BellRing, Undo2,
 };
 
 /** Set the browser-tab title while a page is shown. */

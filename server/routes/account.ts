@@ -16,6 +16,7 @@ import { MAX_PERSONA, MAX_TTS_CHARS, TTSError } from "../ai/tts";
 import { getPrefs, setPrefs } from "../ai/prefs";
 import { providerName } from "../ai/client";
 import { alertsSince } from "../alerts";
+import { liveSuggestions } from "../suggestions";
 import type {} from "@fastify/multipart";
 
 const GOOGLE_COOKIE = "sd_google";
@@ -261,6 +262,13 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
     return assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "text");
   });
 
+  // Undo something Amicable just did (task, booking, menu toggle, expense, memory note).
+  app.post("/api/b/:bid/amicable/undo", async (req) => {
+    const c = ctx(req);
+    const body = parse(z.object({ kind: z.enum(["task", "menu", "appointment", "memory", "expense"]), id: z.string().min(1).max(80), available: z.boolean().optional() }), req.body);
+    return { ok: true, said: assistant.undo(c.business.id, c.user.id, body) };
+  });
+
   // The spoken hello when a voice session starts (built from live numbers, no model call).
   app.post("/api/b/:bid/assistant/greeting", async (req) => {
     aiLimit(req, "assistant");
@@ -290,6 +298,11 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
   app.delete<{ Params: { bid: string; id: string } }>("/api/b/:bid/amicable/learned/:id", async (req) => {
     const c = ctx(req);
     return { ok: s.learning.remove(c.business.id, c.user.id, req.params.id) };
+  });
+  // 3–4 smart suggestion chips from what's happening right now.
+  app.get("/api/b/:bid/amicable/suggestions", async (req) => {
+    const c = ctx(req);
+    return { items: await liveSuggestions(s, c.business, c.user.id) };
   });
   // The owner took or turned down a suggestion chip.
   app.post<{ Params: { bid: string; id: string } }>("/api/b/:bid/amicable/suggestions/:id", async (req) => {

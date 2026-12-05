@@ -8,8 +8,9 @@ import { AiOffNote, Icon, PageHeader } from "../../components/ui";
 import { MicButton, SpeakerToggle, VoiceStatus } from "../../components/Voice";
 import { useVoiceChat } from "../../voice";
 import { MemoryPanel, type MemoryView } from "../../components/MemoryPanel";
+import { SmartChips } from "../../components/SmartChips";
 
-interface Action { kind: string; label: string; link: string }
+interface Action { kind: string; label: string; link: string; undo?: { kind: string; id: string; available?: boolean }; undone?: boolean }
 interface Turn { role: "me" | "ai" | "error"; text: string; actions?: Action[] }
 
 const KEY = (bid: string) => `stormdesk.assistant.${bid}`;
@@ -68,6 +69,18 @@ export default function AssistantPage() {
   ].filter(Boolean) as string[];
 
   const nav = useNavigate();
+  const [chipKey, setChipKey] = useState(0);
+  const undo = async (turn: number, j: number, a: Action) => {
+    if (!a.undo || a.undone) return;
+    try {
+      const r = await api<{ said: string }>(b("/amicable/undo"), { body: a.undo });
+      setTurns((t) => [...t.map((x, i) => (i === turn ? { ...x, actions: x.actions?.map((y, k) => (k === j ? { ...y, undone: true } : y)) } : x)), { role: "ai", text: `Undone. ${r.said}` }]);
+    } catch (e) {
+      setTurns((t) => [...t, { role: "error", text: (e as Error).message }]);
+    }
+  };
+  // "Ctrl+K → email the dairy" lands here with ?ask=...
+  const asked = params.get("ask");
   const send = async (msg: string) => {
     if (!msg.trim() || busy) return;
     setTurns((t) => [...t, { role: "me", text: msg }]);
@@ -89,10 +102,18 @@ export default function AssistantPage() {
       setTurns((t) => [...t, { role: "error", text: (e as Error).message }]);
     } finally {
       setBusy(false);
+      setChipKey((k) => k + 1);
     }
   };
   const sendRef = useRef(send);
   sendRef.current = send;
+  const askedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!asked || askedRef.current === asked || !aiAvailable) return;
+    askedRef.current = asked;
+    nav("/app/assistant", { replace: true });
+    void sendRef.current(asked);
+  }, [asked, aiAvailable, nav]);
   const voice = useVoiceChat((said) => void sendRef.current(said));
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -137,7 +158,12 @@ export default function AssistantPage() {
                 <Markdown text={t.text} />
                 {!!t.actions?.length && (
                   <div className="chat-actions">
-                    {t.actions.map((a, j) => <Link key={j} className="b b-sm" to={a.link}><Icon name="Check" size={14} /> {a.label}</Link>)}
+                    {t.actions.map((a, j) => (
+                      <span key={j} className="row" style={{ gap: 4 }}>
+                        <Link className={`b b-sm${a.undone ? " undone" : ""}`} to={a.link}><Icon name="Check" size={14} /> {a.label}</Link>
+                        {a.undo && !a.undone && <button type="button" className="b b-sm b-ghost" onClick={() => void undo(i, j, a)}><Icon name="Undo2" size={14} /> Undo</button>}
+                      </span>
+                    ))}
                   </div>
                 )}
               </div>
@@ -151,6 +177,7 @@ export default function AssistantPage() {
           </button>
         )}
         <VoiceStatus voice={voice} />
+        {aiAvailable && <SmartChips onPick={(p) => void send(p)} refreshKey={chipKey} disabled={busy} />}
         <form className="chat-form" onSubmit={submit}>
           <label className="sr-only" htmlFor="ask">Message</label>
           <textarea

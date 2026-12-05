@@ -68,7 +68,7 @@ describe("Amicable confirmation flow", () => {
 
     const yes = await say("Yes, go ahead");
     expect(yes.reply).toBe("Done, Garlic Knots (6) is off the menu.");
-    expect(yes.actions).toEqual([{ kind: "menu", label: "Garlic Knots (6) is off the menu", link: "/app/menu" }]);
+    expect(yes.actions).toEqual([{ kind: "menu", label: "Garlic Knots (6) is off the menu", link: "/app/menu", undo: { kind: "menu", id: expect.any(String), available: true } }]);
     expect(menuItem(s.db, business.id, "garlic_knots").available).toBe(false);
     expect(s.platform.activity(business.id, 5)[0]).toMatchObject({ actor: "Sam Rivera (via Amicable)" });
   });

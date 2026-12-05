@@ -61,6 +61,22 @@ describe("learning from the owner", () => {
     expect(env.s.learning.habits(r.business.id, r.user.id).answers["reorder:mozzarella:Saturday"]).toEqual({ yes: 1, no: 0 });
   });
 
+  it("builds smart chips from live data: learned habit, orders waiting 15+ min", async () => {
+    const { liveSuggestions } = await import("../server/suggestions");
+    const env = await makeEnv();
+    const r = await restaurant(env.s, "Slice Spot");
+    const mail = { toName: "Jersey Dairy", to: "o@jd.example", subject: "Reorder", body: "Could you send 20 pounds of mozzarella?" };
+    env.setNow(SAT - 2 * WEEK); env.s.learning.emailSent(r.business.id, r.user.id, "America/New_York", mail);
+    env.setNow(SAT - WEEK); env.s.learning.emailSent(r.business.id, r.user.id, "America/New_York", mail);
+    env.setNow(SAT - 20 * 60_000);
+    env.s.orders(r.business.id).createOrder({ source: "web", customerName: "Dana", lines: [{ itemId: "pepperoni", size: "large", quantity: 1 }], idempotencyKey: "chip-test-0001-abcdef" });
+    env.setNow(SAT);
+    const chips = await liveSuggestions(env.s, r.business, r.user.id);
+    expect(chips.length).toBeLessThanOrEqual(4);
+    expect(chips[0]).toMatchObject({ tone: "learned", text: "Reorder mozzarella (your Saturday habit)", prompt: "Email Jersey Dairy to reorder 20 pounds of mozzarella" });
+    expect(chips.find((c) => c.id === "live:waiting")).toMatchObject({ text: "1 order waiting 15+ min", tone: "urgent" });
+  });
+
   it("learns from business data, lists everything, and deletes on request", async () => {
     const env = await makeEnv();
     const r = await restaurant(env.s, "Slice Spot");
