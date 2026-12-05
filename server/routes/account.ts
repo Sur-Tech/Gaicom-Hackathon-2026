@@ -55,7 +55,7 @@ const personalFrom = (raw: unknown) => {
   return p.success ? p.data : null;
 };
 
-export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assistant, opts: { secureCookies: boolean; google: GoogleSignIn | null; appUrl: string }) {
+export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assistant, opts: { secureCookies: boolean; google: GoogleSignIn | null; appUrl: string; beforeAccount?: (email: string) => Promise<void> }) {
   const authLimit = limiter(10, 10 * 60_000);
   // authLimit on login is per address + email; this caps one address across all emails.
   const loginIpLimit = limiter(30, 10 * 60_000);
@@ -201,7 +201,10 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
     try {
       const pending = opts.google.checkCallback(cookie, state);
       if (typeof code !== "string" || !code || code.length > 2000) throw new GoogleAuthError("no authorization code");
-      const user = s.auth.userForGoogle(await opts.google.finish(code, pending));
+      const profile = await opts.google.finish(code, pending);
+      // Serverless: the account may only exist in durable storage so far; load it so it's matched, not duplicated.
+      await opts.beforeAccount?.(profile.email);
+      const user = s.auth.userForGoogle(profile);
       setSession(reply, user.id);
       console.info(`[auth] Google sign-in ${user.id.slice(0, 8)}${user.created ? " (new account)" : ""}`);
       return reply.redirect(pending.next);

@@ -7337,7 +7337,9 @@ The link works once. If you didn't ask for this, ignore this email; your passwor
     try {
       const pending = opts.google.checkCallback(cookie2, state);
       if (typeof code !== "string" || !code || code.length > 2e3) throw new GoogleAuthError("no authorization code");
-      const user = s.auth.userForGoogle(await opts.google.finish(code, pending));
+      const profile = await opts.google.finish(code, pending);
+      await opts.beforeAccount?.(profile.email);
+      const user = s.auth.userForGoogle(profile);
       setSession(reply, user.id);
       console.info(`[auth] Google sign-in ${user.id.slice(0, 8)}${user.created ? " (new account)" : ""}`);
       return reply.redirect(pending.next);
@@ -8307,7 +8309,7 @@ async function buildApp(deps) {
   });
   app.get("/api/health", async () => ({ ok: true, aiAvailable: s.ai.available }));
   const google = deps.google ? new GoogleSignIn(deps.google, deps.googleFetch ?? fetch, s.clock) : null;
-  accountRoutes(app, s, assistant, { secureCookies: !!deps.secureCookies, google, appUrl: (deps.appUrl ?? "http://localhost:5173").replace(/\/+$/, "") });
+  accountRoutes(app, s, assistant, { secureCookies: !!deps.secureCookies, google, appUrl: (deps.appUrl ?? "http://localhost:5173").replace(/\/+$/, ""), beforeAccount: deps.cloud ? (email) => deps.cloud.ensureEmail(email) : void 0 });
   workspaceRoutes(app, s);
   restaurantRoutes(app, s);
   publicRoutes(app, s, agent, { ordersPer10Min: deps.ordersPer10Min ?? 30 });
@@ -8336,6 +8338,7 @@ function cloudFromEnv(db, onReplaced) {
   return new CloudSync(db, url, key2, onReplaced);
 }
 var sha = (s) => crypto11.createHash("sha256").update(s).digest("hex").slice(0, 32);
+var sha256 = (s) => crypto11.createHash("sha256").update(s).digest("hex");
 var CloudSync = class {
   constructor(db, url, key2, onReplaced) {
     this.db = db;
@@ -8356,6 +8359,9 @@ var CloudSync = class {
   /** Version of each business this instance loaded or saved. */
   have = /* @__PURE__ */ new Map();
   checked = /* @__PURE__ */ new Map();
+  /** The same for accounts. */
+  haveUser = /* @__PURE__ */ new Map();
+  checkedUser = /* @__PURE__ */ new Map();
   bucketReady = null;
   tables;
   // ---------- storage ----------
@@ -8422,7 +8428,7 @@ var CloudSync = class {
   }
   restore(s) {
     tx(this.db, () => {
-      for (const u of s.tables.users ?? []) this.upsertUser(u);
+      for (const u of s.tables.users ?? []) if (!this.db.prepare("SELECT 1 FROM users WHERE id = ?").get(u.id)) this.upsertUser(u);
       for (const o of s.tables.oauth_accounts ?? []) {
         const cols = Object.keys(o);
         this.db.prepare(`INSERT OR IGNORE INTO oauth_accounts (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...cols.map((c) => o[c]));
@@ -8454,25 +8460,52 @@ var CloudSync = class {
     const snap = await this.get(`biz/${bid}/${remote.ver}.json`);
     if (snap && snap.v === 1 && snap.bid === bid && snap.ver === remote.ver) this.restore(snap);
   }
-  async ensureUser(uid) {
+  /** Bring an account up to date (password, Google link, reset links), then its businesses. */
+  async ensureUser(uid, force = false) {
     if (!/^[0-9a-f-]{36}$/i.test(uid)) return;
     const local2 = this.db.prepare("SELECT 1 FROM users WHERE id = ?").get(uid);
-    const idx = local2 ? null : await this.get(`user/${uid}.json`);
-    if (idx?.user) this.upsertUser(idx.user);
-    const bids = idx?.businesses ?? this.db.prepare("SELECT business_id FROM memberships WHERE user_id = ?").all(uid).map((r) => r.business_id);
-    if (local2) {
-      const remoteIdx = await this.cachedIndex(uid);
-      for (const b of remoteIdx?.businesses ?? []) if (!bids.includes(b)) bids.push(b);
+    const now = Date.now();
+    let rec = null;
+    if (!local2 || force || now - (this.checkedUser.get(uid) ?? 0) >= FRESH_MS) {
+      this.checkedUser.set(uid, now);
+      rec = await this.get(`user/${uid}.json`);
+      if (rec?.user && (!local2 || (rec.ver ?? 0) > (this.haveUser.get(uid) ?? 0))) this.restoreUser(rec);
     }
+    const bids = this.db.prepare("SELECT business_id FROM memberships WHERE user_id = ?").all(uid).map((r) => r.business_id);
+    for (const b of rec?.businesses ?? []) if (!bids.includes(b)) bids.push(b);
     await Promise.all(bids.map((b) => this.ensureBusiness(b)));
+    if (rec?.state) {
+      try {
+        this.db.prepare("INSERT INTO user_state (user_id, last_business_id, last_login_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET last_business_id = excluded.last_business_id").run(uid, rec.state.last_business_id ?? null, rec.state.last_login_at ?? null);
+      } catch {
+      }
+    }
   }
-  indexChecked = /* @__PURE__ */ new Map();
-  async cachedIndex(uid) {
-    const c = this.indexChecked.get(uid);
-    if (c && Date.now() - c.at < 15e3) return c.idx;
-    const idx = await this.get(`user/${uid}.json`);
-    this.indexChecked.set(uid, { at: Date.now(), idx });
-    return idx;
+  restoreUser(rec) {
+    const uid = String(rec.user.id);
+    tx(this.db, () => {
+      this.upsertUser(rec.user);
+      for (const o of rec.oauth ?? []) {
+        const cols = Object.keys(o);
+        this.db.prepare(`INSERT OR IGNORE INTO oauth_accounts (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...cols.map((c) => o[c]));
+      }
+      for (const r of rec.resets ?? []) {
+        this.db.prepare("INSERT INTO password_resets (token_hash, user_id, created_at, expires_at, used_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(token_hash) DO UPDATE SET expires_at = excluded.expires_at, used_at = excluded.used_at").run(r.token_hash, uid, r.created_at, r.expires_at, r.used_at ?? null);
+      }
+    });
+    this.haveUser.set(uid, rec.ver ?? 0);
+    console.info(`[cloud] loaded account ${uid.slice(0, 8)} (version ${rec.ver})`);
+  }
+  /** Before a sign-in or sign-up by email (password or Google): load that account if it exists anywhere. */
+  async ensureEmail(email) {
+    try {
+      const e = email.trim().toLowerCase();
+      const local2 = this.db.prepare("SELECT id FROM users WHERE email = ?").get(e);
+      const uid = local2?.id ?? (await this.get(`email/${sha(e)}.json`))?.uid;
+      if (uid) await this.ensureUser(uid, true);
+    } catch (err) {
+      console.warn("[cloud] couldn't look up the account:", err instanceof Error ? err.message : err);
+    }
   }
   /** Save a business, its version stamp, and the indexes that find it (email, user, slug). */
   async save(bid) {
@@ -8499,10 +8532,18 @@ var CloudSync = class {
     const demoOnly = this.db.prepare("SELECT 1 FROM memberships m JOIN businesses b ON b.id = m.business_id WHERE m.user_id = ? AND b.is_demo = 1").get(uid);
     if (demoOnly && !businesses.length) return;
     const oauth = this.db.prepare("SELECT * FROM oauth_accounts WHERE user_id = ?").all(uid);
-    const idx = { user, oauth, businesses };
-    await this.put(`user/${uid}.json`, idx);
-    await this.put(`email/${sha(String(user.email).toLowerCase())}.json`, { uid });
-    this.indexChecked.set(uid, { at: Date.now(), idx });
+    const resets = this.db.prepare("SELECT * FROM password_resets WHERE user_id = ? AND (used_at IS NOT NULL OR expires_at > ?) ORDER BY created_at DESC LIMIT 10").all(uid, Date.now());
+    const state = this.db.prepare("SELECT * FROM user_state WHERE user_id = ?").get(uid) ?? null;
+    const ver = Math.max(Date.now(), (this.haveUser.get(uid) ?? 0) + 1);
+    const rec = { ver, user, oauth, resets, state, businesses };
+    await this.put(`user/${uid}.json`, rec);
+    this.haveUser.set(uid, ver);
+    this.checkedUser.set(uid, Date.now());
+    await Promise.all([
+      this.put(`email/${sha(String(user.email).toLowerCase())}.json`, { uid }),
+      // A reset link can be opened on any instance: its hash says whose it is.
+      ...resets.filter((r) => r.used_at == null).map((r) => this.put(`reset/${String(r.token_hash)}.json`, { uid }))
+    ]);
   }
   // ---------- request hooks ----------
   cookieUser(req) {
@@ -8533,20 +8574,47 @@ var CloudSync = class {
     }
   }
   async beforeHandler(req) {
-    if (req.method !== "POST" || !["/api/auth/login", "/api/auth/register"].includes(req.url.split("?")[0])) return;
-    const email = req.body?.email;
-    if (typeof email !== "string" || !email.includes("@")) return;
-    try {
-      if (this.db.prepare("SELECT 1 FROM users WHERE email = ?").get(email.trim())) return;
-      const hit = await this.get(`email/${sha(email.trim().toLowerCase())}.json`);
-      if (hit?.uid) await this.ensureUser(hit.uid);
-    } catch (err) {
-      console.warn("[cloud] couldn't look up the account:", err instanceof Error ? err.message : err);
+    if (req.method !== "POST") return;
+    const path4 = req.url.split("?")[0];
+    const body = req.body ?? {};
+    if (["/api/auth/login", "/api/auth/register", "/api/auth/forgot"].includes(path4) && typeof body.email === "string" && body.email.includes("@")) {
+      await this.ensureEmail(body.email);
+    }
+    if (path4 === "/api/auth/reset" && typeof body.token === "string" && body.token.length <= 100) {
+      try {
+        const hit = await this.get(`reset/${sha256(body.token)}.json`);
+        if (hit?.uid) await this.ensureUser(hit.uid, true);
+      } catch (err) {
+        console.warn("[cloud] couldn't look up the reset link:", err instanceof Error ? err.message : err);
+      }
     }
   }
   async afterChange(req, reply, payload) {
-    if (["GET", "HEAD", "OPTIONS"].includes(req.method) || reply.statusCode >= 400 || !req.url.startsWith("/api/")) return;
+    if (reply.statusCode >= 400 || !req.url.startsWith("/api/")) return;
+    const path4 = req.url.split("?")[0];
     try {
+      if (path4 === "/api/auth/google/callback") {
+        const set = [].concat(reply.getHeader("set-cookie") ?? []).map(String).find((c) => c.startsWith("sd_session=v1."));
+        const uid2 = set ? this.cookieUser({ headers: { cookie: set.split(";")[0] } }) : null;
+        if (uid2) {
+          await this.saveUser(uid2);
+          const mine = this.db.prepare("SELECT business_id FROM memberships WHERE user_id = ?").all(uid2);
+          await Promise.all(mine.map((r) => this.save(r.business_id)));
+        }
+        return;
+      }
+      if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return;
+      const body = req.body ?? {};
+      if (path4 === "/api/auth/forgot" && typeof body.email === "string") {
+        const u = this.db.prepare("SELECT id FROM users WHERE email = ?").get(body.email.trim().toLowerCase());
+        if (u) await this.saveUser(u.id);
+        return;
+      }
+      if (path4 === "/api/auth/reset" && typeof body.token === "string") {
+        const r = this.db.prepare("SELECT user_id FROM password_resets WHERE token_hash = ?").get(sha256(body.token));
+        if (r) await this.saveUser(r.user_id);
+        return;
+      }
       const bids = /* @__PURE__ */ new Set();
       const b = /^\/api\/b\/([0-9a-f-]{36})\//i.exec(req.url)?.[1];
       if (b) bids.add(b);

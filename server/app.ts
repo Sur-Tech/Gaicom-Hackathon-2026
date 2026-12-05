@@ -144,7 +144,7 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
   app.get("/api/health", async () => ({ ok: true, aiAvailable: s.ai.available }));
 
   const google = deps.google ? new GoogleSignIn(deps.google, deps.googleFetch ?? fetch, s.clock) : null;
-  accountRoutes(app, s, assistant, { secureCookies: !!deps.secureCookies, google, appUrl: (deps.appUrl ?? "http://localhost:5173").replace(/\/+$/, "") });
+  accountRoutes(app, s, assistant, { secureCookies: !!deps.secureCookies, google, appUrl: (deps.appUrl ?? "http://localhost:5173").replace(/\/+$/, ""), beforeAccount: deps.cloud ? (email) => deps.cloud!.ensureEmail(email) : undefined });
   workspaceRoutes(app, s);
   restaurantRoutes(app, s);
   publicRoutes(app, s, agent, { ordersPer10Min: deps.ordersPer10Min ?? 30 });

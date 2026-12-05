@@ -11,7 +11,8 @@ import { tx } from "./db";
 
 type Row = Record<string, unknown>;
 interface Snapshot { v: 1; bid: string; ver: number; tables: Record<string, Row[]> }
-interface UserIndex { user: Row; oauth: Row[]; businesses: string[] }
+/** One account: the user row, Google link, password-reset links, last business, and its businesses. */
+interface UserRecord { ver: number; user: Row; oauth: Row[]; resets: Row[]; state: Row | null; businesses: string[] }
 
 const BUCKET = "amicable";
 /** How often an instance asks whether a business it already has was changed elsewhere. */
@@ -22,6 +23,8 @@ export interface CloudHooks {
   beforeRequest(req: FastifyRequest): Promise<void>;
   /** After the body is parsed: sign-in and sign-up need the account by email. */
   beforeHandler(req: FastifyRequest): Promise<void>;
+  /** Before Google sign-in matches an email to an account: load that account if it exists elsewhere. */
+  ensureEmail(email: string): Promise<void>;
   /** After a successful change: save the businesses it touched. */
   afterChange(req: FastifyRequest, reply: FastifyReply, payload: unknown): Promise<void>;
 }
@@ -35,11 +38,16 @@ export function cloudFromEnv(db: DB, onReplaced: (bid: string) => void): CloudHo
 }
 
 const sha = (s: string) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 32);
+/** The same hash Auth stores for reset links (password_resets.token_hash). */
+const sha256 = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
 
 export class CloudSync implements CloudHooks {
   /** Version of each business this instance loaded or saved. */
   private have = new Map<string, number>();
   private checked = new Map<string, number>();
+  /** The same for accounts. */
+  private haveUser = new Map<string, number>();
+  private checkedUser = new Map<string, number>();
   private bucketReady: Promise<void> | null = null;
   private tables: { name: string; cols: string[]; intId: boolean; byBusiness: boolean }[];
 
@@ -122,7 +130,9 @@ export class CloudSync implements CloudHooks {
 
   private restore(s: Snapshot): void {
     tx(this.db, () => {
-      for (const u of s.tables.users ?? []) this.upsertUser(u);
+      // The account's own record (password, Google link) is the authority; a business snapshot
+      // only adds members this instance has never seen, never an older password over a newer one.
+      for (const u of s.tables.users ?? []) if (!this.db.prepare("SELECT 1 FROM users WHERE id = ?").get(u.id as string)) this.upsertUser(u);
       for (const o of s.tables.oauth_accounts ?? []) {
         const cols = Object.keys(o);
         this.db.prepare(`INSERT OR IGNORE INTO oauth_accounts (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...(cols.map((c) => o[c]) as never[]));
@@ -158,27 +168,55 @@ export class CloudSync implements CloudHooks {
     if (snap && snap.v === 1 && snap.bid === bid && snap.ver === remote.ver) this.restore(snap);
   }
 
-  private async ensureUser(uid: string): Promise<void> {
+  /** Bring an account up to date (password, Google link, reset links), then its businesses. */
+  private async ensureUser(uid: string, force = false): Promise<void> {
     if (!/^[0-9a-f-]{36}$/i.test(uid)) return;
     const local = this.db.prepare("SELECT 1 FROM users WHERE id = ?").get(uid);
-    const idx = local ? null : await this.get<UserIndex>(`user/${uid}.json`);
-    if (idx?.user) this.upsertUser(idx.user);
-    const bids = idx?.businesses ?? (this.db.prepare("SELECT business_id FROM memberships WHERE user_id = ?").all(uid) as { business_id: string }[]).map((r) => r.business_id);
-    // A business shared with this user on another instance: the index lists it.
-    if (local) {
-      const remoteIdx = await this.cachedIndex(uid);
-      for (const b of remoteIdx?.businesses ?? []) if (!bids.includes(b)) bids.push(b);
+    const now = Date.now();
+    let rec: UserRecord | null = null;
+    if (!local || force || now - (this.checkedUser.get(uid) ?? 0) >= FRESH_MS) {
+      this.checkedUser.set(uid, now);
+      rec = await this.get<UserRecord>(`user/${uid}.json`);
+      if (rec?.user && (!local || (rec.ver ?? 0) > (this.haveUser.get(uid) ?? 0))) this.restoreUser(rec);
     }
+    const bids = (this.db.prepare("SELECT business_id FROM memberships WHERE user_id = ?").all(uid) as { business_id: string }[]).map((r) => r.business_id);
+    for (const b of rec?.businesses ?? []) if (!bids.includes(b)) bids.push(b); // made or shared on another instance
     await Promise.all(bids.map((b) => this.ensureBusiness(b)));
+    if (rec?.state) {
+      try {
+        this.db.prepare("INSERT INTO user_state (user_id, last_business_id, last_login_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET last_business_id = excluded.last_business_id")
+          .run(uid, (rec.state.last_business_id as string | null) ?? null, (rec.state.last_login_at as number | null) ?? null);
+      } catch { /* that business isn't here: harmless */ }
+    }
   }
 
-  private indexChecked = new Map<string, { at: number; idx: UserIndex | null }>();
-  private async cachedIndex(uid: string): Promise<UserIndex | null> {
-    const c = this.indexChecked.get(uid);
-    if (c && Date.now() - c.at < 15_000) return c.idx;
-    const idx = await this.get<UserIndex>(`user/${uid}.json`);
-    this.indexChecked.set(uid, { at: Date.now(), idx });
-    return idx;
+  private restoreUser(rec: UserRecord): void {
+    const uid = String(rec.user.id);
+    tx(this.db, () => {
+      this.upsertUser(rec.user);
+      for (const o of rec.oauth ?? []) {
+        const cols = Object.keys(o);
+        this.db.prepare(`INSERT OR IGNORE INTO oauth_accounts (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...(cols.map((c) => o[c]) as never[]));
+      }
+      for (const r of rec.resets ?? []) {
+        this.db.prepare("INSERT INTO password_resets (token_hash, user_id, created_at, expires_at, used_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(token_hash) DO UPDATE SET expires_at = excluded.expires_at, used_at = excluded.used_at")
+          .run(r.token_hash as string, uid, r.created_at as number, r.expires_at as number, (r.used_at as number | null) ?? null);
+      }
+    });
+    this.haveUser.set(uid, rec.ver ?? 0);
+    console.info(`[cloud] loaded account ${uid.slice(0, 8)} (version ${rec.ver})`);
+  }
+
+  /** Before a sign-in or sign-up by email (password or Google): load that account if it exists anywhere. */
+  async ensureEmail(email: string): Promise<void> {
+    try {
+      const e = email.trim().toLowerCase();
+      const local = this.db.prepare("SELECT id FROM users WHERE email = ?").get(e) as { id: string } | undefined;
+      const uid = local?.id ?? (await this.get<{ uid: string }>(`email/${sha(e)}.json`))?.uid;
+      if (uid) await this.ensureUser(uid, true);
+    } catch (err) {
+      console.warn("[cloud] couldn't look up the account:", err instanceof Error ? err.message : err);
+    }
   }
 
   /** Save a business, its version stamp, and the indexes that find it (email, user, slug). */
@@ -208,10 +246,18 @@ export class CloudSync implements CloudHooks {
     const demoOnly = this.db.prepare("SELECT 1 FROM memberships m JOIN businesses b ON b.id = m.business_id WHERE m.user_id = ? AND b.is_demo = 1").get(uid);
     if (demoOnly && !businesses.length) return; // the demo account is seeded everywhere
     const oauth = this.db.prepare("SELECT * FROM oauth_accounts WHERE user_id = ?").all(uid) as Row[];
-    const idx: UserIndex = { user, oauth, businesses };
-    await this.put(`user/${uid}.json`, idx);
-    await this.put(`email/${sha(String(user.email).toLowerCase())}.json`, { uid });
-    this.indexChecked.set(uid, { at: Date.now(), idx });
+    const resets = this.db.prepare("SELECT * FROM password_resets WHERE user_id = ? AND (used_at IS NOT NULL OR expires_at > ?) ORDER BY created_at DESC LIMIT 10").all(uid, Date.now()) as Row[];
+    const state = (this.db.prepare("SELECT * FROM user_state WHERE user_id = ?").get(uid) as Row | undefined) ?? null;
+    const ver = Math.max(Date.now(), (this.haveUser.get(uid) ?? 0) + 1);
+    const rec: UserRecord = { ver, user, oauth, resets, state, businesses };
+    await this.put(`user/${uid}.json`, rec);
+    this.haveUser.set(uid, ver);
+    this.checkedUser.set(uid, Date.now());
+    await Promise.all([
+      this.put(`email/${sha(String(user.email).toLowerCase())}.json`, { uid }),
+      // A reset link can be opened on any instance: its hash says whose it is.
+      ...resets.filter((r) => r.used_at == null).map((r) => this.put(`reset/${String(r.token_hash)}.json`, { uid })),
+    ]);
   }
 
   // ---------- request hooks ----------
@@ -246,21 +292,51 @@ export class CloudSync implements CloudHooks {
   }
 
   async beforeHandler(req: FastifyRequest): Promise<void> {
-    if (req.method !== "POST" || !["/api/auth/login", "/api/auth/register"].includes(req.url.split("?")[0])) return;
-    const email = (req.body as { email?: unknown } | null)?.email;
-    if (typeof email !== "string" || !email.includes("@")) return;
-    try {
-      if (this.db.prepare("SELECT 1 FROM users WHERE email = ?").get(email.trim())) return;
-      const hit = await this.get<{ uid: string }>(`email/${sha(email.trim().toLowerCase())}.json`);
-      if (hit?.uid) await this.ensureUser(hit.uid);
-    } catch (err) {
-      console.warn("[cloud] couldn't look up the account:", err instanceof Error ? err.message : err);
+    if (req.method !== "POST") return;
+    const path = req.url.split("?")[0];
+    const body = (req.body ?? {}) as { email?: unknown; token?: unknown };
+    // Sign-in, sign-up, "forgot password": the account must be here (with its latest password) first.
+    if (["/api/auth/login", "/api/auth/register", "/api/auth/forgot"].includes(path) && typeof body.email === "string" && body.email.includes("@")) {
+      await this.ensureEmail(body.email);
+    }
+    // A reset link opened on an instance that didn't send it.
+    if (path === "/api/auth/reset" && typeof body.token === "string" && body.token.length <= 100) {
+      try {
+        const hit = await this.get<{ uid: string }>(`reset/${sha256(body.token)}.json`);
+        if (hit?.uid) await this.ensureUser(hit.uid, true);
+      } catch (err) {
+        console.warn("[cloud] couldn't look up the reset link:", err instanceof Error ? err.message : err);
+      }
     }
   }
 
   async afterChange(req: FastifyRequest, reply: FastifyReply, payload: unknown): Promise<void> {
-    if (["GET", "HEAD", "OPTIONS"].includes(req.method) || reply.statusCode >= 400 || !req.url.startsWith("/api/")) return;
+    if (reply.statusCode >= 400 || !req.url.startsWith("/api/")) return;
+    const path = req.url.split("?")[0];
     try {
+      // Google sign-in ends in a redirect (a GET): save the account it signed into or created.
+      if (path === "/api/auth/google/callback") {
+        const set = ([] as unknown[]).concat(reply.getHeader("set-cookie") ?? []).map(String).find((c) => c.startsWith("sd_session=v1."));
+        const uid = set ? this.cookieUser({ headers: { cookie: set.split(";")[0] } } as FastifyRequest) : null;
+        if (uid) {
+          await this.saveUser(uid);
+          const mine = this.db.prepare("SELECT business_id FROM memberships WHERE user_id = ?").all(uid) as { business_id: string }[];
+          await Promise.all(mine.map((r) => this.save(r.business_id)));
+        }
+        return;
+      }
+      if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return;
+      const body = (req.body ?? {}) as { email?: unknown; token?: unknown };
+      if (path === "/api/auth/forgot" && typeof body.email === "string") {
+        const u = this.db.prepare("SELECT id FROM users WHERE email = ?").get(body.email.trim().toLowerCase()) as { id: string } | undefined;
+        if (u) await this.saveUser(u.id);
+        return;
+      }
+      if (path === "/api/auth/reset" && typeof body.token === "string") {
+        const r = this.db.prepare("SELECT user_id FROM password_resets WHERE token_hash = ?").get(sha256(body.token)) as { user_id: string } | undefined;
+        if (r) await this.saveUser(r.user_id);
+        return;
+      }
       const bids = new Set<string>();
       const b = /^\/api\/b\/([0-9a-f-]{36})\//i.exec(req.url)?.[1];
       if (b) bids.add(b);

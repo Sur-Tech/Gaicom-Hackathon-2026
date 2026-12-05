@@ -11,6 +11,9 @@ import { buildApp } from "../server/app";
 import { CloudSync } from "../server/cloudSync";
 import { Mailer } from "../server/mailer";
 import { Caller } from "../server/caller";
+import crypto from "node:crypto";
+import type { OutgoingEmail } from "../server/mailer";
+import type { GoogleConfig } from "../server/googleAuth";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -38,12 +41,45 @@ function fakeStorage() {
   return { files, fetchFn };
 }
 
-async function instance() {
+async function instance(o: { mailer?: Mailer; google?: GoogleConfig; googleFetch?: typeof fetch } = {}) {
   const db = openDb(":memory:");
   const uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), "amicable-cloud-"));
-  const s = new Services({ db, ai: new AI({ client: null, db }), uploadsDir, mailer: new Mailer(null, null), caller: new Caller(null) });
-  const { app } = await buildApp({ services: s, ordersPer10Min: 1000, cloud: new CloudSync(db, "https://fake.supabase.co", "service-key", (bid) => s.forgetBusiness(bid)) });
+  const s = new Services({ db, ai: new AI({ client: null, db }), uploadsDir, mailer: o.mailer ?? new Mailer(null, null), caller: new Caller(null) });
+  const { app } = await buildApp({
+    services: s, ordersPer10Min: 1000, google: o.google, googleFetch: o.googleFetch, appUrl: "https://amicable.test",
+    cloud: new CloudSync(db, "https://fake.supabase.co", "service-key", (bid) => s.forgetBusiness(bid)),
+  });
   return { s, app };
+}
+
+/** A mail outbox: the reset link's token from the last email. */
+function outbox() {
+  const sent: OutgoingEmail[] = [];
+  const mailer = new Mailer("amicable@test.example", async (m) => { sent.push(m); return { messageId: `m${sent.length}` }; });
+  return { mailer, lastToken: () => /#token=([\w-]+)/.exec(sent[sent.length - 1]?.text ?? "")?.[1] ?? "" };
+}
+
+/** A stand-in for Google that signs in "sam@gmail.example" (ID token signed by a local key). */
+const GOOGLE: GoogleConfig = { clientId: "client-123.apps.googleusercontent.com", clientSecret: "x", redirectUri: "http://localhost/api/auth/google/callback" };
+function fakeGoogle() {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1", alg: "RS256", use: "sig" };
+  let nonce = "";
+  const fetchFn = (async (url: string | URL) => {
+    if (String(url).includes("/certs")) return new Response(JSON.stringify({ keys: [jwk] }), { status: 200 });
+    const enc = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+    const now = Math.floor(Date.now() / 1000);
+    const body = `${enc({ alg: "RS256", kid: "k1", typ: "JWT" })}.${enc({ iss: "https://accounts.google.com", aud: GOOGLE.clientId, sub: "g-sam", email: "sam@gmail.example", email_verified: true, name: "Sam", nonce, iat: now, exp: now + 3600 })}`;
+    return new Response(JSON.stringify({ id_token: `${body}.${crypto.sign("RSA-SHA256", Buffer.from(body), privateKey).toString("base64url")}` }), { status: 200 });
+  }) as typeof fetch;
+  const signIn = async (app: Awaited<ReturnType<typeof instance>>["app"]) => {
+    const start = await app.inject({ method: "GET", url: "/api/auth/google/start" });
+    const g = new URL(String(start.headers.location));
+    nonce = g.searchParams.get("nonce")!;
+    const cb = await app.inject({ method: "GET", url: `/api/auth/google/callback?code=c&state=${g.searchParams.get("state")}`, cookies: { sd_google: start.cookies.find((c) => c.name === "sd_google")!.value } });
+    return cb.cookies.find((c) => c.name === "sd_session" && c.value)?.value ?? null;
+  };
+  return { fetchFn, signIn };
 }
 
 describe("registered businesses on serverless hosting (cloud sync)", () => {
@@ -79,6 +115,45 @@ describe("registered businesses on serverless hosting (cloud sync)", () => {
     vi.setSystemTime(Date.now() + 5000);
     const fresh = await a.app.inject({ method: "GET", url: "/api/auth/me", cookies: cookie });
     expect(fresh.json().businesses.find((x: { id: string }) => x.id === bid)?.name).toBe("Lahmacun & Skewers");
+  });
+
+  it("a password reset works across instances, and the new password wins everywhere", async () => {
+    process.env.SESSION_SECRET = "test-secret-0123456789abcdef";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.stubGlobal("fetch", fakeStorage().fetchFn);
+    const box = outbox();
+    const [a, b, c] = [await instance(), await instance({ mailer: box.mailer }), await instance()];
+    const login = (x: typeof a, password: string) => x.app.inject({ method: "POST", url: "/api/auth/login", payload: { email: "sam@lahmacun.example", password } });
+    const reg = await a.app.inject({ method: "POST", url: "/api/auth/register", payload: { name: "Sam", email: "sam@lahmacun.example", password: "old-password-123", business: { name: "Lahmacun", categories: ["restaurant"], timezone: "America/New_York" } } });
+    expect(reg.statusCode).toBe(201);
+    expect((await login(a, "old-password-123")).statusCode).toBe(200); // A now has the account locally
+
+    vi.setSystemTime(Date.now() + 5000);
+    expect((await b.app.inject({ method: "POST", url: "/api/auth/forgot", payload: { email: "sam@lahmacun.example" } })).statusCode).toBe(200);
+    expect(box.lastToken()).not.toBe("");
+    vi.setSystemTime(Date.now() + 5000);
+    const reset = await c.app.inject({ method: "POST", url: "/api/auth/reset", payload: { token: box.lastToken(), password: "new-password-456" } });
+    expect(reset.statusCode).toBe(200);
+
+    vi.setSystemTime(Date.now() + 5000);
+    expect((await login(a, "old-password-123")).statusCode).toBe(401);
+    expect((await login(a, "new-password-456")).statusCode).toBe(200);
+    expect((await login(b, "new-password-456")).statusCode).toBe(200);
+  });
+
+  it("Google sign-in on a second instance finds the same account instead of making another", async () => {
+    process.env.SESSION_SECRET = "test-secret-0123456789abcdef";
+    vi.stubGlobal("fetch", fakeStorage().fetchFn);
+    const g = fakeGoogle();
+    const a = await instance({ google: GOOGLE, googleFetch: g.fetchFn });
+    const b = await instance({ google: GOOGLE, googleFetch: g.fetchFn });
+    const first = await g.signIn(a.app);
+    expect(first).toBeTruthy();
+    const uid = (await a.app.inject({ method: "GET", url: "/api/auth/me", cookies: { sd_session: first! } })).json().user.id;
+    const second = await g.signIn(b.app);
+    const meB = (await b.app.inject({ method: "GET", url: "/api/auth/me", cookies: { sd_session: second! } })).json();
+    expect(meB.user.id).toBe(uid);
+    expect(b.s.db.prepare("SELECT COUNT(*) AS n FROM users WHERE email = 'sam@gmail.example'").get()).toEqual({ n: 1 });
   });
 
   it("never uploads the demo business or the demo account", async () => {
