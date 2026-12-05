@@ -8,6 +8,7 @@ import { BUSINESS_CATEGORIES, ROLES, TIMEZONES, WEEKDAYS } from "../../shared/pl
 import type { MeResponse } from "../../shared/platformTypes";
 import { ctx, currentUser, HttpError, limiter, optText, parse, requireRole, requireTool } from "../http";
 import { buildDashboard, briefingFacts } from "../insights";
+import { tx } from "../db";
 import { writeBriefing } from "../ai/writers";
 
 const dayHours = z.object({ open: z.string().max(5), close: z.string().max(5) }).nullable();
@@ -59,8 +60,11 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
       }),
       req.body,
     );
-    const user = s.auth.createUser(body);
-    const business = body.business ? s.platform.createBusiness(user.id, body.business) : null;
+    // One transaction: if the business details are invalid, no half-made account is left behind.
+    const { user, business } = tx(s.db, () => {
+      const user = s.auth.createUser(body);
+      return { user, business: body.business ? s.platform.createBusiness(user.id, body.business) : null };
+    });
     setSession(reply, user.id);
     console.info(`[auth] new account ${user.id.slice(0, 8)}${business ? ` with ${business.slug}` : ""}`);
     return reply.status(201).send({ ...me(user.id), createdBusinessId: business?.id ?? null });

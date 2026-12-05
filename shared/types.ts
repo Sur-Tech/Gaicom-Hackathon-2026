@@ -16,7 +16,6 @@ import type { CartLineInput } from "./pricing";
  */
 export const ORDER_STATUSES = ["confirmed", "scheduled", "preparing", "baking", "ready", "completed", "cancelled"] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
-export const ACTIVE_STATUSES: OrderStatus[] = ["confirmed", "scheduled", "preparing", "baking"];
 
 export type OrderSource = "web" | "phone";
 

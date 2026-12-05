@@ -55,8 +55,14 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
     // from a browser must come from this site.
     if (req.url.startsWith("/api/") && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {
       const origin = req.headers.origin;
-      if (origin && req.headers.host && new URL(origin).host !== req.headers.host) {
-        throw new HttpError(403, "Cross-site request blocked.");
+      if (origin && req.headers.host) {
+        let originHost: string | null = null;
+        try {
+          originHost = new URL(origin).host;
+        } catch {
+          /* "null" (sandboxed pages, file://) or garbage: not this site */
+        }
+        if (originHost !== req.headers.host) throw new HttpError(403, "Cross-site request blocked.");
       }
     }
     if (req.url.startsWith("/api/")) await loadUser(req);

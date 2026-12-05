@@ -59,7 +59,7 @@ Also see [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) (three-minute judging demo
 
 ```
  Browser: website ─┐        Browser: phone simulator ─┐        Kitchen tablet ─┐
-   /order, /order/:id      /phone (Web Speech)          /kitchen (PIN)
+   /b/:slug/order[/:id]    /b/:slug/call (Web Speech)   /app/kitchen (sign-in)
         │  REST + SSE              │  REST                    │  REST + SSE
         ▼                          ▼                          ▼
  ┌────────────────────────── Fastify API (server/app.ts) ───────────────────────────┐
@@ -106,13 +106,11 @@ All are documented in [`.env.example`](.env.example). Never commit `.env`.
 |---|---|---|
 | `GROQ_API_KEY` | For AI features | Groq API key. Without it, everything else works and AI features say they're off. |
 | `GROQ_MODEL` / `GROQ_VISION_MODEL` | No | Override the models (defaults `openai/gpt-oss-120b` and `qwen/qwen3.8-27b`). |
-| `KITCHEN_PIN` | Yes | Staff PIN that unlocks `/kitchen`. |
-| `SESSION_SECRET` | Yes | Signs kitchen session cookies (`openssl rand -hex 32`). |
 | `PORT` | No | API port, default `3001`. |
-| `HOST` | No | Listening interface, default `127.0.0.1`. Use `0.0.0.0` so a tablet on the same Wi-Fi can open the kitchen screen. |
+| `HOST` | No | Listening interface, default `127.0.0.1`. Use `0.0.0.0` so a phone or tablet on the same Wi-Fi can open the app. |
 | `DATABASE_FILE` | No | SQLite file, default `data/stormdesk.db`. |
-| `RESTAURANT_TZ` | No | Time zone for spoken clock times, default `America/New_York`. |
-| `COOKIE_SECURE` | No | `true` when served over HTTPS. |
+| `UPLOADS_DIR` | No | Folder for uploaded documents, default `data/uploads`. |
+| `COOKIE_SECURE` | No | `true` when served over HTTPS (marks the sign-in cookie Secure). |
 
 ## Database setup
 
@@ -150,14 +148,14 @@ npm run build && npm start   # http://localhost:3001
 
 ## Running the kitchen screen
 
-Open **`/kitchen`** and enter the `KITCHEN_PIN`. The board shows:
+Sign in as the restaurant, turn on **Kitchen Display & Scheduling** in AI Tools, then open **Kitchen** in the sidebar (`/app/kitchen`). Staff need an account on the business team. The board shows:
 
 - **Make line:** active orders in the scheduler's recommended order, with START NEXT, batching hints ("Batch with #N"), "Running late" flags and item notes. Each ticket shows start, oven, plan-ready and promised times.
 - **One-tap buttons:** Start → Into oven → Ready → Picked up, plus Cancel. Stale taps from a second tablet are rejected safely, and double taps do nothing.
 - **Header:** live clock, the wait time a new order would be quoted, queue size, learned pace, and **cooks / oven slots** controls (changing them re-plans immediately).
 - **Line plan:** a 45-minute timeline of each cook and each oven slot, plus the pickup shelf and recently finished orders.
 
-To use it on a tablet, set `HOST=0.0.0.0` and open `http://<laptop-ip>:3001/kitchen` (production mode).
+To use it on a tablet, set `HOST=0.0.0.0` and open `http://<laptop-ip>:3001/app/kitchen` (production mode) and sign in.
 
 ## Testing the phone simulator
 

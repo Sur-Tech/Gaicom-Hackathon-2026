@@ -1,6 +1,6 @@
 // End-to-end acceptance scenarios over the real HTTP API with one shared database.
 // The only stand-in is the language model: a scripted model that calls the agents'
-// real tools the way Claude does. Everything behind the tools is production code.
+// real tools the way the AI model does. Everything behind the tools is production code.
 //
 //  A. Platform success criteria — the 12 user steps, run for two different business
 //     types (a pizza restaurant and a real estate office) that get different tools.

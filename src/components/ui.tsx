@@ -88,7 +88,7 @@ export function AiOffNote({ available }: { available: boolean }) {
   if (available) return null;
   return (
     <Note tone="warn">
-      <b>AI is not connected on this server.</b> The administrator needs to set <code>ANTHROPIC_API_KEY</code>. Everything else here still works.
+      <b>AI is not connected on this server.</b> The administrator needs to set <code>GROQ_API_KEY</code>. Everything else here still works.
     </Note>
   );
 }
@@ -207,9 +207,6 @@ export function ago(t: number, now = Date.now()): string {
 }
 
 /** Local "YYYY-MM-DD" for a time in a time zone. */
-export function ymd(t: number, tz?: string): string {
-  return new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: tz }).format(t);
-}
 
 export async function copyText(text: string): Promise<boolean> {
   try {

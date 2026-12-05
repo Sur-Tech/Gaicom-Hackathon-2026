@@ -29,8 +29,6 @@ const GROUNDING = `Rules:
 - Use only facts given here about the business. Never invent prices, credentials, awards, reviews, statistics, guarantees, policies or customer names. If something needed is missing, use a clear [placeholder in brackets].
 - Write in plain, natural American English unless asked otherwise.`;
 
-export type WriteKind = "email" | "marketing" | "upsell";
-
 export const EMAIL_PURPOSES = ["reply to a customer", "follow-up", "new customer welcome", "payment reminder", "apology / service recovery", "rewrite my text professionally", "other"] as const;
 export const MARKETING_FORMATS = ["social media posts", "promotion idea", "advertisement", "marketing email", "product or service descriptions"] as const;
 

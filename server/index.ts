@@ -10,8 +10,8 @@ const UPLOADS_DIR = process.env.UPLOADS_DIR ?? "data/uploads";
 const production = process.env.NODE_ENV === "production";
 
 const db = openDb(DB_FILE);
-const ai = new AI({ db }); // reads ANTHROPIC_API_KEY from the environment; never logged
-if (!ai.available) console.warn("[config] ANTHROPIC_API_KEY not set — AI features are off; everything else works.");
+const ai = new AI({ db }); // reads GROQ_API_KEY from the environment; never logged
+if (!ai.available) console.warn("[config] GROQ_API_KEY not set — AI features are off; everything else works.");
 const services = new Services({ db, ai, uploadsDir: UPLOADS_DIR });
 
 const { app } = await buildApp({

@@ -6,6 +6,22 @@ export class ApiError extends Error {
   }
 }
 
+/** Parse a response body; a non-JSON body (e.g. a proxy error page) becomes null instead of throwing. */
+function parseBody(text: string): { error?: string; details?: string[] } | null {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function failure(res: Response, data: { error?: string; details?: string[] } | null, what: string): ApiError {
+  if (data?.error) return new ApiError(res.status, data.error, data.details);
+  if (res.status >= 500) return new ApiError(res.status, "Can't reach the server right now. Please try again in a moment.");
+  return new ApiError(res.status, `${what} failed (${res.status})`);
+}
+
 export async function api<T>(path: string, init: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   let res: Response;
   try {
@@ -20,9 +36,8 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
     if ((err as Error).name === "AbortError") throw err;
     throw new ApiError(0, "Can't reach the server right now. Check your connection and try again.");
   }
-  const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
-  if (!res.ok) throw new ApiError(res.status, data?.error ?? `Request failed (${res.status})`, data?.details);
+  const data = parseBody(await res.text());
+  if (!res.ok) throw failure(res, data, "Request");
   return data as T;
 }
 
@@ -37,9 +52,8 @@ export async function upload<T>(path: string, file: File, fields: Record<string,
   } catch {
     throw new ApiError(0, "Can't reach the server right now. Check your connection and try again.");
   }
-  const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
-  if (!res.ok) throw new ApiError(res.status, data?.error ?? `Upload failed (${res.status})`, data?.details);
+  const data = parseBody(await res.text());
+  if (!res.ok) throw failure(res, data, "Upload");
   return data as T;
 }
 

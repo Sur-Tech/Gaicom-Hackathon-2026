@@ -1,5 +1,5 @@
 // Customer-facing AI for any business: the phone receptionist (browser call simulator)
-// and the website chat assistant. Claude runs the conversation; everything it states
+// and the website chat assistant. The AI model runs the conversation; everything it states
 // about the business comes from the business profile, the owner's FAQ, or tool results.
 // The server — not the model — enforces the rules that matter: only enabled tools,
 // real availability, server-side prices, and explicit confirmation before booking or

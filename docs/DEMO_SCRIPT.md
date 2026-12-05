@@ -2,16 +2,16 @@
 
 ## Setup (do this 15 minutes before judging)
 
-1. Put the Groq key in `.env` (`GROQ_API_KEY=…`) and check that `KITCHEN_PIN` is set (demo PIN: `2468`).
+1. Put the Groq key in `.env` (`GROQ_API_KEY=…`).
 2. Get a fresh "right now" rush. The seeded orders are timed relative to when the seed runs.
    ```bash
    npm run demo:reset   # deletes only data/demo.db (demo data)
    npm run demo         # build + seed + start on http://localhost:3001
    ```
 3. Open three Chrome windows side by side:
-   - **Kitchen:** `http://localhost:3001/kitchen`. Unlock with the PIN and leave it full screen on the right.
-   - **Phone:** `http://localhost:3001/phone`. Allow the microphone ahead of time.
-   - **Website:** `http://localhost:3001/order`.
+   - **Kitchen:** `http://localhost:3001/app/kitchen`. Sign in as `owner@amicable.example` (password `demo-pass-2026`) and leave it full screen on the right.
+   - **Phone:** `http://localhost:3001/b/amicable-pizza/call`. Allow the microphone ahead of time.
+   - **Website:** `http://localhost:3001/b/amicable-pizza/order`.
 4. Do one test call and check the speakers and mic. Close the test order with **Picked up** on the kitchen screen.
 5. **Backup plan:** if the venue mic fails, type into the phone page's text box; it uses the same path. If the Wi-Fi or the API fails, run `npm test -- tests/acceptance.test.ts --reporter=verbose` on screen. It runs the whole 13-step scenario, including a scripted phone call.
 

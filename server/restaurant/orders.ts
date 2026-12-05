@@ -8,7 +8,7 @@ import type { Menu } from "../../shared/menu";
 import { cleanText, expandUnits, priceCart, type CartLineInput, type PricedLine } from "../../shared/pricing";
 import {
   DEFAULT_SCHED_CONFIG, MIN, ceilToMinute, computeSchedule, prepMinutes, quoteNewOrder,
-  type SchedConfig, type SchedOrder, type Schedule,
+  type SchedConfig, type SchedOrder,
 } from "../../shared/scheduler";
 import type {
   CreateOrderInput, KitchenBoard, KitchenConfigDTO, KitchenOrder, OrderLine, OrderStatus, PublicOrder, QuoteInfo, QuoteResponse,
@@ -408,8 +408,6 @@ export class OrderService {
 
   // ---------- re-planning ----------
 
-  private lastSchedule: Schedule | null = null;
-
   /**
    * Re-plan every active order from the current kitchen state, store the estimates, and
    * revise customer-facing times only when they move meaningfully. Emits "changed".
@@ -420,12 +418,10 @@ export class OrderService {
     const now = this.now();
     const changedIds = new Set(touched);
     if (!rows.length || cfg.workers < 1 || cfg.ovenSlots < 1) {
-      this.lastSchedule = null;
       this.events.emit("changed", [...changedIds]);
       return;
     }
     const schedule = computeSchedule(this.toSchedOrders(rows), cfg, now);
-    this.lastSchedule = schedule;
     const buffer = this.getKitchenConfig().promiseBufferMin;
     tx(this.db, () => {
       const upd = this.db.prepare(

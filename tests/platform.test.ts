@@ -29,6 +29,20 @@ describe("accounts and onboarding", () => {
     expect((await app.inject({ url: "/api/auth/me", cookies })).json().user).toBeNull();
   });
 
+  it("leaves no half-made account when the business details on sign-up are invalid", async () => {
+    const { app } = await makeEnv();
+    const closed = { tue: null, wed: null, thu: null, fri: null, sat: null, sun: null };
+    const bad = await app.inject({
+      method: "POST", url: "/api/auth/register",
+      payload: { name: "A", email: "half@x.example", password: "password123", business: { ...REALTY, hours: { mon: { open: "18:00", close: "09:00" }, ...closed } } },
+    });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.cookies.find((c) => c.name === "sd_session")).toBeUndefined();
+    // The same email can sign up again once the details are fixed.
+    const { bid } = await register(app, { email: "half@x.example", business: REALTY });
+    expect(bid).toBeTruthy();
+  });
+
   it("recommends different tools to a restaurant and a real estate office", async () => {
     const { app } = await makeEnv();
     const pizza = await register(app, { email: "p@x.example", business: PIZZA });
@@ -146,6 +160,14 @@ describe("tenant isolation and roles", () => {
     const { app, a } = await twoBusinesses();
     const r = await app.inject({ method: "POST", url: `/api/b/${a.bid}/tasks`, cookies: a.cookies, headers: { origin: "https://evil.example", host: "localhost" }, payload: { title: "csrf" } });
     expect(r.statusCode).toBe(403);
+  });
+
+  it("rejects an unparseable Origin (e.g. sandboxed \"null\") with 403, not a crash", async () => {
+    const { app, a } = await twoBusinesses();
+    for (const origin of ["null", "not a url"]) {
+      const r = await app.inject({ method: "POST", url: `/api/b/${a.bid}/tasks`, cookies: a.cookies, headers: { origin, host: "localhost" }, payload: { title: "x" } });
+      expect(r.statusCode).toBe(403);
+    }
   });
 });
 
