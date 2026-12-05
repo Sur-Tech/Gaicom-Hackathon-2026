@@ -1,47 +1,49 @@
-// Public landing page: what Amicable is, in plain words. Red & black glass theme (styles in styles/glass.css).
+// Public home page: what Amicable is, said plainly, like a note from a person rather than a product launch.
+// Warm dark glass, a soft serif and a few handwritten notes. Styles live in styles/home.css (scoped to .home).
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import "@fontsource-variable/fraunces";
+import "@fontsource-variable/fraunces/wght-italic.css";
+import "@fontsource-variable/caveat";
+import "../styles/home.css";
 import { api } from "../api";
 import { useSession } from "../session";
-import { Icon, useDocumentTitle } from "../components/ui";
+import { useDocumentTitle } from "../components/ui";
 import { BrandRow } from "./AuthPages";
 
-// What it does for you: one line each, no jargon.
-const HELPS = [
-  { icon: "MessageCircle", title: "Answers your customers", text: "It replies on your website and by phone, takes bookings and orders, and passes on messages when it can't help." },
-  { icon: "FileText", title: "Keeps your paperwork in order", text: "Upload a contract or permit and get a short summary, plus a reminder before anything runs out." },
-  { icon: "Sun", title: "Tells you what needs doing", text: "Each morning you get a short list of what's happening today, so nothing slips." },
-  { icon: "Pencil", title: "Helps you write", text: "Quotes, invoices, follow-ups and posts drafted from your own details. You check them before they go out." },
+// An illustrative evening chat (example only, not a real customer).
+const CHAT = [
+  { from: "them", text: "Hi, are you open Sunday? And do you do gluten-free?" },
+  { from: "us", text: "We're open Sunday 12 to 9, and yes, every pizza comes in a gluten-free base. Want me to put an order in for you?" },
+  { from: "them", text: "Oh perfect, maybe tomorrow. Thanks!" },
 ];
 
-// The people Amicable is for, and the moment it helps them.
-const PEOPLE = [
-  { icon: "Scissors", label: "Salons", line: "Bookings and reminders while you're with a client." },
-  { icon: "ChefHat", label: "Kitchens", line: "Honest ready times, even in the dinner rush." },
-  { icon: "Store", label: "Shops", line: "Questions answered while you restock." },
-  { icon: "HardHat", label: "Contractors", line: "Quotes and invoices sorted from the truck." },
+// An illustrative morning list (example only).
+const TODAY = [
+  { done: true, text: "3 bookings came in overnight" },
+  { done: false, text: "Ring Maria back about Saturday" },
+  { done: false, text: "Food permit runs out in 20 days" },
 ];
 
-const STEPS = [
-  { title: "Tell us about your business", text: "Your name, where you are and when you're open. About two minutes." },
-  { title: "Pick what you want help with", text: "We suggest a few tools for your kind of business. Turn on only the ones you want." },
-  { title: "Let it help", text: "Customers get answers, and you get your time back. Change anything whenever you like." },
+// A normal day with Amicable, told as moments rather than features.
+const DAY = [
+  { time: "7:40", part: "am", text: "You check your phone over breakfast. There's a short list of what's on today, and nothing else." },
+  { time: "12:15", part: "pm", text: "Lunch rush. Someone asks on your website if you're open Sunday. They get an answer; you keep serving." },
+  { time: "3:00", part: "pm", text: "A quote needs writing. You jot the details, it drafts it, you read it over and send it when you're happy." },
+  { time: "9:30", part: "pm", text: "You've closed up. A customer messages anyway. They're looked after, and there's a note waiting for you tomorrow." },
 ];
 
-// Honest answers only: everything here matches what the app does today.
-const QUESTIONS = [
-  { q: "Do I need to be good with computers?", a: "No. Setup is a few plain questions, and you can skip anything and come back to it later." },
-  { q: "Will it make things up?", a: "It works from what you give it: your hours, menu, prices and notes. Anything it writes is marked as a draft for you to check." },
-  { q: "Can I turn things off?", a: "Yes. You choose which tools are on, and you can switch them off at any time." },
-  { q: "Does it handle payments or real phone numbers?", a: "Not yet. Those need paid outside services, so they're clearly marked until they're connected. It also isn't legal, tax or accounting advice." },
+const DOES = [
+  "Answers customers on your website and over the phone",
+  "Takes bookings and orders, and passes on messages",
+  "Reads your contracts and permits, and reminds you before they run out",
+  "Drafts quotes, invoices, follow-ups and posts from your own details",
 ];
-
-// An illustrative conversation for the hero (example only, not a real customer).
-const CONVO = [
-  { from: "them", text: "Hi! Anything free Saturday morning for a cut and colour?" },
-  { from: "ai", text: "We do: 10:30 with Dana. Want me to book it for you?" },
-  { from: "them", text: "Yes please, thank you!" },
-  { from: "ai", text: "You're booked. I'll send a reminder on Friday. See you then!" },
+const WONT = [
+  "Make up prices or opening times. It only uses what you've told it",
+  "Send a quote, post or email you haven't read first",
+  "Take payments or use a real phone number, not yet anyway",
+  "Give legal, tax or accounting advice",
 ];
 
 // Seeded demo businesses, shown only when they exist on this server.
@@ -60,176 +62,143 @@ function useDemoBusinesses(): DemoBiz[] {
   return demos;
 }
 
+/** A hand-drawn underline, so the headline looks marked up by a person. */
+function Scribble() {
+  return (
+    <svg className="hp-scribble" viewBox="0 0 300 18" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M3 12 C 60 4, 120 3, 170 8 S 260 15, 297 6" />
+    </svg>
+  );
+}
+
 export default function LandingPage() {
   const { me } = useSession();
   const signedIn = !!me?.user;
   const demos = useDemoBusinesses();
   useDocumentTitle("Amicable — a helping hand for small businesses");
-  const cta = signedIn ? { to: "/app", label: "Open my workspace" } : { to: "/signup", label: "Get started" };
-  return (
-    <div className="landing glass">
-      <div className="gl-bg" aria-hidden="true"><span className="orb orb-a" /><span className="orb orb-b" /><span className="orb orb-c" /></div>
+  const start = signedIn ? { to: "/app", label: "Open my workspace" } : { to: "/signup", label: "Set up your business" };
 
-      <header className="lp-nav">
-        <div className="lp-wrap">
-          <BrandRow height={28} />
-          <nav className="lp-links" aria-label="Sections">
-            <a href="#what">What it does</a>
-            <a href="#how">How it works</a>
-            {demos.length > 0 && <a href="#demo">Try it</a>}
-            <a href="#questions">Questions</a>
-          </nav>
-          <nav className="lp-account" aria-label="Account">
+  return (
+    <div className="home">
+      <div className="hp-light" aria-hidden="true" />
+
+      <header className="hp-top">
+        <div className="hp-wrap hp-top-row">
+          <BrandRow height={26} />
+          <nav aria-label="Account" className="hp-top-links">
             {signedIn ? (
-              <Link className="b b-primary" to="/app">Open my workspace <Icon name="ArrowRight" size={16} /></Link>
+              <Link className="hp-btn" to="/app">Open my workspace</Link>
             ) : (
               <>
-                <Link className="b b-ghost" to="/login">Sign in</Link>
-                <Link className="b b-primary" to="/signup">Get started <Icon name="ArrowRight" size={16} /></Link>
+                <Link className="hp-link" to="/login">Sign in</Link>
+                <Link className="hp-btn hp-btn-quiet" to="/signup">Get started</Link>
               </>
             )}
           </nav>
         </div>
       </header>
 
-      <section className="lp-hero">
-        <div className="lp-wrap lp-hero-inner">
-          <div className="gl-rise">
-            <span className="lp-pill">For small businesses</span>
-            <h1>A helping hand <em>behind the counter.</em></h1>
-            <p className="lead">
-              Amicable answers your customers, keeps your paperwork in order and tells you what needs doing today, so you can get back to the work you love.
-            </p>
-            <div className="lp-cta">
-              <Link className="b b-primary b-lg" to={cta.to}>{cta.label} <Icon name="ArrowRight" size={17} /></Link>
-              <a className="b b-lg b-glass" href={demos.length ? "#demo" : "#how"}>{demos.length ? "Try it first" : "See how it works"}</a>
-            </div>
-            <div className="gl-proof">
-              <span className="gl-faces" aria-hidden="true">{PEOPLE.map((p) => <span key={p.label}><Icon name={p.icon} size={16} /></span>)}</span>
-              <p className="lp-count">Made for salons, kitchens, shops, contractors and more.</p>
-            </div>
+      <main>
+        <section className="hp-hero hp-wrap">
+          <p className="hp-hand hp-hello">hello there,</p>
+          <h1>
+            Running a small business is a lot.{" "}
+            <span className="hp-soft">Let us take a little of it <span className="hp-mark">off your hands.<Scribble /></span></span>
+          </h1>
+          <p className="hp-lead">
+            Amicable answers your customers when you're busy, keeps an eye on your paperwork, and leaves you a short list each morning of what needs doing.
+            That's it. No dashboards to learn.
+          </p>
+          <div className="hp-actions">
+            <Link className="hp-btn" to={start.to}>{start.label}</Link>
+            {demos.length > 0 && <a className="hp-link" href="#try">or look around a pretend shop first</a>}
           </div>
-          <div className="gl-hero-art gl-rise-2" aria-hidden="true">
-            <div className="gl-convo">
-              <div className="gl-convo-head">
-                <span className="gl-av"><Icon name="Bot" size={18} /></span>
-                <div><b>Your assistant</b><span>Website chat · example</span></div>
-                <span className="lp-live">Online</span>
-              </div>
-              {CONVO.map((m, i) => (
-                <p className={`gl-msg ${m.from}`} key={i} style={{ animationDelay: `${0.5 + i * 0.45}s` }}>{m.text}</p>
-              ))}
-              <span className="gl-typing" style={{ animationDelay: `${0.5 + CONVO.length * 0.45}s` }}><i /><i /><i /></span>
-            </div>
-          </div>
-        </div>
-      </section>
 
-      <section className="gl-people" aria-label="Who Amicable is for">
-        <div className="lp-wrap gl-people-row">
-          {PEOPLE.map((p) => (
-            <div className="gl-person" key={p.label}>
-              <span className="ic"><Icon name={p.icon} size={20} /></span>
-              <b>{p.label}</b>
-              <span>{p.line}</span>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="lp-section" id="what">
-        <div className="lp-wrap lp-section-inner">
-          <div>
-            <span className="eyebrow">What it does</span>
-            <h2>Less admin. <em>More time with customers.</em></h2>
+          <div className="hp-notes" aria-hidden="true">
+            <figure className="hp-glass hp-chat">
+              <figcaption className="hp-hand">a customer, 9:40 pm</figcaption>
+              {CHAT.map((m, i) => <p key={i} className={`hp-bubble ${m.from}`} style={{ animationDelay: `${0.4 + i * 0.5}s` }}>{m.text}</p>)}
+              <span className="hp-tag">example</span>
+            </figure>
+            <figure className="hp-glass hp-today">
+              <figcaption className="hp-hand">your morning list</figcaption>
+              <ul>
+                {TODAY.map((t) => <li key={t.text} className={t.done ? "done" : ""}><span className="box" />{t.text}</li>)}
+              </ul>
+              <span className="hp-tag">example</span>
+            </figure>
           </div>
-          <div className="lp-grid">
-            {HELPS.map((h) => (
-              <div className="lp-card" key={h.title}>
-                <span className="ic"><Icon name={h.icon} size={19} /></span>
-                <h3>{h.title}</h3>
-                <p>{h.text}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
+        </section>
 
-      <section className="lp-section" id="how">
-        <div className="lp-wrap lp-section-inner">
-          <div><span className="eyebrow">How it works</span><h2>Three steps, <em>no fuss</em></h2></div>
-          <ol className="lp-steps lp-steps-3">
-            {STEPS.map((st, i) => (
-              <li key={st.title}>
-                <span className="num">{i + 1}</span>
-                <h3>{st.title}</h3>
-                <p>{st.text}</p>
+        <section className="hp-section hp-wrap" aria-labelledby="day">
+          <h2 id="day">A normal day, <span className="hp-soft">a bit lighter.</span></h2>
+          <ol className="hp-glass hp-day">
+            {DAY.map((d) => (
+              <li key={d.time + d.part}>
+                <span className="hp-time">{d.time}<small>{d.part}</small></span>
+                <p>{d.text}</p>
               </li>
             ))}
           </ol>
-        </div>
-      </section>
+        </section>
 
-      {demos.length > 0 && (
-        <section className="lp-section" id="demo">
-          <div className="lp-wrap lp-section-inner">
-            <div>
-              <span className="eyebrow">Try it</span>
-              <h2>Have a go <em>yourself</em></h2>
-              <p className="sub">These are pretend businesses with made-up details. Chat, order or call, right in your browser.</p>
+        <section className="hp-section hp-wrap hp-who">
+          <p>
+            Made for the salon, the kitchen, the corner shop, the contractor's van and the estate agent's desk.
+            <span className="hp-soft"> Anyone who spends more time behind the counter than behind a computer.</span>
+          </p>
+        </section>
+
+        <section className="hp-section hp-wrap" aria-labelledby="straight">
+          <h2 id="straight">Straight answers.</h2>
+          <div className="hp-two">
+            <div className="hp-glass hp-list">
+              <h3>What it does</h3>
+              <ul>{DOES.map((x) => <li key={x}>{x}</li>)}</ul>
             </div>
-            <div className="lp-demos">
+            <div className="hp-glass hp-list hp-list-wont">
+              <h3>What it won't do</h3>
+              <ul>{WONT.map((x) => <li key={x}>{x}</li>)}</ul>
+            </div>
+          </div>
+          <p className="hp-small">Setting up takes about two minutes. You pick which parts to switch on, and you can switch them off again whenever you like.</p>
+        </section>
+
+        {demos.length > 0 && (
+          <section className="hp-section hp-wrap" id="try" aria-labelledby="try-h">
+            <h2 id="try-h">Have a look around.</h2>
+            <p className="hp-hand hp-aside">pretend shops, made-up details. poke at anything!</p>
+            <div className="hp-demos">
               {demos.map((d) => (
-                <article className="lp-demo" key={d.slug}>
-                  <div>
-                    <h3>{d.name}</h3>
-                    {d.description && <p>{d.description}</p>}
-                  </div>
-                  <div className="lp-demo-actions">
-                    <Link className="b b-primary" to={`/b/${d.slug}`}><Icon name="Store" size={16} /> Visit</Link>
-                    {d.features.ordering && <Link className="b b-glass" to={`/b/${d.slug}/order`}><Icon name="ShoppingBag" size={16} /> Order</Link>}
-                    {d.features.phone && <Link className="b b-glass" to={`/b/${d.slug}/call`}><Icon name="PhoneCall" size={16} /> Call</Link>}
+                <article className="hp-glass hp-demo" key={d.slug}>
+                  <h3>{d.name}</h3>
+                  {d.description && <p>{d.description}</p>}
+                  <div className="hp-demo-links">
+                    <Link to={`/b/${d.slug}`}>Visit and chat</Link>
+                    {d.features.ordering && <Link to={`/b/${d.slug}/order`}>Place an order</Link>}
+                    {d.features.phone && <Link to={`/b/${d.slug}/call`}>Give them a call</Link>}
                   </div>
                 </article>
               ))}
             </div>
+          </section>
+        )}
+
+        <section className="hp-section hp-wrap">
+          <div className="hp-glass hp-letter">
+            <p>
+              We built Amicable at the Gaicom Hackathon 2026 for people who run small places and never have enough hours in the day.
+              We wanted something you could set up over a cup of coffee, with no manual and no jargon. If it isn't saving you time, it isn't doing its job.
+            </p>
+            <p className="hp-hand hp-sign">Team Red Stormz</p>
+            <Link className="hp-btn" to={start.to}>{start.label}</Link>
           </div>
         </section>
-      )}
+      </main>
 
-      <section className="lp-section" id="questions">
-        <div className="lp-wrap lp-section-inner">
-          <div><span className="eyebrow">Questions</span><h2>Good <em>to know</em></h2></div>
-          <div className="lp-faq">
-            {QUESTIONS.map((x) => (
-              <details key={x.q}>
-                <summary>{x.q}<Icon name="Plus" size={18} /></summary>
-                <p>{x.a}</p>
-              </details>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <section className="lp-section">
-        <div className="lp-wrap">
-          <div className="lp-band">
-            <div className="lp-band-glass">
-              <div>
-                <h2>Ready when <em>you are.</em></h2>
-                <p>Set up takes about two minutes. Skip anything you're not sure about.</p>
-              </div>
-              <Link className="b b-primary b-lg" to={cta.to}>{cta.label} <Icon name="ArrowRight" size={17} /></Link>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <footer className="lp-foot">
-        <div className="lp-wrap">
-          <BrandRow height={24} />
-          <span>Gaicom Hackathon 2026 · Team Red Stormz · Made for the people behind the counter</span>
-        </div>
+      <footer className="hp-foot hp-wrap">
+        <BrandRow height={20} />
+        <span>Gaicom Hackathon 2026 · Team Red Stormz</span>
       </footer>
     </div>
   );
