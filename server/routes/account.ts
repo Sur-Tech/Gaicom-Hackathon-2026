@@ -275,8 +275,12 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
   app.post("/api/b/:bid/tts", async (req, reply) => {
     const c = ctx(req);
     ttsLimit(req, "tts");
-    const body = parse(z.object({ text: z.string().min(1).max(MAX_TTS_CHARS) }), req.body);
-    const out = await s.voice.speak(c.business.id, body.text);
+    const body = parse(z.object({
+      text: z.string().min(1).max(MAX_TTS_CHARS),
+      prev: z.string().max(1000).optional(),
+      next: z.string().max(1000).optional(),
+    }), req.body);
+    const out = await s.voice.speak(c.business.id, body.text, { prev: body.prev, next: body.next });
     if (!out) return reply.status(204).send();
     return reply.header("Content-Type", out.type).header("Cache-Control", "private, max-age=3600").send(out.audio);
   });

@@ -18,7 +18,7 @@
   background: conic-gradient(from 0deg, #ff5a4e, #5a0c0c, #ff9d94, #8e1414, #ff5a4e);
   animation: amv-spin 1.1s linear infinite;
 }
-.amv-speaking .amv-core { animation: amv-talk 0.5s ease-in-out infinite alternate; }
+.amv-speaking .amv-core { animation: amv-talk 0.9s ease-in-out infinite alternate; }
 
 .amv-bars { position: relative; display: flex; align-items: center; gap: 2px; height: 42%; opacity: 0; transition: opacity 0.2s; }
 .amv-bars i { display: block; width: 2px; height: 100%; border-radius: 2px; background: #fff; transform: scaleY(0.3); }
@@ -106,25 +106,26 @@
 .amv-settings input[type="range"] { accent-color: var(--accent, #ff3b3b); }
 .amv-set-row { display: flex; gap: 8px; }
 
-/* ---------- the edge glow while Amicable is awake ---------- */
-.amv-glow { position: fixed; inset: 0; z-index: 85; pointer-events: none; opacity: 0; transition: opacity 0.45s ease; }
+/* ---------- the edge light while Amicable is awake: thin, slow and quiet ---------- */
+.amv-glow { position: fixed; inset: 0; z-index: 85; pointer-events: none; opacity: 0; transition: opacity 0.9s ease; }
 .amv-glow.on { opacity: 1; }
 .amv-glow i {
-  position: absolute; inset: 0; border-radius: 22px; padding: 5px;
-  background: conic-gradient(from var(--amv-a, 0deg), #ff2d55, #ff6a3d, #ffb347, #ff3b8d, #b23cff, #ff2d55);
+  position: absolute; inset: 0; border-radius: 18px; padding: 1.5px;
+  /* Two soft lights drifting around the edge, in the app's warm reds. */
+  background: conic-gradient(from var(--amv-a, 0deg),
+    transparent 0deg, rgba(255, 90, 78, 0.9) 50deg, rgba(255, 170, 140, 0.85) 85deg, transparent 140deg,
+    transparent 190deg, rgba(255, 110, 130, 0.7) 240deg, transparent 300deg, transparent 360deg);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
-  animation: amv-rotate 3.2s linear infinite;
+  animation: amv-rotate 9s linear infinite;
 }
-.amv-glow i:nth-child(2) { inset: -10px; padding: 34px; filter: blur(26px); opacity: 1; animation-duration: 4.6s; animation-direction: reverse; }
-.amv-g-listening i:nth-child(2) { animation: amv-rotate 4.6s linear infinite reverse, amv-glow-breathe 1.4s ease-in-out infinite; }
-.amv-g-thinking i { animation-duration: 1.4s; }
-.amv-g-thinking i:nth-child(2) { opacity: 0.6; }
-.amv-g-speaking i:nth-child(2) { animation: amv-rotate 2.4s linear infinite reverse, amv-glow-talk 0.45s ease-in-out infinite alternate; }
+.amv-glow i:nth-child(2) { padding: 14px; filter: blur(14px); opacity: 0.35; }
+.amv-g-listening i { animation: amv-rotate 9s linear infinite, amv-glow-breathe 3.6s ease-in-out infinite; }
+.amv-g-thinking i { animation-duration: 4.5s; }
+.amv-g-speaking i:nth-child(2) { opacity: 0.5; transition: opacity 0.6s; }
 @property --amv-a { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
 @keyframes amv-rotate { to { --amv-a: 360deg; } }
-@keyframes amv-glow-breathe { 50% { opacity: 0.45; } }
-@keyframes amv-glow-talk { from { opacity: 0.55; } to { opacity: 1; } }
+@keyframes amv-glow-breathe { 50% { opacity: 0.55; } }
 .amv-fab-tip { position: absolute; right: 0; bottom: calc(100% + 8px); white-space: nowrap; font-style: normal; font-size: 0.72rem; font-weight: 500; padding: 4px 8px; border-radius: 6px; color: var(--text-2, #ccc); background: rgba(16, 8, 8, 0.9); border: 1px solid var(--line-2, rgba(255,255,255,0.12)); }
 
 /* ---------- wake word ---------- */
@@ -153,7 +154,7 @@
 @keyframes amv-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.05); } }
 @keyframes amv-ripple { 0% { transform: scale(1); opacity: 0.8; } 100% { transform: scale(1.7); opacity: 0; } }
 @keyframes amv-spin { to { transform: rotate(360deg); } }
-@keyframes amv-talk { from { transform: scale(0.97); } to { transform: scale(1.08); box-shadow: 0 0 30px rgba(255, 59, 59, 0.7); } }
+@keyframes amv-talk { from { transform: scale(0.97); } to { transform: scale(1.04); box-shadow: 0 0 20px rgba(255, 59, 59, 0.4); } }
 @keyframes amv-bar { from { transform: scaleY(0.25); } to { transform: scaleY(1); } }
 @keyframes amv-dot { 0%, 100% { opacity: 0.25; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-3px); } }
 @keyframes amv-in { from { opacity: 0; transform: translateY(10px) scale(0.98); } to { opacity: 1; transform: none; } }

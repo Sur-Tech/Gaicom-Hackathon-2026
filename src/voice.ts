@@ -281,31 +281,44 @@ export function chunks(sentence: string, max = 180): string[] {
   return out;
 }
 
-/** Amicable's wake-up sound: a soft rising shimmer (three notes with a gentle tail). */
+/**
+ * Group a reply into speech requests for a natural voice: the first sentence alone so speech starts
+ * quickly, then the rest in phrases of up to ~300 characters so the voice keeps its rhythm.
+ */
+export function phrases(text: string, max = 300): string[] {
+  const parts = sentences(text).flatMap((s) => chunks(s, max));
+  const out: string[] = [];
+  for (const p of parts) {
+    const last = out[out.length - 1];
+    if (out.length > 1 && last.length + 1 + p.length <= max) out[out.length - 1] = `${last} ${p}`;
+    else if (out.length === 1 && last.length < 25 && last.length + 1 + p.length <= max) out[0] = `${last} ${p}`;
+    else out.push(p);
+  }
+  return out;
+}
+
+/** Amicable's wake-up sound: two soft, low notes, quiet enough not to startle anyone. */
 export function chime() {
   try {
     const ctx = audioCtx();
     if (!ctx) return;
     if (ctx.state === "suspended") void ctx.resume();
     const out = ctx.createGain();
-    out.gain.value = 0.22;
+    out.gain.value = 0.12;
     out.connect(ctx.destination);
     const now = ctx.currentTime + 0.01;
-    [523.25, 783.99, 1046.5].forEach((f, i) => {
-      for (const [type, detune, level] of [["sine", 0, 1], ["triangle", 7, 0.35]] as const) {
-        const o = ctx.createOscillator();
-        const g = ctx.createGain();
-        o.type = type;
-        o.frequency.value = f;
-        o.detune.value = detune;
-        const t0 = now + i * 0.09;
-        g.gain.setValueAtTime(0.0001, t0);
-        g.gain.exponentialRampToValueAtTime(0.5 * level, t0 + 0.025);
-        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.55 + i * 0.1);
-        o.connect(g).connect(out);
-        o.start(t0);
-        o.stop(t0 + 0.8);
-      }
+    [587.33, 880].forEach((f, i) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = "sine";
+      o.frequency.value = f;
+      const t0 = now + i * 0.12;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.6, t0 + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.7);
+      o.connect(g).connect(out);
+      o.start(t0);
+      o.stop(t0 + 0.75);
     });
   } catch {
     /* no audio: fine */
@@ -314,7 +327,7 @@ export function chime() {
 
 export interface HandsFreeOptions {
   /** Fetches a natural voice recording for some text (null = use the browser voice). */
-  fetchAudio?: (text: string) => Promise<Blob | null>;
+  fetchAudio?: (text: string, around?: { prev?: string; next?: string }) => Promise<Blob | null>;
   /** Wake word on: listen quietly for "Amicable" while no conversation is running. */
   wake?: boolean;
   /** Called when the wake word is heard (e.g. to open the panel). */
@@ -453,9 +466,13 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
     setReply(text);
     const fetchAudio = optsRef.current.fetchAudio;
     // Ask for every piece at once so the next one is ready while the current one plays.
-    c.queue = sentences(text).flatMap((s) => chunks(s)).map((piece) => ({
+    // A natural voice gets bigger pieces plus the text around each one, so it flows like one breath.
+    const pieces = fetchAudio ? phrases(text) : sentences(text).flatMap((s) => chunks(s));
+    c.queue = pieces.map((piece, i) => ({
       text: piece,
-      audio: fetchAudio ? fetchAudio(piece).catch(() => null) : Promise.resolve(null),
+      audio: fetchAudio
+        ? fetchAudio(piece, { prev: pieces.slice(0, i).join(" ").slice(-300) || undefined, next: pieces.slice(i + 1).join(" ").slice(0, 300) || undefined }).catch(() => null)
+        : Promise.resolve(null),
     }));
     setPhase("speaking");
     void speakNext();

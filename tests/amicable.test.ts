@@ -67,7 +67,7 @@ describe("Amicable confirmation flow", () => {
     expect(menuItem(s.db, business.id, "garlic_knots").available).not.toBe(false);
 
     const yes = await say("Yes, go ahead");
-    expect(yes.reply).toBe("Done, Garlic Knots (6) is off the menu. What's next?");
+    expect(yes.reply).toBe("Done, Garlic Knots (6) is off the menu.");
     expect(yes.actions).toEqual([{ kind: "menu", label: "Garlic Knots (6) is off the menu", link: "/app/menu" }]);
     expect(menuItem(s.db, business.id, "garlic_knots").available).toBe(false);
     expect(s.platform.activity(business.id, 5)[0]).toMatchObject({ actor: "Sam Rivera (via Amicable)" });
@@ -141,7 +141,7 @@ describe("Amicable voice mode and greeting", () => {
     const { amicable, user, business, orders, m } = await setup(() => null);
     orders.createOrder({ source: "web", customerName: "Cy", lines: [{ itemId: "soda_can", quantity: 1 }], idempotencyKey: "key-greet-0001" });
     const g = amicable.greet(user.id, "Sam Rivera", business.id, null);
-    expect(g.reply).toMatch(/^Hey Sam, Amicable here\./);
+    expect(g.reply).toMatch(/^Hey Sam\. /);
     expect(g.reply).toMatch(/1 order/);
     expect(g.sessionId).toBeTruthy();
     expect(m.calls).toHaveLength(0);
@@ -188,7 +188,7 @@ describe("voice fast path and prompt size", () => {
   it("speaks simple actions straight from the result, with no second model call", async () => {
     const { say, m } = await setup(() => ({ name: "navigate", input: { page: "kitchen" } }));
     const out = await say("Kitchen board please, I want to look", "voice");
-    expect(out.reply).toBe("Here's Kitchen Display. What's next?");
+    expect(out.reply).toBe("Sure, here's Kitchen Display.");
     expect(m.calls).toHaveLength(1);
     expect(m.calls[0].system).toContain("VOICE MODE");
   });
@@ -196,7 +196,7 @@ describe("voice fast path and prompt size", () => {
   it("asks the exact confirmation question in voice mode, then acts on yes", async () => {
     const { say, s, business } = await setup(() => ({ name: "set_menu_item_available", input: { item: "garlic knots", available: false } }));
     expect((await say("Take the garlic knots off the menu", "voice")).reply).toBe("Take Garlic Knots (6) off the menu, so customers can't order it? Want me to go ahead?");
-    expect((await say("yes", "voice")).reply).toBe("Done, Garlic Knots (6) is off the menu. What's next?");
+    expect((await say("yes", "voice")).reply).toBe("Done, Garlic Knots (6) is off the menu.");
     expect(menuItem(s.db, business.id, "garlic_knots").available).toBe(false);
   });
 
@@ -234,11 +234,11 @@ describe("zero-token shortcuts", () => {
     expect((await say("Open the menu")).actions[0]).toMatchObject({ link: "/app/menu" });
     orders.createOrder({ source: "web", customerName: "Di", lines: [{ itemId: "pepperoni", size: "large", quantity: 1 }], idempotencyKey: "key-short-0001" });
     num = orders.getBoard().active[0].number;
-    expect((await say(`Mark order ${num} as ready`)).reply).toMatch(new RegExp(`order ${num} for Di is ready`));
+    expect((await say(`Mark order ${num} as ready`)).reply).toMatch(new RegExp(`order ${num} for Di is ready`, "i"));
     expect(chats()).toHaveLength(0);
     await say("Take the garlic knots off the menu", "voice"); // one model call: the confirmation question
     expect(chats()).toHaveLength(1);
-    expect((await say("yes")).reply).toBe("Done, Garlic Knots (6) is off the menu. What's next?");
+    expect((await say("yes")).reply).toBe("Done, Garlic Knots (6) is off the menu.");
     expect(chats()).toHaveLength(1);
     expect(menuItem(s.db, business.id, "garlic_knots").available).toBe(false);
   });

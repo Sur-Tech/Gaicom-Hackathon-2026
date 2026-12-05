@@ -34,6 +34,7 @@ export const MAX_PERSONA = 600;
 export const MAX_TTS_CHARS = 400;
 const KEY = "amicable_voice";
 const ELEVEN = "https://api.elevenlabs.io/v1";
+const ELEVEN_AT_ONCE = Math.max(1, Number(process.env.ELEVENLABS_CONCURRENCY) || 3);
 const GROQ_TTS = "https://api.groq.com/openai/v1/audio/speech";
 
 export class TTSError extends Error {
@@ -47,10 +48,13 @@ export class VoiceService {
   /** Set when Groq says the TTS model isn't usable yet (e.g. terms not accepted); retried later. */
   private groqOffUntil = 0;
   private groqNote: string | null = null;
+  /** ElevenLabs plans cap requests running at once (Starter: 3), so speech requests wait their turn. */
+  private running = 0;
+  private waiting: (() => void)[] = [];
 
   constructor(
     private db: DB,
-    private env: { elevenKey?: string; elevenVoiceId?: string; groqKey?: string; groqModel: string; groqVoice: string },
+    private env: { elevenKey?: string; elevenVoiceId?: string; elevenModel?: string; groqKey?: string; groqModel: string; groqVoice: string },
     private fetchFn: typeof fetch = fetch,
     private clock: () => number = Date.now,
   ) {}
@@ -60,6 +64,7 @@ export class VoiceService {
     return new VoiceService(db, {
       elevenKey: e.ELEVENLABS_API_KEY?.trim() || undefined,
       elevenVoiceId: e.ELEVENLABS_VOICE_ID?.trim() || undefined,
+      elevenModel: e.ELEVENLABS_MODEL?.trim() || undefined,
       groqKey: e.GROQ_API_KEY?.trim() || undefined,
       groqModel: e.GROQ_TTS_MODEL?.trim() || "canopylabs/orpheus-v1-english",
       groqVoice: e.GROQ_TTS_VOICE?.trim() || "troy",
@@ -104,32 +109,61 @@ export class VoiceService {
     };
   }
 
-  /** Speak one short piece of text. Returns null when only the browser voice is available. */
-  async speak(bid: string, text: string): Promise<{ audio: Buffer; type: string } | null> {
-    const t = String(text ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_TTS_CHARS);
+  /**
+   * Speak one piece of a reply. Returns null when only the browser voice is available.
+   * `around` is the text just before and after this piece, so the voice keeps the flow of the
+   * whole reply (intonation carries across pieces instead of every piece sounding like a fresh start).
+   */
+  async speak(bid: string, text: string, around: { prev?: string; next?: string } = {}): Promise<{ audio: Buffer; type: string } | null> {
+    const clean = (x: unknown) => String(x ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_TTS_CHARS);
+    const t = clean(text);
+    const prev = clean(around.prev);
+    const next = clean(around.next);
     if (!t) return null;
     const provider = this.provider(bid);
     if (provider === "browser") return null;
     const voice = provider === "elevenlabs" ? this.elevenVoice(bid)! : this.env.groqVoice;
-    const key = crypto.createHash("sha256").update(`${provider}|${voice}|${t}`).digest("hex");
+    const key = crypto.createHash("sha256").update(`${provider}|${voice}|${this.env.elevenModel ?? ""}|${prev}|${t}|${next}`).digest("hex");
     const hit = this.cache.get(key);
     if (hit) return hit;
-    const out = provider === "elevenlabs" ? await this.eleven(voice, t) : await this.groq(t);
+    const out = provider === "elevenlabs" ? await this.eleven(voice, t, prev, next) : await this.groq(t);
     if (!out) return null;
     this.cache.set(key, out);
     if (this.cache.size > 150) this.cache.delete(this.cache.keys().next().value!);
     return out;
   }
 
-  private async eleven(voiceId: string, text: string) {
-    const res = await this.fetchFn(`${ELEVEN}/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`, {
+  private async slot<T>(work: () => Promise<T>): Promise<T> {
+    if (this.running >= ELEVEN_AT_ONCE) await new Promise<void>((go) => this.waiting.push(go));
+    this.running++;
+    try {
+      return await work();
+    } finally {
+      this.running--;
+      this.waiting.shift()?.();
+    }
+  }
+
+  private async eleven(voiceId: string, text: string, prev: string, next: string, attempt = 0): Promise<{ audio: Buffer; type: string } | null> {
+    const res = await this.slot(() => this.fetchFn(`${ELEVEN}/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`, {
       method: "POST",
       headers: { "xi-api-key": this.env.elevenKey!, "Content-Type": "application/json", Accept: "audio/mpeg" },
       body: JSON.stringify({
-        text, model_id: "eleven_flash_v2_5",
-        voice_settings: { stability: 0.45, similarity_boost: 0.85, style: 0.25, use_speaker_boost: true },
+        text,
+        // The most lifelike ElevenLabs model; about 0.3s per piece, fast enough for conversation.
+        model_id: this.env.elevenModel ?? "eleven_multilingual_v2",
+        // Mid stability keeps natural ups and downs; style 0 avoids the "acted" sound on cloned voices.
+        voice_settings: { stability: 0.5, similarity_boost: 0.8, style: 0, use_speaker_boost: true, speed: 1 },
+        ...(prev ? { previous_text: prev } : {}),
+        ...(next ? { next_text: next } : {}),
       }),
-    });
+    }));
+    if (res.status === 429 && attempt < 3) {
+      // Busy (too many at once or a short burst): wait a moment and try again rather than switch voices.
+      await res.text().catch(() => "");
+      await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+      return this.eleven(voiceId, text, prev, next, attempt + 1);
+    }
     if (!res.ok) {
       console.warn(`[voice] ElevenLabs speech failed: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
       return null;

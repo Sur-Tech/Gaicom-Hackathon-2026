@@ -29,15 +29,15 @@ const WAKE_KEY = "amicable.wake";
 const PREFS_EVENT = "amicable:voice-prefs";
 // On unless the person switched it off.
 const wakeOn = () => typeof localStorage !== "undefined" && localStorage.getItem(WAKE_KEY) !== "0";
-const ACKS = ["Yeah?", "What's up?", "I'm here.", "Go ahead."];
+const ACKS = ["Yeah?", "Hey, what's up?", "Yep, I'm here.", "What's up?"];
 function setWake(on: boolean) {
   localStorage.setItem(WAKE_KEY, on ? "1" : "0");
   window.dispatchEvent(new Event(PREFS_EVENT));
 }
 
 /** Natural-voice audio for one piece of text from the server, or null for the browser voice. */
-async function fetchVoice(url: string, text: string): Promise<Blob | null> {
-  const res = await fetch(url, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+async function fetchVoice(url: string, text: string, around: { prev?: string; next?: string } = {}): Promise<Blob | null> {
+  const res = await fetch(url, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, ...around }) });
   if (res.status !== 200) return null;
   const blob = await res.blob();
   return blob.size > 100 ? blob : null;
@@ -117,7 +117,7 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
   };
   const natural = !!status && status.provider !== "browser";
   const talk = useHandsFree(ask, {
-    fetchAudio: natural ? (text) => fetchVoice(b("/tts"), text) : undefined,
+    fetchAudio: natural ? (text, around) => fetchVoice(b("/tts"), text, around) : undefined,
     wake,
     onWake: () => setOpen(true),
     ackLine: () => ACKS[Math.floor(Math.random() * ACKS.length)],

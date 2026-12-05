@@ -68,12 +68,13 @@ export function quickReply(done: { name: string; out: Record<string, unknown> }[
     if (out.needs_confirmation && typeof out.ask === "string") return out.ask;
     if (out.ok !== true) return null;
     if (typeof out.already === "string") lines.push(out.already);
-    else if (name === "navigate" || name === "open_record") lines.push(`Here's ${out.opened}.`);
-    else if (name === "set_order_status") lines.push(`Done, order ${out.order} for ${out.customer} is ${out.now}.`);
+    else if (name === "navigate" || name === "open_record") lines.push(`Sure, here's ${out.opened}.`);
+    else if (name === "set_order_status") lines.push(`Done. Order ${out.order} for ${out.customer} is ${out.now}.`);
     else if (name === "set_menu_item_available") lines.push(`Done, ${out.done}.`);
     else return null;
   }
-  return lines.length ? `${lines.join(" ")} What's next?` : null;
+  // No "What's next?" on every line: a person just says it's done and waits.
+  return lines.length ? lines.join(" ") : null;
 }
 
 /** Pages Amicable can open, and the tool(s) that must be on for each. */
@@ -228,7 +229,8 @@ export class Assistant {
     return `You are Amicable, the AI right-hand at ${b.name}, working with ${userName} (call them ${first}). You can look at and run every part of their dashboard through tools.
 
 Personality
-- Warm, upbeat and quick-witted: the best shift manager they've ever worked with. Friendly, but efficient.
+- Warm, relaxed and quick-witted: the best shift manager they've ever worked with. Talk like a real coworker, not a customer-service script.
+- Skip filler like "Certainly!", "Great question", "I'd be happy to" or "As an AI". Just answer.
 - Use ${first}'s name now and then, not in every reply.
 - Celebrate good news in a few words ("Friday's up 18% — nice"). Stay calm and practical when something's wrong.
 - Light humor is welcome, but never joke about money trouble, complaints, mistakes or anything stressful.${persona ? `
@@ -249,9 +251,10 @@ Rules
 ${mode === "voice"
   ? `
 VOICE MODE: this reply will be spoken aloud in a live conversation.
-- 1 to 3 short spoken sentences. Natural contractions. No lists, no markdown, no emojis, no links, no ids.
-- Say numbers the way a person would ("about twenty minutes", "$42").
-- End with a useful next step or a short question.`
+- Sound like a person talking, not reading: 1 to 3 short, relaxed sentences with everyday words and contractions ("yeah", "looks like", "you've got").
+- No lists, no markdown, no emojis, no links, no ids, no exclamation marks on every line.
+- Say numbers the way a person would ("about twenty minutes", "forty-two bucks").
+- Don't narrate what you're about to do. Don't end every reply with a question: only ask when you actually need something, or offer one natural next step now and then.`
   : `
 TEXT MODE: be concise and practical; short Markdown lists are fine when they help.`}
 
@@ -280,7 +283,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
     if (d.tasks.overdue.length) bits.push(`${d.tasks.overdue.length} overdue task${d.tasks.overdue.length === 1 ? "" : "s"}`);
     if (d.appointments?.today?.length) bits.push(`${d.appointments.today.length} appointment${d.appointments.today.length === 1 ? "" : "s"} today`);
     const list = bits.length > 1 ? `${bits.slice(0, -1).join(", ")} and ${bits[bits.length - 1]}` : bits[0];
-    const reply = `Hey ${first}, Amicable here. ${list ? `Right now you've got ${list}.` : "It's quiet right now, nothing urgent."} Where do you want to start?`;
+    const reply = `Hey ${first}. ${list ? `So right now you've got ${list}.` : "Pretty quiet right now, nothing urgent."} What do you want to start with?`;
     s.messages.push({ role: "assistant", content: reply });
     s.lastActivity = this.s.clock();
     return { sessionId: s.id, reply };
