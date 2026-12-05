@@ -94,7 +94,7 @@ export default function OnboardingPage() {
           {business && <span className="small muted">{business.name}</span>}
         </div>
         <div className="stack-sm">
-          <div className="steps-label">{visibleSteps.map((s) => <span key={s} style={{ color: s === step ? "var(--c-brand)" : undefined }}>{LABEL[s]}</span>)}<span>Done</span></div>
+          <div className="steps-label">{visibleSteps.map((s) => <span key={s} style={{ color: s === step ? "var(--c-olive)" : undefined }}>{LABEL[s]}</span>)}<span>Done</span></div>
           <div className="progress" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}><div style={{ width: `${pct}%` }} /></div>
         </div>
         <ErrorNote error={error} />

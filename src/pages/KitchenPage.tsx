@@ -6,7 +6,7 @@ import { clock, relative, STATUS_LABEL } from "../format";
 import type { KitchenBoard, KitchenConfigDTO, KitchenOrder, OrderStatus } from "../../shared/types";
 import type { Menu } from "../../shared/menu";
 
-const ORDER_COLORS = ["#b3261e", "#1d4ed8", "#0f766e", "#7c3aed", "#b45309", "#be185d", "#15803d", "#4338ca", "#a16207", "#0e7490"];
+const ORDER_COLORS = ["#817f24", "#1d4ed8", "#0f766e", "#7c3aed", "#b45309", "#be185d", "#15803d", "#4338ca", "#a16207", "#0e7490"];
 const colorFor = (n: number) => ORDER_COLORS[n % ORDER_COLORS.length];
 
 function Timeline({ board }: { board: KitchenBoard }) {
@@ -181,7 +181,7 @@ function Board() {
         </div>
         <span className="spacer" />
         <span className="small" style={{ color: stream === "live" ? "#86efac" : "#fcd34d" }}><span className="dot" /> {stream === "live" ? "Live" : "Reconnecting"}</span>
-        <Link className="btn btn-ghost" style={{ color: "#f6efe6", borderColor: "#463d37", minHeight: 38 }} to="/app">Exit</Link>
+        <Link className="btn btn-ghost" style={{ color: "#f0efe7", borderColor: "#454a60", minHeight: 38 }} to="/app">Exit</Link>
       </header>
 
       {error && <div className="alert alert-error" role="alert" style={{ margin: "12px 20px 0" }}>{error}</div>}

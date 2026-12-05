@@ -1,13 +1,29 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { rememberBusiness, useSession } from "../session";
-import { ErrorNote, Field, Icon, useAction, useDocumentTitle } from "../components/ui";
+import { ErrorNote, Field, useAction, useDocumentTitle } from "../components/ui";
 import { BUSINESS_SIZES, TIMEZONES } from "../../shared/platform";
 import type { MeResponse } from "../../shared/platformTypes";
 
-export function BrandRow() {
-  return <Link to="/" className="brand-row"><span className="sb-logo"><Icon name="Sparkles" size={16} /></span> Amicable</Link>;
+export function BrandRow({ height = 30 }: { height?: number }) {
+  return <Link to="/" className="brand-row"><img className="brand-logo" src="/amicable-logo.png" alt="Amicable" style={{ height }} /></Link>;
+}
+
+// Split layout from the redesign: navy brand panel on the left, the form on the right.
+function AuthLayout({ children }: { children: ReactNode }) {
+  return (
+    <div className="auth-split">
+      <aside className="auth-side" aria-hidden="true">
+        <Link to="/" className="logo-pill" tabIndex={-1}><img className="brand-logo" src="/amicable-logo.png" alt="" /></Link>
+        <div>
+          <blockquote>“Paperwork, customers and the day's schedule — finally in one place.”</blockquote>
+          <p>Your AI front office, built for small businesses.</p>
+        </div>
+      </aside>
+      <main className="auth-main">{children}</main>
+    </div>
+  );
 }
 
 export function LoginPage() {
@@ -27,20 +43,20 @@ export function LoginPage() {
     navigate(next && next.startsWith("/") && !next.startsWith("//") ? next : "/app");
   };
   return (
-    <div className="auth-wrap">
-      <form className="auth-card" onSubmit={submit}>
-        <BrandRow />
+    <AuthLayout>
+      <form className="auth-form" onSubmit={submit}>
+        <span className="auth-mobile-brand"><BrandRow /></span>
         <div>
           <h1>Welcome back</h1>
-          <p className="muted small">Sign in to your business workspace.</p>
+          <p className="lead">Sign in to your business workspace.</p>
         </div>
         <ErrorNote error={error} />
         <Field label="Email"><input className="in" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
         <Field label="Password"><input className="in" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
         <button className="b b-primary b-lg" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
-        <p className="small muted">New here? <Link to="/signup">Create an account</Link></p>
+        <p className="switch">New here? <Link to="/signup">Create an account</Link></p>
       </form>
-    </div>
+    </AuthLayout>
   );
 }
 
@@ -72,16 +88,16 @@ export function SignupPage() {
     navigate(`/onboarding/${res.createdBusinessId}`);
   };
   return (
-    <div className="auth-wrap">
-      <form className="auth-card wide" onSubmit={submit}>
-        <BrandRow />
+    <AuthLayout>
+      <form className="auth-form" onSubmit={submit}>
+        <span className="auth-mobile-brand"><BrandRow /></span>
         <div>
           <h1>Create your account</h1>
-          <p className="muted small">Set up your business in about two minutes. You can add more businesses later.</p>
+          <p className="lead">Set up your business in about two minutes. You can add more businesses later.</p>
         </div>
         <ErrorNote error={error} />
         <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
-          <legend className="ui-label" style={{ marginBottom: 8 }}>About you</legend>
+          <legend className="eyebrow">About you</legend>
           <div className="form-grid">
             <Field label="Your name" required><input className="in" required autoComplete="name" value={f.name} onChange={set("name")} /></Field>
             <Field label="Email" required><input className="in" type="email" required autoComplete="email" value={f.email} onChange={set("email")} /></Field>
@@ -89,7 +105,7 @@ export function SignupPage() {
           </div>
         </fieldset>
         <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
-          <legend className="ui-label" style={{ marginBottom: 8 }}>Your business</legend>
+          <legend className="eyebrow">Your business</legend>
           <div className="form-grid">
             <Field label="Business name" required><input className="in" required value={f.businessName} onChange={set("businessName")} /></Field>
             <Field label="Size (optional)">
@@ -109,8 +125,8 @@ export function SignupPage() {
           </div>
         </fieldset>
         <button className="b b-primary b-lg" disabled={busy}>{busy ? "Creating…" : "Create account and continue"}</button>
-        <p className="small muted">Already have an account? <Link to="/login">Sign in</Link></p>
+        <p className="switch">Already have an account? <Link to="/login">Sign in</Link></p>
       </form>
-    </div>
+    </AuthLayout>
   );
 }

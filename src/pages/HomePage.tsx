@@ -14,6 +14,21 @@ const BENEFITS = [
   { icon: "TrendingUp", title: "Grow with your own data", text: "Marketing drafts, upsell ideas and insights based on your real orders, bookings and invoices — never invented numbers." },
 ];
 
+const GLANCE = [
+  { icon: "Phone", text: "AI receptionist booked a showing for Sat 11:00 AM", tag: "Booked" },
+  { icon: "FileText", text: "Food permit expires in 20 days — renewal task added", tag: "Reminder" },
+  { icon: "Receipt", text: "Quote Q-1004 accepted → invoice INV-1012 drafted", tag: "Finance" },
+  { icon: "ChefHat", text: "6 orders in the kitchen · next pickup ready 6:42 PM", tag: "Kitchen" },
+  { icon: "Bot", text: "“Draft a follow-up to everyone who toured this week”", tag: "Assistant" },
+];
+
+const STEPS = [
+  { title: "Create your account", text: "Tell us your business name, location and hours." },
+  { title: "Pick your industry", text: "We recommend the tools that fit — you choose what to turn on." },
+  { title: "Set up in minutes", text: "Add your FAQ, services or menu. Skip anything and come back later." },
+  { title: "Work with your AI", text: "Ask the assistant, upload documents, answer customers, track tasks." },
+];
+
 // Seeded demo businesses, shown only when they exist on this server.
 const DEMO_SLUGS = ["amicable", "harbor-point-realty"];
 interface DemoBiz { name: string; slug: string; description: string | null; isDemo: boolean; features: { ordering: boolean; phone: boolean; chat: boolean } }
@@ -36,56 +51,68 @@ export default function LandingPage() {
   const built = TOOLS.filter((t) => t.availability === "built").length;
   const demos = useDemoBusinesses();
   useDocumentTitle("Amicable — AI assistant for small businesses");
+  const cta = signedIn ? { to: "/app", label: "Open my workspace" } : { to: "/signup", label: "Create your workspace" };
   return (
     <div className="landing">
       <header className="lp-nav">
-        <BrandRow />
-        <nav aria-label="Account">
-          {signedIn ? (
-            <Link className="b b-primary" to="/app">Open my workspace</Link>
-          ) : (
-            <>
-              <Link className="b b-ghost" to="/login">Sign in</Link>
-              <Link className="b b-primary" to="/signup">Get started</Link>
-            </>
-          )}
-        </nav>
+        <div className="lp-wrap">
+          <BrandRow height={32} />
+          <nav className="lp-links" aria-label="Sections">
+            <a href="#features">Features</a>
+            <a href="#industries">Industries</a>
+            <a href="#how">How it works</a>
+            <a href="#tools">Tools</a>
+          </nav>
+          <nav className="lp-account" aria-label="Account">
+            {signedIn ? (
+              <Link className="b b-primary" to="/app">Open my workspace <Icon name="ArrowRight" size={16} /></Link>
+            ) : (
+              <>
+                <Link className="b b-ghost" to="/login">Sign in</Link>
+                <Link className="b b-primary" to="/signup">Get started <Icon name="ArrowRight" size={16} /></Link>
+              </>
+            )}
+          </nav>
+        </div>
       </header>
 
       <section className="lp-hero">
-        <div className="lp-hero-inner">
+        <div className="lp-wrap lp-hero-inner">
           <div>
-            <span className="badge badge-violet">One AI assistant · any small business</span>
-            <h1 style={{ marginTop: 14 }}>The AI front office for small businesses.</h1>
+            <span className="lp-pill">One AI assistant · any small business</span>
+            <h1>The AI front office for <em>small businesses.</em></h1>
             <p className="lead">
               Amicable gives restaurants, contractors, salons, agents and shops an AI assistant that handles paperwork, answers customers and keeps
               the day organized — with only the tools your business actually needs.
             </p>
             <div className="lp-cta">
-              <Link className="b b-primary b-lg" to={signedIn ? "/app" : "/signup"}>{signedIn ? "Open my workspace" : "Create your workspace"}</Link>
+              <Link className="b b-primary b-lg" to={cta.to}>{cta.label} <Icon name="ArrowRight" size={17} /></Link>
               <a className="b b-lg" href={demos.length ? "#demo" : "#how"}>{demos.length ? "Try the live demo" : "See how it works"}</a>
             </div>
-            <p className="small faint" style={{ marginTop: 14 }}>{built} working tools today · Pick your industry and we recommend the right ones.</p>
+            <p className="lp-count"><b>{built} working tools</b> today · pick your industry and we recommend the right ones.</p>
           </div>
-          <div className="lp-preview" aria-hidden="true">
-            <div className="pv-row"><Icon name="Phone" /> AI receptionist booked a showing for Sat 11:00 AM</div>
-            <div className="pv-row"><Icon name="FileText" /> Food permit expires in 20 days — renewal task added</div>
-            <div className="pv-row"><Icon name="Receipt" /> Quote Q-1004 accepted → invoice INV-1012 drafted</div>
-            <div className="pv-row"><Icon name="ChefHat" /> 6 orders in the kitchen · next pickup ready 6:42 PM</div>
-            <div className="pv-row"><Icon name="Bot" /> “Draft a follow-up to everyone who toured this week”</div>
+          <div className="lp-glance" aria-hidden="true">
+            <div className="lp-glance-head"><b>Today at a glance</b><span className="lp-live">Live</span></div>
+            {GLANCE.map((g) => (
+              <div className="lp-glance-row" key={g.text}>
+                <span className="ic"><Icon name={g.icon} size={18} /></span>
+                <span className="txt">{g.text}</span>
+                <span className="lp-tag">{g.tag}</span>
+              </div>
+            ))}
           </div>
         </div>
       </section>
 
-      <section className="lp-section">
-        <div className="lp-section-inner">
-          <h2>What it does for you</h2>
+      <section className="lp-section" id="features">
+        <div className="lp-wrap lp-section-inner">
+          <div><span className="eyebrow">Features</span><h2>What it does for you</h2></div>
           <div className="lp-grid">
             {BENEFITS.map((b) => (
-              <div className="lp-tile" key={b.title}>
-                <span className="ic"><Icon name={b.icon} /></span>
-                <b>{b.title}</b>
-                <p className="muted small">{b.text}</p>
+              <div className="lp-card" key={b.title}>
+                <span className="ic"><Icon name={b.icon} size={19} /></span>
+                <h3>{b.title}</h3>
+                <p>{b.text}</p>
               </div>
             ))}
           </div>
@@ -93,18 +120,19 @@ export default function LandingPage() {
       </section>
 
       {demos.length > 0 && (
-        <section className="lp-section alt" id="demo">
-          <div className="lp-section-inner">
+        <section className="lp-section" id="demo" style={{ paddingTop: 0 }}>
+          <div className="lp-wrap lp-section-inner">
             <div>
+              <span className="eyebrow">Live demo</span>
               <h2>See it live</h2>
-              <p className="muted" style={{ marginTop: 6 }}>Two demo businesses with fictional data. Order, chat or call the AI receptionist right in your browser.</p>
+              <p className="sub">Two demo businesses with fictional data. Order, chat or call the AI receptionist right in your browser.</p>
             </div>
             <div className="lp-demos">
               {demos.map((d) => (
                 <article className="lp-demo" key={d.slug}>
                   <div>
-                    <b>{d.name}</b>
-                    {d.description && <p className="muted small">{d.description}</p>}
+                    <h3>{d.name}</h3>
+                    {d.description && <p>{d.description}</p>}
                   </div>
                   <div className="lp-demo-actions">
                     <Link className="b b-primary" to={`/b/${d.slug}`}><Icon name="Store" size={16} /> Visit the page</Link>
@@ -118,53 +146,76 @@ export default function LandingPage() {
         </section>
       )}
 
-      <section className="lp-section">
-        <div className="lp-section-inner">
-          <h2>Built for your kind of business</h2>
+      <section className="lp-section alt" id="industries">
+        <div className="lp-wrap lp-section-inner">
+          <div><span className="eyebrow">Industries</span><h2>Built for your kind of business</h2></div>
           <div className="lp-grid lp-grid-3">
             {BUSINESS_CATEGORIES.map((c) => (
-              <div className="lp-tile" key={c.id}>
-                <span className="ic"><Icon name={c.icon} /></span>
-                <b>{c.label}</b>
-                <p className="muted small">{c.description}</p>
+              <div className="lp-ind" key={c.id}>
+                <span className="ic"><Icon name={c.icon} size={19} /></span>
+                <div><h3>{c.label}</h3><p>{c.description}</p></div>
               </div>
             ))}
           </div>
         </div>
       </section>
 
-      <section className="lp-section alt" id="how">
-        <div className="lp-section-inner">
-          <h2>How it works</h2>
+      <section className="lp-section" id="how">
+        <div className="lp-wrap lp-section-inner">
+          <div><span className="eyebrow">How it works</span><h2>Up and running in four steps</h2></div>
           <ol className="lp-steps">
-            <li><b>Create your account</b><p className="muted small">Tell us your business name, location and hours.</p></li>
-            <li><b>Pick your industry</b><p className="muted small">We recommend the tools that fit — you choose what to turn on.</p></li>
-            <li><b>Set up in minutes</b><p className="muted small">Add your FAQ, services or menu. Skip anything and come back later.</p></li>
-            <li><b>Work with your AI</b><p className="muted small">Ask the assistant, upload documents, answer customers, track tasks.</p></li>
+            {STEPS.map((st, i) => (
+              <li key={st.title}>
+                <span className="num">{String(i + 1).padStart(2, "0")}</span>
+                <h3>{st.title}</h3>
+                <p>{st.text}</p>
+              </li>
+            ))}
           </ol>
         </div>
       </section>
 
-      <section className="lp-section">
-        <div className="lp-section-inner">
-          <h2>The tool library</h2>
+      <section className="lp-section dark" id="tools">
+        <div className="lp-wrap lp-section-inner">
+          <div><span className="eyebrow">Tool library</span><h2>Turn on only what you need</h2></div>
           <div className="lp-grid lp-grid-3">
-            {TOOL_CATEGORIES.map((c) => (
-              <div className="lp-tile" key={c.id}>
-                <span className="ic"><Icon name={c.icon} /></span>
-                <b>{c.label}</b>
-                <p className="muted small">{TOOLS.filter((t) => t.category === c.id && t.availability === "built").map((t) => t.name).join(" · ") || "Coming soon"}</p>
-              </div>
-            ))}
+            {TOOL_CATEGORIES.map((c) => {
+              const names = TOOLS.filter((t) => t.category === c.id && t.availability === "built").map((t) => t.name);
+              return (
+                <div className="lp-tools" key={c.id}>
+                  <div className="lp-tools-head"><span className="ic"><Icon name={c.icon} size={17} /></span><h3>{c.label}</h3></div>
+                  <ul>
+                    {names.length ? names.map((n) => <li key={n}><Icon name="Check" size={14} /> {n}</li>) : <li>Coming soon</li>}
+                  </ul>
+                </div>
+              );
+            })}
           </div>
-          <p className="small muted">
+          <p className="lp-honest">
             Honest by design: tools that need paid third-party services (real phone numbers, payments, email sending) are clearly marked and
             not shown as working until they are connected. AI drafts are labeled as drafts and are not legal, tax or accounting advice.
           </p>
         </div>
       </section>
 
-      <footer className="lp-foot">Amicable · Gaicom Hackathon 2026 · Team Red Stormz</footer>
+      <section className="lp-section">
+        <div className="lp-wrap">
+          <div className="lp-band">
+            <div>
+              <h2>Ready to meet your AI front office?</h2>
+              <p>Create a workspace in minutes — pick your industry and go.</p>
+            </div>
+            <Link className="b b-primary b-lg" to={signedIn ? "/app" : "/signup"}>{signedIn ? "Open my workspace" : "Get started free"} <Icon name="ArrowRight" size={17} /></Link>
+          </div>
+        </div>
+      </section>
+
+      <footer className="lp-foot">
+        <div className="lp-wrap">
+          <BrandRow height={26} />
+          <span>Gaicom Hackathon 2026 · Team Red Stormz</span>
+        </div>
+      </footer>
     </div>
   );
 }

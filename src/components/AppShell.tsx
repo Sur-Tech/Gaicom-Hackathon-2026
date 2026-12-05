@@ -98,7 +98,7 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
 
   return (
     <aside className="sidebar" aria-label="Workspace navigation">
-      <a className="sb-brand" href="/app"><span className="sb-logo"><Icon name="Sparkles" size={16} /></span> Amicable</a>
+      <a className="sb-brand" href="/app"><img className="brand-logo on-dark" src="/amicable-logo.png" alt="Amicable" /></a>
       <div className="biz-switch">
         <label className="sr-only" htmlFor="biz-switch">Business</label>
         <select id="biz-switch" value={business.id} onChange={(e) => switchTo(e.target.value)}>
@@ -130,7 +130,7 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
         <div className="sb-user">
           <span className="avatar">{(me?.user?.name ?? "?").split(" ").map((p) => p[0]).join("").slice(0, 2)}</span>
           <div className="grow"><b>{me?.user?.name}</b><span>{role}</span></div>
-          <button className="icon-btn" style={{ color: "#c9cede" }} onClick={logout} aria-label="Sign out" title="Sign out"><Icon name="LogOut" size={17} /></button>
+          <button className="icon-btn" style={{ color: "#c9cad3" }} onClick={logout} aria-label="Sign out" title="Sign out"><Icon name="LogOut" size={17} /></button>
         </div>
       </div>
     </aside>

@@ -263,7 +263,7 @@ export default function PhonePage() {
 
           {!live && (
             <div className="field">
-              <label htmlFor="cid" style={{ color: "#d9cfc5" }}>Your caller ID (sent like a real phone line would)</label>
+              <label htmlFor="cid" style={{ color: "#c9cad3" }}>Your caller ID (sent like a real phone line would)</label>
               <input id="cid" className="input" value={callerNumber} onChange={(e) => setCallerNumber(e.target.value)} maxLength={20} />
             </div>
           )}
