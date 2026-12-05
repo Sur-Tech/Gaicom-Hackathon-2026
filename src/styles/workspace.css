@@ -210,3 +210,13 @@ body.platform:has(.shell) { background: #070505; }
   .dash-hero .live i { animation: none; }
   .shell .quick-tool, .shell .sb-link { transition: none; }
 }
+
+/* ---------- weather + expected crowd ---------- */
+.wx-grid { display: grid; gap: 16px; grid-template-columns: 1fr 1fr; }
+@media (max-width: 900px) { .wx-grid { grid-template-columns: 1fr; } }
+.wx-hours { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(42px, 1fr); gap: 4px; overflow-x: auto; padding-bottom: 2px; }
+.wx-hour { display: grid; justify-items: center; gap: 3px; padding: 6px 2px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); }
+.crowd-chart { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(22px, 1fr); gap: 4px; align-items: end; height: 140px; overflow-x: auto; }
+.crowd-col { display: grid; grid-template-rows: 14px 1fr 14px; justify-items: center; height: 100%; gap: 2px; }
+.crowd-col i { align-self: end; width: 100%; max-width: 26px; border-radius: 4px 4px 0 0; background: var(--accent, #ff3b3b); }
+.crowd-lv { color: var(--accent-text, #ff8a80); font-size: 0.6rem; white-space: nowrap; }

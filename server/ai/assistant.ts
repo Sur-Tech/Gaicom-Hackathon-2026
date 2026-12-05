@@ -142,6 +142,10 @@ export class Assistant {
         input_schema: obj({ kind: { type: "string", enum: ["customer", "invoice", "document", "order"] }, query: { type: "string", description: "Name, number or title words" } }),
       },
     ];
+    t.push({ name: "get_weather", strict: true, description: "Weather where the business is: now, the next 12 hours (temperature, conditions, rain chance) and today's high/low.", input_schema: obj({}) });
+    if (this.on(bid, "kitchen_display") || this.on(bid, "menu")) {
+      t.push({ name: "get_expected_crowd", strict: true, description: "Expected customers per hour for the rest of today (Low/Normal/Busy/Rush), from past orders on the same weekday, adjusted for the weather, plus a staffing tip.", input_schema: obj({}) });
+    }
     if (this.on(bid, "kitchen_display")) {
       t.push(
         { name: "kitchen_orders", strict: true, description: "The live kitchen board: active orders (number, status, customer, items, planned ready time, late flag), orders ready for pickup, and the current wait for a new order.", input_schema: obj({}) },
@@ -243,6 +247,7 @@ Rules
 - Before anything that spends money, sends a message, deletes, cancels, or takes something off the menu, ask first ("Want me to go ahead?") and wait for a clear yes. Tools that need this return needs_confirmation: so call the tool straight away (don't ask on your own first): it records the request and gives you the exact question to ask. Call it again only after they say yes. Never claim it's done before that.
 - When they ask to see, show, open or go to something, use navigate or open_record so the screen moves while you talk.
 - Ask for missing details instead of guessing (a price, a date). Keep questions short.
+- Weather or "how busy will it be / tonight": call get_weather and get_expected_crowd, then answer in a sentence or two with the rush window and one practical tip.
 - Ingredient stock levels aren't tracked in this app. If asked what's low or running out, check sold-out menu items (list_menu) and the kitchen, and say stock counts aren't tracked yet.
 - For emails, posts and short messages, write the draft in your reply, clearly as a draft. This platform can't send email or texts.
 - Generated contracts and paperwork are drafts, not legal advice. Bookkeeping help is not tax or accounting advice.
@@ -621,6 +626,15 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
         this.s.platform.logActivity(bid, actor, "invoice", `Created ${inv.kind} ${inv.number} for ${inv.customerName} (${formatCents(inv.totalCents)})`, `/app/finance/${inv.id}`);
         actions.push({ kind: "invoice", label: `${inv.kind} ${inv.number} — ${formatCents(inv.totalCents)}`, link: `/app/finance/${inv.id}` });
         return { ok: true, saved: { number: inv.number, kind: inv.kind, status: inv.status, subtotal: formatCents(inv.subtotalCents), tax: formatCents(inv.taxCents), total: formatCents(inv.totalCents) }, link: `/app/finance/${inv.id}` };
+      }
+      case "get_weather": {
+        const w = await this.s.weather.weather(bid).catch(() => null);
+        if (!w) return { ok: false, error: "The weather service isn't answering right now." };
+        return { ok: true, place: w.place, now: w.now, today: w.today, next_hours: w.next12.map((h) => `${h.hour}: ${h.tempF}°F ${h.label}${h.precipChance >= 30 ? ` (${h.precipChance}% rain)` : ""}`) };
+      }
+      case "get_expected_crowd": {
+        const c = await this.s.weather.crowd(bid);
+        return { ok: true, tip: c.tip, weather: c.weather, delivery_heavy: c.deliveryHeavy, hours: c.hours.map((h) => `${h.label}: ~${Math.round(h.expected)} orders (${h.level})`) };
       }
       case "business_insights":
         return { ok: true, facts: insightFacts(buildInsights(this.s, bid)) };

@@ -272,6 +272,12 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
   const cloneLimit = limiter(5, 60 * 60_000);
   const voiceErr = (err: unknown) => (err instanceof TTSError ? new HttpError(err.status, err.message) : err);
   app.get("/api/b/:bid/voice", async (req) => s.voice.status(ctx(req).business.id));
+  // Weather + expected crowd. A weather outage still returns the crowd (from past orders).
+  app.get("/api/b/:bid/forecast", async (req) => {
+    const bid = ctx(req).business.id;
+    const [weather, crowd] = await Promise.all([s.weather.weather(bid).catch(() => null), s.weather.crowd(bid)]);
+    return { weather, crowd };
+  });
   app.post("/api/b/:bid/tts", async (req, reply) => {
     const c = ctx(req);
     ttsLimit(req, "tts");
