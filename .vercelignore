@@ -1,0 +1,12 @@
+# Never upload secrets, local data or build leftovers to Vercel.
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.db-*
+node_modules/
+dist/
+screenshots/
+.vscode/
+*.tsbuildinfo
