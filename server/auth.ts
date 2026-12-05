@@ -8,6 +8,15 @@ export const SESSION_COOKIE = "sd_session";
 /** Stored as the password hash of Google-only accounts. Not a valid scrypt hash, so no password matches it. */
 const NO_PASSWORD = "none$google";
 export const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+/** Sessions made with "Remember me" turned off: a browser-session cookie, and this long on the server. */
+export const SHORT_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+/** A password reset link works once, for this long. */
+export const RESET_TTL_MS = 20 * 60 * 1000;
+/** Reset emails one account can be sent per hour (more requests get the same answer, but no email). */
+export const MAX_RESETS_PER_HOUR = 3;
+/** Wrong passwords for one email (within LOCK_MS of the first) before sign-in is locked for LOCK_MS. */
+export const MAX_FAILED_LOGINS = 5;
+export const LOCK_MS = 15 * 60 * 1000;
 
 export class AuthError extends Error {
   constructor(public status: number, message: string) {
@@ -95,16 +104,50 @@ export class Auth {
     return this.insertUser(await this.prepareUser(input));
   }
 
-  /** Returns the user, or null for a wrong email or password (same answer for both). */
+  /**
+   * Returns the user, or null for a wrong email or password (same answer for both). After
+   * MAX_FAILED_LOGINS wrong tries the email is locked for LOCK_MS; unknown emails are counted
+   * and locked the same way, so a lock says nothing about whether an account exists.
+   */
   async checkCredentials(email: string, password: string): Promise<SessionUser | null> {
-    const row = this.db.prepare("SELECT id, email, name, password_hash FROM users WHERE email = ?").get(email.trim().toLowerCase()) as
+    email = email.trim().toLowerCase();
+    const locked = this.lockedFor(email);
+    if (locked > 0) {
+      const mins = Math.ceil(locked / 60_000);
+      throw new AuthError(429, `Too many wrong passwords. Try again in ${mins} minute${mins === 1 ? "" : "s"}, or reset your password.`);
+    }
+    const row = this.db.prepare("SELECT id, email, name, password_hash FROM users WHERE email = ?").get(email) as
       | { id: string; email: string; name: string; password_hash: string }
       | undefined;
-    if (!row) {
-      await verifyPassword(password, await DUMMY_HASH()); // similar timing for unknown emails
+    let ok = false;
+    if (row) ok = await verifyPassword(password, row.password_hash);
+    else await verifyPassword(password, await DUMMY_HASH()); // similar timing for unknown emails
+    if (!ok || !row) {
+      this.recordFailure(email);
       return null;
     }
-    return (await verifyPassword(password, row.password_hash)) ? { id: row.id, email: row.email, name: row.name } : null;
+    this.db.prepare("DELETE FROM login_failures WHERE email = ?").run(email);
+    return { id: row.id, email: row.email, name: row.name };
+  }
+
+  /** How long sign-in stays locked for this email (0 = not locked). */
+  private lockedFor(email: string): number {
+    const row = this.db.prepare("SELECT locked_until FROM login_failures WHERE email = ?").get(email) as { locked_until: number | null } | undefined;
+    return Math.max(0, (row?.locked_until ?? 0) - this.clock());
+  }
+
+  private recordFailure(email: string): void {
+    const now = this.clock();
+    const row = this.db.prepare("SELECT count, first_at FROM login_failures WHERE email = ?").get(email) as { count: number; first_at: number } | undefined;
+    // A fresh count once the last lock or LOCK_MS since the first wrong try has passed.
+    const fresh = !row || now - row.first_at >= LOCK_MS || row.count >= MAX_FAILED_LOGINS;
+    const count = fresh ? 1 : row.count + 1;
+    this.db
+      .prepare(
+        "INSERT INTO login_failures (email, count, first_at, locked_until) VALUES (?, ?, ?, ?) " +
+          "ON CONFLICT(email) DO UPDATE SET count = excluded.count, first_at = excluded.first_at, locked_until = excluded.locked_until",
+      )
+      .run(email, count, fresh ? now : row!.first_at, count >= MAX_FAILED_LOGINS ? now + LOCK_MS : null);
   }
 
   /**
@@ -134,11 +177,16 @@ export class Auth {
     });
   }
 
-  createSession(userId: string): string {
+  /** A new signed-in session (also records the sign-in time). remember: false = a short session. */
+  createSession(userId: string, opts: { remember?: boolean } = {}): string {
     const token = crypto.randomBytes(32).toString("base64url");
     const now = this.clock();
+    const ttl = opts.remember === false ? SHORT_SESSION_TTL_MS : SESSION_TTL_MS;
     this.db.prepare("DELETE FROM sessions WHERE user_id = ? AND expires_at < ?").run(userId, now);
-    this.db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)").run(tokenHash(token), userId, now, now + SESSION_TTL_MS);
+    this.db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)").run(tokenHash(token), userId, now, now + ttl);
+    this.db
+      .prepare("INSERT INTO user_state (user_id, last_login_at) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET last_login_at = excluded.last_login_at")
+      .run(userId, now);
     return token;
   }
 
@@ -153,6 +201,73 @@ export class Auth {
 
   endSession(token: string | undefined): void {
     if (token) this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash(token));
+  }
+
+  // ---------- forgot password ----------
+
+  /**
+   * Start a password reset. Returns the one-time token to send to the user, or null when there
+   * is no such account or it has asked too often; callers must answer the visitor the same way
+   * either way. Cancels the account's earlier unused links.
+   */
+  requestReset(email: string): { token: string; user: SessionUser } | null {
+    const user = this.db.prepare("SELECT id, email, name FROM users WHERE email = ?").get(email.trim().toLowerCase()) as SessionUser | undefined;
+    if (!user) return null;
+    const now = this.clock();
+    return tx(this.db, () => {
+      this.db.prepare("DELETE FROM password_resets WHERE created_at < ?").run(now - 24 * 3600_000);
+      const recent = this.db.prepare("SELECT COUNT(*) AS n FROM password_resets WHERE user_id = ? AND created_at > ?").get(user.id, now - 3600_000) as { n: number };
+      if (recent.n >= MAX_RESETS_PER_HOUR) return null;
+      this.db.prepare("UPDATE password_resets SET expires_at = ? WHERE user_id = ? AND used_at IS NULL AND expires_at > ?").run(now, user.id, now);
+      const token = crypto.randomBytes(32).toString("base64url");
+      this.db.prepare("INSERT INTO password_resets (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)").run(tokenHash(token), user.id, now, now + RESET_TTL_MS);
+      return { token, user };
+    });
+  }
+
+  /**
+   * Finish a reset: check the token (unused, unexpired) and the new password, save it, use up
+   * the token, and sign the account out everywhere. Also lifts a wrong-password lock.
+   */
+  async resetPassword(token: string, password: string): Promise<SessionUser> {
+    const problem = passwordProblem(password);
+    if (problem) throw new AuthError(400, problem);
+    const live = () => {
+      if (!token || token.length > 100) return undefined;
+      const row = this.db
+        .prepare("SELECT r.token_hash, u.id, u.email, u.name FROM password_resets r JOIN users u ON u.id = r.user_id WHERE r.token_hash = ? AND r.used_at IS NULL AND r.expires_at > ?")
+        .get(tokenHash(token), this.clock()) as (SessionUser & { token_hash: string }) | undefined;
+      return row;
+    };
+    const expired = () => new AuthError(400, "This reset link has expired or was already used. Ask for a new one.");
+    if (!live()) throw expired();
+    const hash = await hashPassword(password);
+    return tx(this.db, () => {
+      const row = live(); // checked again: the link may have been used while we were hashing
+      if (!row) throw expired();
+      const now = this.clock();
+      this.db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hash, row.id);
+      this.db.prepare("UPDATE password_resets SET used_at = ? WHERE token_hash = ?").run(now, row.token_hash);
+      this.db.prepare("UPDATE password_resets SET expires_at = ? WHERE user_id = ? AND used_at IS NULL AND expires_at > ?").run(now, row.id, now);
+      this.db.prepare("DELETE FROM sessions WHERE user_id = ?").run(row.id);
+      this.db.prepare("DELETE FROM login_failures WHERE email = ?").run(row.email);
+      return { id: row.id, email: row.email, name: row.name };
+    });
+  }
+
+  // ---------- the business a user last worked in (follows them to any browser) ----------
+
+  lastBusiness(userId: string): string | null {
+    const row = this.db.prepare("SELECT last_business_id FROM user_state WHERE user_id = ?").get(userId) as { last_business_id: string | null } | undefined;
+    return row?.last_business_id ?? null;
+  }
+
+  /** Remember the business a user switched to. Only a business they belong to. */
+  setLastBusiness(userId: string, businessId: string): void {
+    if (!/^[0-9a-f-]{36}$/.test(businessId) || !this.roleIn(userId, businessId)) throw new AuthError(404, "Business not found.");
+    this.db
+      .prepare("INSERT INTO user_state (user_id, last_business_id) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET last_business_id = excluded.last_business_id")
+      .run(userId, businessId);
   }
 
   /** The user's role in a business, or null if they are not a member. */

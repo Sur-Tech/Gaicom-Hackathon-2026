@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import type { Services } from "../services";
 import type { Assistant } from "../ai/assistant";
-import { SESSION_COOKIE, SESSION_TTL_MS, AuthError } from "../auth";
+import { SESSION_COOKIE, SESSION_TTL_MS, RESET_TTL_MS, AuthError } from "../auth";
 import { BUSINESS_CATEGORIES, ROLES, TIMEZONES, WEEKDAYS } from "../../shared/platform";
 import type { MeResponse } from "../../shared/platformTypes";
 import { ctx, currentUser, HttpError, limiter, optText, parse, requireRole, requireTool } from "../http";
@@ -34,21 +34,25 @@ const businessFields = {
 const businessBody = z.object(businessFields);
 const businessPatch = z.object(businessFields).partial();
 
-export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assistant, opts: { secureCookies: boolean; google: GoogleSignIn | null }) {
+export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assistant, opts: { secureCookies: boolean; google: GoogleSignIn | null; appUrl: string }) {
   const authLimit = limiter(10, 10 * 60_000);
   // authLimit on login is per address + email; this caps one address across all emails.
   const loginIpLimit = limiter(30, 10 * 60_000);
   const aiLimit = limiter(30, 60_000);
 
-  const setSession = (reply: FastifyReply, userId: string) => {
-    reply.setCookie(SESSION_COOKIE, s.auth.createSession(userId), {
-      httpOnly: true, sameSite: "lax", secure: opts.secureCookies, path: "/", maxAge: Math.floor(SESSION_TTL_MS / 1000),
+  // remember: false = a cookie that ends when the browser closes (and a short session on the server).
+  const setSession = (reply: FastifyReply, userId: string, remember = true) => {
+    reply.setCookie(SESSION_COOKIE, s.auth.createSession(userId, { remember }), {
+      httpOnly: true, sameSite: "lax", secure: opts.secureCookies, path: "/", ...(remember ? { maxAge: Math.floor(SESSION_TTL_MS / 1000) } : {}),
     });
   };
 
   const me = (userId: string | null): MeResponse => {
     const user = userId ? (s.db.prepare("SELECT id, email, name FROM users WHERE id = ?").get(userId) as MeResponse["user"] | undefined) : null;
-    return { user: user ?? null, businesses: user ? s.platform.businessesForUser(user.id) : [], aiAvailable: s.ai.available, googleSignIn: !!opts.google };
+    return {
+      user: user ?? null, businesses: user ? s.platform.businessesForUser(user.id) : [], lastBusinessId: user ? s.auth.lastBusiness(user.id) : null,
+      aiAvailable: s.ai.available, googleSignIn: !!opts.google,
+    };
   };
 
   // ---------- accounts ----------
@@ -79,7 +83,7 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
   });
 
   app.post("/api/auth/login", async (req, reply) => {
-    const body = parse(z.object({ email: z.string().max(120), password: z.string().max(200) }), req.body);
+    const body = parse(z.object({ email: z.string().max(120), password: z.string().max(200), remember: z.boolean().optional() }), req.body);
     loginIpLimit(req, "login");
     authLimit(req, body.email.toLowerCase());
     const user = await s.auth.checkCredentials(body.email, body.password);
@@ -87,7 +91,7 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
       console.warn(`[auth] failed sign-in from ${req.ip}`);
       throw new AuthError(401, "That email and password don't match.");
     }
-    setSession(reply, user.id);
+    setSession(reply, user.id, body.remember !== false);
     return me(user.id);
   });
 
@@ -95,6 +99,60 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
     s.auth.endSession(req.cookies[SESSION_COOKIE]);
     reply.clearCookie(SESSION_COOKIE, { path: "/" });
     return me(null);
+  });
+
+  // ---------- forgot password ----------
+
+  const forgotLimit = limiter(5, 15 * 60_000);
+  const forgotIpLimit = limiter(20, 15 * 60_000);
+  const resetLimit = limiter(10, 15 * 60_000);
+
+  // Always the same answer, whether or not the email has an account. The email goes out in the
+  // background, so the response time doesn't give that away either.
+  app.post("/api/auth/forgot", async (req) => {
+    const body = parse(z.object({ email: z.string().trim().email().max(120) }), req.body);
+    forgotIpLimit(req, "forgot");
+    forgotLimit(req, `forgot|${body.email.toLowerCase()}`);
+    const reset = s.auth.requestReset(body.email);
+    if (reset) {
+      // A fragment (#), not a query: the token never reaches server logs or a Referer header.
+      const link = `${opts.appUrl}/reset-password#token=${reset.token}`;
+      sendResetLink(reset.user, link).catch((err) => console.error("[auth] couldn't send the password reset email:", err));
+    }
+    return { ok: true, delivery: s.mailer.configured ? "email" : "console" };
+  });
+
+  const sendResetLink = async (user: { email: string; name: string }, link: string) => {
+    if (!s.mailer.configured) {
+      // Local/dev fallback: printed for whoever runs the server, never shown in the browser.
+      console.info(`[auth] Email isn't set up (SMTP_* in .env), so here is the password reset link for ${user.email}:\n  ${link}`);
+      return;
+    }
+    const mins = Math.round(RESET_TTL_MS / 60_000);
+    await s.mailer.send({
+      to: user.email, toName: user.name, fromName: "Amicable", subject: "Reset your Amicable password",
+      text: `Hi ${user.name},\n\nSomeone (hopefully you) asked to reset the password for your Amicable account. ` +
+        `Open this link within ${mins} minutes to choose a new one:\n\n${link}\n\n` +
+        "The link works once. If you didn't ask for this, ignore this email; your password stays the same.\n",
+    });
+  };
+
+  app.post("/api/auth/reset", async (req, reply) => {
+    resetLimit(req, "reset");
+    const body = parse(z.object({ token: z.string().min(1).max(100), password: z.string().min(1).max(200) }), req.body);
+    const user = await s.auth.resetPassword(body.token, body.password);
+    // Every old session was just signed out; this browser gets a fresh one.
+    setSession(reply, user.id);
+    console.info(`[auth] password reset for ${user.id.slice(0, 8)}`);
+    return me(user.id);
+  });
+
+  // The business the user last switched to, so it opens first in any browser.
+  app.put("/api/auth/last-business", async (req) => {
+    const user = currentUser(req);
+    const body = parse(z.object({ businessId: z.string().max(80) }), req.body);
+    s.auth.setLastBusiness(user.id, body.businessId);
+    return { ok: true };
   });
 
   // ---------- Sign in with Google (see server/googleAuth.ts) ----------

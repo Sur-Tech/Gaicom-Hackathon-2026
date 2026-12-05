@@ -4,6 +4,8 @@ import type { Hours, LeadStage, Role } from "./platform";
 export interface MeResponse {
   user: { id: string; email: string; name: string } | null;
   businesses: BusinessSummary[];
+  /** The business this user last switched to (saved on the server, so it follows them to any browser). */
+  lastBusinessId: string | null;
   aiAvailable: boolean;
   /** "Sign in with Google" is configured on this server. */
   googleSignIn: boolean;

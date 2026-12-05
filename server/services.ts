@@ -10,12 +10,15 @@ import { DocumentStore } from "./documents";
 import { AI } from "./ai/client";
 import { OrderService } from "./restaurant/orders";
 import { getSetting } from "./db";
+import { Mailer } from "./mailer";
 
 export interface ServicesOptions {
   db: DB;
   ai: AI;
   uploadsDir: string;
   clock?: () => number;
+  /** Outgoing email (defaults to SMTP settings in the environment; unconfigured = drafts only). */
+  mailer?: Mailer;
 }
 
 export class Services {
@@ -25,6 +28,7 @@ export class Services {
   readonly platform: Platform;
   readonly docs: DocumentStore;
   readonly clock: () => number;
+  readonly mailer: Mailer;
   /** "orders" (businessId, orderIds) whenever any restaurant's orders or plan change. */
   readonly events = new EventEmitter();
   private orderServices = new Map<string, OrderService>();
@@ -33,6 +37,7 @@ export class Services {
     this.db = opts.db;
     this.ai = opts.ai;
     this.clock = opts.clock ?? Date.now;
+    this.mailer = opts.mailer ?? Mailer.fromEnv();
     this.events.setMaxListeners(0);
     this.auth = new Auth(this.db, this.clock);
     this.platform = new Platform(this.db, this.clock, () => this.ai.available);
