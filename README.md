@@ -18,6 +18,7 @@ The example customer is **Turano's Pizza Kitchen**. In the app, the demo restaur
 - [Installation](#installation)
 - [Environment variables](#environment-variables)
 - [Sign in with Google](#sign-in-with-google)
+- [Forgot password and staying signed in](#forgot-password-and-staying-signed-in)
 - [Database setup](#database-setup)
 - [Development commands](#development-commands)
 - [Running the website](#running-the-website)
@@ -114,6 +115,8 @@ All are documented in [`.env.example`](.env.example). Never commit `.env`.
 | `COOKIE_SECURE` | No | `true` when served over HTTPS (marks the sign-in cookie Secure). |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` | For Google sign-in | All three turn on "Continue with Google". See [Sign in with Google](#sign-in-with-google). |
 | `DEMO_PASSWORD` | No | Password for the seeded demo accounts, default `demo-pass-2026`. |
+| `APP_URL` | No | Address people open the site at, used in password reset emails. Default `http://localhost:5173` (dev) or `http://localhost:PORT` (production). |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `EMAIL_FROM` | No | Sends email (password reset links). Without them, reset links are printed in the server terminal. |
 | `TRUST_PROXY` | Behind a proxy | Set when the app runs behind a reverse proxy or hosting load balancer: `1` (one proxy in front) or the proxy addresses, e.g. `10.0.0.0/8`. Without it every visitor looks like the proxy, so one person can trip the rate limits for everyone. Leave it empty when visitors connect directly, or anyone could fake their address. |
 
 ## Sign in with Google
@@ -134,6 +137,16 @@ Optional. Without these settings the sign-in pages show only email and password.
 How it works (`server/googleAuth.ts`): the server runs the OAuth authorization-code flow with PKCE. It checks the `state` value against a signed, single-use, 10-minute cookie (CSRF protection), swaps the code for tokens, and verifies the ID token's signature against Google's keys, plus its issuer, audience (must equal `GOOGLE_CLIENT_ID`), expiry and nonce. Only Google-verified emails are accepted. It then starts a normal Amicable session and redirects to a clean URL, so refreshing afterwards does nothing odd.
 
 Accounts: a Google account is matched by its Google ID (stored in `oauth_accounts`), then by email. Signing in with Google as `you@gmail.com` when a password account already uses that email links the two, and the password keeps working. A new Google user gets an account with no password and goes to business setup. To let teammates into the demo businesses, have them sign in with Google once, then add their email under **My Business → Team** while signed in as the demo owner.
+
+## Forgot password and staying signed in
+
+- **Remember me** (on by default) keeps you signed in for 14 days, through refreshes and server restarts. Turned off, the cookie ends when the browser closes and the session expires after 12 hours.
+- **Forgot password?** on the sign-in page asks for an email and always gives the same answer, whether or not it has an account. If it does, a one-time link is sent that expires in 20 minutes; asking again cancels the earlier link, and an account gets at most 3 links an hour. Setting a new password signs the account out everywhere, lifts any sign-in lock, and signs you in.
+- **No email set up?** The link is printed in the terminal running the server (look for `[auth] ... password reset link`), and the page says so. It is never shown in the browser, so a visitor can't reset someone else's password.
+- **Wrong passwords:** 5 for one email within 15 minutes locks sign-in for that email for 15 minutes. It is stored in the database, so it survives restarts, and unknown emails are locked the same way.
+- **Last business:** switching businesses saves the choice to your account, so it opens first in any browser.
+
+Only SHA-256 hashes of session and reset tokens are stored, and passwords are hashed with scrypt.
 
 ## Database setup
 
