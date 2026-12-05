@@ -1,32 +1,17 @@
-// Public landing page for the platform. Red & black glass theme (styles in styles/glass.css).
+// Public landing page: what Amicable is, in plain words. Red & black glass theme (styles in styles/glass.css).
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useSession } from "../session";
 import { Icon, useDocumentTitle } from "../components/ui";
-import { BUSINESS_CATEGORIES, TOOL_CATEGORIES, TOOLS } from "../../shared/platform";
 import { BrandRow } from "./AuthPages";
 
-const BENEFITS = [
-  { icon: "FileText", title: "Paperwork, handled", text: "Upload contracts, permits and forms. The AI summarizes them, finds what's missing and reminds you before things expire." },
-  { icon: "Phone", title: "Never miss a customer", text: "An AI receptionist and website chat answer questions, book appointments, take orders and pass messages to your team." },
-  { icon: "CheckSquare", title: "Run the day", text: "Tasks, reminders, appointments and a morning briefing built from what's actually happening in your business." },
-  { icon: "TrendingUp", title: "Grow with your own data", text: "Marketing drafts, upsell ideas and insights based on your real orders, bookings and invoices — never invented numbers." },
-];
-
-const GLANCE = [
-  { icon: "Phone", text: "AI receptionist booked a showing for Sat 11:00 AM", tag: "Booked" },
-  { icon: "FileText", text: "Food permit expires in 20 days — renewal task added", tag: "Reminder" },
-  { icon: "Receipt", text: "Quote Q-1004 accepted → invoice INV-1012 drafted", tag: "Finance" },
-  { icon: "ChefHat", text: "6 orders in the kitchen · next pickup ready 6:42 PM", tag: "Kitchen" },
-  { icon: "Bot", text: "“Draft a follow-up to everyone who toured this week”", tag: "Assistant" },
-];
-
-const STEPS = [
-  { title: "Create your account", text: "Tell us your business name, location and hours." },
-  { title: "Pick your industry", text: "We recommend the tools that fit — you choose what to turn on." },
-  { title: "Set up in minutes", text: "Add your FAQ, services or menu. Skip anything and come back later." },
-  { title: "Work with your AI", text: "Ask the assistant, upload documents, answer customers, track tasks." },
+// What it does for you: one line each, no jargon.
+const HELPS = [
+  { icon: "MessageCircle", title: "Answers your customers", text: "It replies on your website and by phone, takes bookings and orders, and passes on messages when it can't help." },
+  { icon: "FileText", title: "Keeps your paperwork in order", text: "Upload a contract or permit and get a short summary, plus a reminder before anything runs out." },
+  { icon: "Sun", title: "Tells you what needs doing", text: "Each morning you get a short list of what's happening today, so nothing slips." },
+  { icon: "Pencil", title: "Helps you write", text: "Quotes, invoices, follow-ups and posts drafted from your own details. You check them before they go out." },
 ];
 
 // The people Amicable is for, and the moment it helps them.
@@ -35,6 +20,20 @@ const PEOPLE = [
   { icon: "ChefHat", label: "Kitchens", line: "Honest ready times, even in the dinner rush." },
   { icon: "Store", label: "Shops", line: "Questions answered while you restock." },
   { icon: "HardHat", label: "Contractors", line: "Quotes and invoices sorted from the truck." },
+];
+
+const STEPS = [
+  { title: "Tell us about your business", text: "Your name, where you are and when you're open. About two minutes." },
+  { title: "Pick what you want help with", text: "We suggest a few tools for your kind of business. Turn on only the ones you want." },
+  { title: "Let it help", text: "Customers get answers, and you get your time back. Change anything whenever you like." },
+];
+
+// Honest answers only: everything here matches what the app does today.
+const QUESTIONS = [
+  { q: "Do I need to be good with computers?", a: "No. Setup is a few plain questions, and you can skip anything and come back to it later." },
+  { q: "Will it make things up?", a: "It works from what you give it: your hours, menu, prices and notes. Anything it writes is marked as a draft for you to check." },
+  { q: "Can I turn things off?", a: "Yes. You choose which tools are on, and you can switch them off at any time." },
+  { q: "Does it handle payments or real phone numbers?", a: "Not yet. Those need paid outside services, so they're clearly marked until they're connected. It also isn't legal, tax or accounting advice." },
 ];
 
 // An illustrative conversation for the hero (example only, not a real customer).
@@ -64,10 +63,9 @@ function useDemoBusinesses(): DemoBiz[] {
 export default function LandingPage() {
   const { me } = useSession();
   const signedIn = !!me?.user;
-  const built = TOOLS.filter((t) => t.availability === "built").length;
   const demos = useDemoBusinesses();
-  useDocumentTitle("Amicable — AI assistant for small businesses");
-  const cta = signedIn ? { to: "/app", label: "Open my workspace" } : { to: "/signup", label: "Create your workspace" };
+  useDocumentTitle("Amicable — a helping hand for small businesses");
+  const cta = signedIn ? { to: "/app", label: "Open my workspace" } : { to: "/signup", label: "Get started" };
   return (
     <div className="landing glass">
       <div className="gl-bg" aria-hidden="true"><span className="orb orb-a" /><span className="orb orb-b" /><span className="orb orb-c" /></div>
@@ -76,10 +74,10 @@ export default function LandingPage() {
         <div className="lp-wrap">
           <BrandRow height={28} />
           <nav className="lp-links" aria-label="Sections">
-            <a href="#features">Features</a>
-            <a href="#industries">Industries</a>
+            <a href="#what">What it does</a>
             <a href="#how">How it works</a>
-            <a href="#tools">Tools</a>
+            {demos.length > 0 && <a href="#demo">Try it</a>}
+            <a href="#questions">Questions</a>
           </nav>
           <nav className="lp-account" aria-label="Account">
             {signedIn ? (
@@ -97,42 +95,31 @@ export default function LandingPage() {
       <section className="lp-hero">
         <div className="lp-wrap lp-hero-inner">
           <div className="gl-rise">
-            <span className="lp-pill">One AI assistant · any small business</span>
-            <h1>The AI front office for <em>small businesses.</em></h1>
+            <span className="lp-pill">For small businesses</span>
+            <h1>A helping hand <em>behind the counter.</em></h1>
             <p className="lead">
-              Amicable gives restaurants, contractors, salons, agents and shops an AI assistant that handles paperwork, answers customers and keeps
-              the day organized — with only the tools your business actually needs.
+              Amicable answers your customers, keeps your paperwork in order and tells you what needs doing today, so you can get back to the work you love.
             </p>
             <div className="lp-cta">
               <Link className="b b-primary b-lg" to={cta.to}>{cta.label} <Icon name="ArrowRight" size={17} /></Link>
-              <a className="b b-lg b-glass" href={demos.length ? "#demo" : "#how"}>{demos.length ? "Try the live demo" : "See how it works"}</a>
+              <a className="b b-lg b-glass" href={demos.length ? "#demo" : "#how"}>{demos.length ? "Try it first" : "See how it works"}</a>
             </div>
             <div className="gl-proof">
               <span className="gl-faces" aria-hidden="true">{PEOPLE.map((p) => <span key={p.label}><Icon name={p.icon} size={16} /></span>)}</span>
-              <p className="lp-count"><b>{built} working tools</b> today · made for the people behind the counter.</p>
+              <p className="lp-count">Made for salons, kitchens, shops, contractors and more.</p>
             </div>
           </div>
           <div className="gl-hero-art gl-rise-2" aria-hidden="true">
             <div className="gl-convo">
               <div className="gl-convo-head">
                 <span className="gl-av"><Icon name="Bot" size={18} /></span>
-                <div><b>AI receptionist</b><span>Website chat · example</span></div>
+                <div><b>Your assistant</b><span>Website chat · example</span></div>
                 <span className="lp-live">Online</span>
               </div>
               {CONVO.map((m, i) => (
                 <p className={`gl-msg ${m.from}`} key={i} style={{ animationDelay: `${0.5 + i * 0.45}s` }}>{m.text}</p>
               ))}
               <span className="gl-typing" style={{ animationDelay: `${0.5 + CONVO.length * 0.45}s` }}><i /><i /><i /></span>
-            </div>
-            <div className="lp-glance">
-              <div className="lp-glance-head"><b>Today at a glance</b><span className="lp-live">Live</span></div>
-              {GLANCE.slice(0, 3).map((g) => (
-                <div className="lp-glance-row" key={g.text}>
-                  <span className="ic"><Icon name={g.icon} size={17} /></span>
-                  <span className="txt">{g.text}</span>
-                  <span className="lp-tag">{g.tag}</span>
-                </div>
-              ))}
             </div>
           </div>
         </div>
@@ -150,28 +137,46 @@ export default function LandingPage() {
         </div>
       </section>
 
-      <section className="lp-section" id="features">
+      <section className="lp-section" id="what">
         <div className="lp-wrap lp-section-inner">
-          <div><span className="eyebrow">Features</span><h2>Less admin. <em>More time with customers.</em></h2></div>
+          <div>
+            <span className="eyebrow">What it does</span>
+            <h2>Less admin. <em>More time with customers.</em></h2>
+          </div>
           <div className="lp-grid">
-            {BENEFITS.map((b) => (
-              <div className="lp-card" key={b.title}>
-                <span className="ic"><Icon name={b.icon} size={19} /></span>
-                <h3>{b.title}</h3>
-                <p>{b.text}</p>
+            {HELPS.map((h) => (
+              <div className="lp-card" key={h.title}>
+                <span className="ic"><Icon name={h.icon} size={19} /></span>
+                <h3>{h.title}</h3>
+                <p>{h.text}</p>
               </div>
             ))}
           </div>
         </div>
       </section>
 
+      <section className="lp-section" id="how">
+        <div className="lp-wrap lp-section-inner">
+          <div><span className="eyebrow">How it works</span><h2>Three steps, <em>no fuss</em></h2></div>
+          <ol className="lp-steps lp-steps-3">
+            {STEPS.map((st, i) => (
+              <li key={st.title}>
+                <span className="num">{i + 1}</span>
+                <h3>{st.title}</h3>
+                <p>{st.text}</p>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </section>
+
       {demos.length > 0 && (
-        <section className="lp-section" id="demo" style={{ paddingTop: 0 }}>
+        <section className="lp-section" id="demo">
           <div className="lp-wrap lp-section-inner">
             <div>
-              <span className="eyebrow">Live demo</span>
-              <h2>See it <em>live</em></h2>
-              <p className="sub">Two demo businesses with fictional data. Order, chat or call the AI receptionist right in your browser.</p>
+              <span className="eyebrow">Try it</span>
+              <h2>Have a go <em>yourself</em></h2>
+              <p className="sub">These are pretend businesses with made-up details. Chat, order or call, right in your browser.</p>
             </div>
             <div className="lp-demos">
               {demos.map((d) => (
@@ -181,7 +186,7 @@ export default function LandingPage() {
                     {d.description && <p>{d.description}</p>}
                   </div>
                   <div className="lp-demo-actions">
-                    <Link className="b b-primary" to={`/b/${d.slug}`}><Icon name="Store" size={16} /> Visit the page</Link>
+                    <Link className="b b-primary" to={`/b/${d.slug}`}><Icon name="Store" size={16} /> Visit</Link>
                     {d.features.ordering && <Link className="b b-glass" to={`/b/${d.slug}/order`}><Icon name="ShoppingBag" size={16} /> Order</Link>}
                     {d.features.phone && <Link className="b b-glass" to={`/b/${d.slug}/call`}><Icon name="PhoneCall" size={16} /> Call</Link>}
                   </div>
@@ -192,55 +197,17 @@ export default function LandingPage() {
         </section>
       )}
 
-      <section className="lp-section" id="industries">
+      <section className="lp-section" id="questions">
         <div className="lp-wrap lp-section-inner">
-          <div><span className="eyebrow">Industries</span><h2>Built for <em>your kind</em> of business</h2></div>
-          <div className="lp-grid lp-grid-3">
-            {BUSINESS_CATEGORIES.map((c) => (
-              <div className="lp-ind" key={c.id}>
-                <span className="ic"><Icon name={c.icon} size={19} /></span>
-                <div><h3>{c.label}</h3><p>{c.description}</p></div>
-              </div>
+          <div><span className="eyebrow">Questions</span><h2>Good <em>to know</em></h2></div>
+          <div className="lp-faq">
+            {QUESTIONS.map((x) => (
+              <details key={x.q}>
+                <summary>{x.q}<Icon name="Plus" size={18} /></summary>
+                <p>{x.a}</p>
+              </details>
             ))}
           </div>
-        </div>
-      </section>
-
-      <section className="lp-section" id="how">
-        <div className="lp-wrap lp-section-inner">
-          <div><span className="eyebrow">How it works</span><h2>Up and running in <em>four steps</em></h2></div>
-          <ol className="lp-steps">
-            {STEPS.map((st, i) => (
-              <li key={st.title}>
-                <span className="num">{String(i + 1).padStart(2, "0")}</span>
-                <h3>{st.title}</h3>
-                <p>{st.text}</p>
-              </li>
-            ))}
-          </ol>
-        </div>
-      </section>
-
-      <section className="lp-section" id="tools">
-        <div className="lp-wrap lp-section-inner">
-          <div><span className="eyebrow">Tool library</span><h2>Turn on only <em>what you need</em></h2></div>
-          <div className="lp-grid lp-grid-3">
-            {TOOL_CATEGORIES.map((c) => {
-              const names = TOOLS.filter((t) => t.category === c.id && t.availability === "built").map((t) => t.name);
-              return (
-                <div className="lp-tools" key={c.id}>
-                  <div className="lp-tools-head"><span className="ic"><Icon name={c.icon} size={17} /></span><h3>{c.label}</h3></div>
-                  <ul>
-                    {names.length ? names.map((n) => <li key={n}><Icon name="Check" size={14} /> {n}</li>) : <li>Coming soon</li>}
-                  </ul>
-                </div>
-              );
-            })}
-          </div>
-          <p className="lp-honest">
-            Honest by design: tools that need paid third-party services (real phone numbers, payments, email sending) are clearly marked and
-            not shown as working until they are connected. AI drafts are labeled as drafts and are not legal, tax or accounting advice.
-          </p>
         </div>
       </section>
 
@@ -249,10 +216,10 @@ export default function LandingPage() {
           <div className="lp-band">
             <div className="lp-band-glass">
               <div>
-                <h2>Ready to meet your <em>AI front office?</em></h2>
-                <p>Create a workspace in minutes — pick your industry and go.</p>
+                <h2>Ready when <em>you are.</em></h2>
+                <p>Set up takes about two minutes. Skip anything you're not sure about.</p>
               </div>
-              <Link className="b b-primary b-lg" to={signedIn ? "/app" : "/signup"}>{signedIn ? "Open my workspace" : "Get started free"} <Icon name="ArrowRight" size={17} /></Link>
+              <Link className="b b-primary b-lg" to={cta.to}>{cta.label} <Icon name="ArrowRight" size={17} /></Link>
             </div>
           </div>
         </div>
