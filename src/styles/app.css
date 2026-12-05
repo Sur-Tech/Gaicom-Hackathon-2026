@@ -447,3 +447,9 @@ button.list-item { width: 100%; border: 0; background: none; text-align: left; c
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
   .spin { animation-duration: 2.5s !important; animation-iteration-count: infinite !important; }
 }
+
+/* Sign in with Google: white button with the multicolour "G", then an "or" divider above the email form. */
+.auth-form .b-google { background: #fff; color: var(--c-ink); border-color: var(--c-line); gap: 10px; text-decoration: none; }
+.auth-form .b-google:hover { background: #f7f7f2; border-color: var(--c-ink-3); }
+.auth-or { display: flex; align-items: center; gap: 12px; color: var(--c-ink-3); font-size: 0.85rem; }
+.auth-or::before, .auth-or::after { content: ""; flex: 1; height: 1px; background: var(--c-line); }

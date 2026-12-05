@@ -5,6 +5,8 @@ export interface MeResponse {
   user: { id: string; email: string; name: string } | null;
   businesses: BusinessSummary[];
   aiAvailable: boolean;
+  /** "Sign in with Google" is configured on this server. */
+  googleSignIn: boolean;
 }
 
 export interface BusinessSummary {
