@@ -233,7 +233,7 @@ describe("public ordering API", () => {
     env = await makeEnv({ ordersPer10Min: 100 });
     bid = restaurant(env.s).business.id;
   });
-  const base = "/api/public/amicable-pizza";
+  const base = "/api/public/amicable";
 
   it("handles many simultaneous website orders without duplicates or lost orders", async () => {
     const body = (k: string) => ({ customerName: "Rush", lines: [largePep], idempotencyKey: k });

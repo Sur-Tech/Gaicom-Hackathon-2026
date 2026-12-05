@@ -1,5 +1,5 @@
 // Demo data loader: two fictional businesses with separate owner accounts.
-//   • Amicable Pizza (restaurant): 14 days of order history, a kitchen mid-rush
+//   • Amicable (restaurant): 14 days of order history, a kitchen mid-rush
 //     "right now", customers, tasks, a permit document, expenses, a message to answer.
 //   • Harbor Point Realty (real estate): leads in every pipeline stage, listings,
 //     showings, tasks, documents, conversations.
@@ -60,12 +60,12 @@ function asOf<T>(t: number, fn: () => T): T {
   }
 }
 
-// ============================ Amicable Pizza ============================
+// ============================ Amicable ============================
 
 const alex = s.auth.createUser({ email: "owner@amicable.example", name: "Alex Moreno", password: DEMO_PASSWORD });
 const pizza = asOf(realNow - (DAYS + 2) * 86_400_000, () =>
   s.platform.createBusiness(alex.id, {
-    name: "Amicable Pizza",
+    name: "Amicable",
     categories: ["restaurant"],
     size: "6–20 people",
     description: "Neighborhood pizzeria making hand-stretched pies, garlic knots and wings since 2009. Pickup only.",
@@ -79,7 +79,7 @@ asOf(realNow - (DAYS + 2) * 86_400_000, () => {
   setSetting(db, P, "menu", { ...PIZZA_STARTER_MENU, restaurant: pizza.name });
   s.platform.chooseTools(P, [...recommendedTools(["restaurant"]), "tasks", "documents", "email_assistant", "daily_briefing", "expenses", "inbox"], alex.name);
   s.platform.configureTool(P, "ai_receptionist", {
-    greeting: "Thanks for calling Amicable Pizza! Are you calling to place a pickup order?",
+    greeting: "Thanks for calling Amicable! Are you calling to place a pickup order?",
     faq: "We're pickup only — no delivery. Pay at pickup with cash or card.\nGluten-free crust is available in small only and is prepared in a shared kitchen.\nLarge parties or catering: take a message for the manager.\nParking: free lot behind the building.",
     takeOrders: true,
   });
@@ -197,7 +197,7 @@ kitchen.recompute("seed");
   asOf(at(0, "10:42"), () => {
     const cust = ws.createCustomer({ name: "Denise Park", phone: "(555) 014-7781", source: "phone" });
     const conv = ws.startConversation("phone", { customerName: "Denise Park", contact: "(555) 014-7781" });
-    ws.addMessage(conv, "assistant", "Thanks for calling Amicable Pizza! Are you calling to place a pickup order?");
+    ws.addMessage(conv, "assistant", "Thanks for calling Amicable! Are you calling to place a pickup order?");
     ws.addMessage(conv, "customer", "Hi, I'm organizing a staff lunch for about 40 people next Friday. Do you do catering?");
     ws.addMessage(conv, "assistant", "I'd love to help with that. Catering is handled by our manager — can I take your name and number so they can call you back?");
     ws.addMessage(conv, "customer", "Sure, Denise Park, 555-014-7781.");
@@ -210,8 +210,8 @@ await asOf(at(-20, "11:00"), async () => {
   const permit = `RIVERTON TOWNSHIP HEALTH DEPARTMENT
 RETAIL FOOD ESTABLISHMENT LICENSE
 
-Licensee: Amicable Pizza LLC
-Establishment: Amicable Pizza, 214 Market Street, Riverton, NJ
+Licensee: Amicable LLC
+Establishment: Amicable, 214 Market Street, Riverton, NJ
 License No.: RFE-2026-0417
 Risk type: 3
 Issued: ${addDays(today, -345)}
@@ -321,7 +321,7 @@ Certificate holder: State Real Estate Commission`;
 
 const orderCounts = db.prepare("SELECT status, COUNT(*) AS n FROM orders WHERE business_id = ? GROUP BY status").all(P) as { status: string; n: number }[];
 console.log(`[seed] Seeded ${DB_FILE}`);
-console.log(`[seed]   Amicable Pizza (/b/${pizza.slug}): ${orderCounts.map((c) => `${c.n} ${c.status}`).join(", ")}`);
+console.log(`[seed]   Amicable (/b/${pizza.slug}): ${orderCounts.map((c) => `${c.n} ${c.status}`).join(", ")}`);
 console.log(`[seed]   Harbor Point Realty (/b/${realty.slug}): ${(db.prepare("SELECT COUNT(*) AS n FROM customers WHERE business_id = ?").get(R) as { n: number }).n} contacts, ${(db.prepare("SELECT COUNT(*) AS n FROM listings WHERE business_id = ?").get(R) as { n: number }).n} listings`);
 console.log(`[seed] Demo sign-ins (password "${DEMO_PASSWORD}"): owner@amicable.example, owner@harborpoint.example`);
 db.close();

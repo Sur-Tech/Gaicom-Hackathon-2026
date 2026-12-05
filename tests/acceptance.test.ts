@@ -37,7 +37,7 @@ function platformModel() {
 
 describe("A. platform success criteria (12 user steps, two business types)", () => {
   for (const kind of [
-    { label: "pizza restaurant", business: { name: "Amicable Pizza", categories: ["restaurant"], timezone: "America/New_York" }, expectTool: "kitchen_display", notTool: "re_listings" },
+    { label: "pizza restaurant", business: { name: "Amicable", categories: ["restaurant"], timezone: "America/New_York" }, expectTool: "kitchen_display", notTool: "re_listings" },
     { label: "real estate office", business: { name: "Harbor Point Realty", categories: ["real_estate"], timezone: "America/New_York" }, expectTool: "re_listings", notTool: "kitchen_display" },
   ]) {
     it(`a ${kind.label} owner goes from sign-up to a working AI workspace`, async () => {
@@ -124,7 +124,7 @@ describe("A. platform success criteria (12 user steps, two business types)", () 
   it("keeps the two businesses' workspaces separate", async () => {
     const { client } = platformModel();
     const { app } = await makeEnv({ client });
-    const pizza = await register(app, { email: "p@example.com", business: { name: "Amicable Pizza", categories: ["restaurant"] } });
+    const pizza = await register(app, { email: "p@example.com", business: { name: "Amicable", categories: ["restaurant"] } });
     const realty = await register(app, { email: "r@example.com", business: { name: "Harbor Point Realty", categories: ["real_estate"] } });
     await app.inject({ method: "POST", url: `/api/b/${pizza.bid}/tools/tasks/enable`, cookies: pizza.cookies });
     await app.inject({ method: "POST", url: `/api/b/${pizza.bid}/tasks`, cookies: pizza.cookies, payload: { title: "Pizza-only task" } });
@@ -163,11 +163,11 @@ describe("B. restaurant scenario: website + AI phone orders through one kitchen"
     const env = await makeEnv({ client });
     const { app, s } = env;
     env.setNow(Date.UTC(2026, 11, 6, 23, 0, 0)); // Sunday 6:00 PM Eastern, dinner rush
-    const { cookies, bid } = await register(app, { email: "owner@amicable.example", business: { name: "Amicable Pizza", categories: ["restaurant"], timezone: "America/New_York" } });
+    const { cookies, bid } = await register(app, { email: "owner@amicable.example", business: { name: "Amicable", categories: ["restaurant"], timezone: "America/New_York" } });
     const slug = s.platform.getBusiness(bid).slug;
     for (const t of ["menu", "kitchen_display", "online_ordering", "ai_receptionist"]) await app.inject({ method: "POST", url: `/api/b/${bid}/tools/${t}/enable`, cookies });
     expect((await app.inject({ method: "POST", url: `/api/b/${bid}/menu/template`, cookies, payload: {} })).statusCode).toBe(200);
-    await app.inject({ method: "PUT", url: `/api/b/${bid}/tools/ai_receptionist/config`, cookies, payload: { greeting: "Thanks for calling Amicable Pizza!" } });
+    await app.inject({ method: "PUT", url: `/api/b/${bid}/tools/ai_receptionist/config`, cookies, payload: { greeting: "Thanks for calling Amicable!" } });
     const db = s.db;
     const board = async () => (await app.inject({ url: `/api/b/${bid}/kitchen/board`, cookies })).json() as KitchenBoard;
     const kitchenOrder = (b: KitchenBoard, id: string) => [...b.active, ...b.ready, ...b.recent].find((o) => o.id === id) as KitchenOrder;
@@ -194,7 +194,7 @@ describe("B. restaurant scenario: website + AI phone orders through one kitchen"
     // 3. A second customer calls the AI phone receptionist.
     env.advance(2 * MIN);
     const call = (await app.inject({ method: "POST", url: `/api/public/${slug}/agent`, payload: { channel: "phone", callerNumber: "(555) 019-4410" } })).json() as { sessionId: string; greeting: string };
-    expect(call.greeting).toBe("Thanks for calling Amicable Pizza!");
+    expect(call.greeting).toBe("Thanks for calling Amicable!");
 
     // 4. The agent collects and confirms a pizza order.
     const turn = async (t: string) => (await app.inject({ method: "POST", url: `/api/public/${slug}/agent/${call.sessionId}/turn`, payload: { text: t } })).json();

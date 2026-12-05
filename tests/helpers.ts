@@ -60,7 +60,7 @@ export async function makeEnv(opts: { client?: ModelClient | null; ordersPer10Mi
 }
 
 /** Restaurant set up directly through services (menu loaded, ordering tools on). */
-export function restaurant(s: Services, name = "Amicable Pizza") {
+export function restaurant(s: Services, name = "Amicable") {
   const user = s.auth.createUser({ email: `${name.toLowerCase().replace(/\W+/g, "")}@test.example`, name: "Owner", password: "password123" });
   const b = s.platform.createBusiness(user.id, { name, categories: ["restaurant"], timezone: "America/New_York" });
   setSetting(s.db, b.id, "menu", { ...PIZZA_STARTER_MENU, restaurant: name });

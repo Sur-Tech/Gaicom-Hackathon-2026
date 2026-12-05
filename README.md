@@ -1,4 +1,4 @@
-# Amicable — AI front desk and intelligent kitchen for small pizza shops
+# Amicable
 
 *Gaicom Hackathon 2026 · Team Red Stormz*
 

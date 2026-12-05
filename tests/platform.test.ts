@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { lastToolResults, makeEnv, register, scriptedClient, text, toolUse, type Msg } from "./helpers";
 
 const REALTY = { name: "Harbor Point Realty", categories: ["real_estate"], timezone: "America/New_York" };
-const PIZZA = { name: "Amicable Pizza", categories: ["restaurant"], timezone: "America/New_York" };
+const PIZZA = { name: "Amicable", categories: ["restaurant"], timezone: "America/New_York" };
 
 function multipart(filename: string, content: Buffer, fields: Record<string, string> = {}) {
   const boundary = "----stormdesk" + Math.random().toString(16).slice(2);
@@ -85,7 +85,7 @@ describe("accounts and onboarding", () => {
     const { cookies } = await register(app, { email: "multi@x.example", business: PIZZA });
     expect((await app.inject({ method: "POST", url: "/api/businesses", cookies, payload: REALTY })).statusCode).toBe(201);
     const me = (await app.inject({ url: "/api/auth/me", cookies })).json();
-    expect(me.businesses.map((b: { name: string }) => b.name)).toEqual(["Amicable Pizza", "Harbor Point Realty"]);
+    expect(me.businesses.map((b: { name: string }) => b.name)).toEqual(["Amicable", "Harbor Point Realty"]);
   });
 });
 
@@ -292,8 +292,8 @@ describe("AI features (scripted model)", () => {
     const { app, s } = await makeEnv({ client });
     const { cookies, bid } = await register(app, { email: "o@x.example", business: PIZZA });
     for (const t of ["ai_receptionist", "tasks", "inbox"]) await app.inject({ method: "POST", url: `/api/b/${bid}/tools/${t}/enable`, cookies });
-    const call = (await app.inject({ method: "POST", url: "/api/public/amicable-pizza/agent", payload: { channel: "phone", callerNumber: "(555) 014-7781" } })).json();
-    const r = (await app.inject({ method: "POST", url: `/api/public/amicable-pizza/agent/${call.sessionId}/turn`, payload: { text: "Do you do catering?" } })).json();
+    const call = (await app.inject({ method: "POST", url: "/api/public/amicable/agent", payload: { channel: "phone", callerNumber: "(555) 014-7781" } })).json();
+    const r = (await app.inject({ method: "POST", url: `/api/public/amicable/agent/${call.sessionId}/turn`, payload: { text: "Do you do catering?" } })).json();
     expect(r.state.messageTaken).toBe(true);
     const ws = s.workspace(bid);
     expect(ws.listTasks()[0].title).toMatch(/Denise Park: Catering/);
