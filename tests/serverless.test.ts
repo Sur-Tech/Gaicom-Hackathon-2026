@@ -67,6 +67,40 @@ describe("the owner's Amicable conversation continues on another instance", () =
   });
 });
 
+describe("the owner's notes and preferences travel with the page (localStorage)", () => {
+  it("an instance without them adds the missing notes and takes the preferences; someone else's copy is ignored", async () => {
+    const { Assistant } = await import("../server/ai/assistant");
+    const { getPrefs, setPrefs } = await import("../server/ai/prefs");
+    const env = await makeEnv();
+    const r = await restaurant(env.s, "Slice Spot");
+    const [bid, uid] = [r.business.id, r.user.id];
+    env.s.memory.add(bid, uid, "Likes replies short and to the point", "style", "told");
+    env.s.memory.add(bid, uid, "Reorders mozzarella from Jersey Dairy on Saturdays", "fact");
+    setPrefs(env.s.db, bid, { callMe: "Chef", tone: "playful" });
+    const a = new Assistant(env.s);
+    const copy = a.personalOf(bid, uid); // what the page keeps
+    expect(copy.memories).toHaveLength(2);
+
+    // Another instance: same accounts, but it never saw these notes or preferences.
+    env.s.memory.clear(bid, uid);
+    env.s.db.prepare("DELETE FROM business_settings WHERE business_id = ? AND key = 'amicable_prefs'").run(bid);
+    a.adopt(bid, "someone-else", copy);
+    expect(env.s.memory.list(bid, uid)).toHaveLength(0);
+    a.adopt(bid, uid, copy);
+    a.adopt(bid, uid, copy); // twice changes nothing
+    expect(env.s.memory.list(bid, uid).map((m) => [m.text, m.source]).sort()).toEqual([
+      ["Likes replies short and to the point", "told"],
+      ["Reorders mozzarella from Jersey Dairy on Saturdays", "learned"],
+    ]);
+    expect(getPrefs(env.s.db, bid)).toMatchObject({ callMe: "Chef", tone: "playful" });
+
+    // Preferences this instance already has are not overwritten by an older copy.
+    setPrefs(env.s.db, bid, { callMe: "Sam" });
+    a.adopt(bid, uid, copy);
+    expect(getPrefs(env.s.db, bid).callMe).toBe("Sam");
+  });
+});
+
 describe("signed session cookies (SESSION_SECRET)", () => {
   it("any instance with the same secret and user accepts the cookie; tampering or expiry is refused", async () => {
     process.env.SESSION_SECRET = "test-secret-0123456789abcdef";

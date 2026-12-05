@@ -41,6 +41,20 @@ const businessFields = {
 const businessBody = z.object(businessFields);
 const businessPatch = z.object(businessFields).partial();
 
+/** The owner's notes and preferences as the page kept them (localStorage). Anything malformed is ignored. */
+const personalBody = z.object({
+  u: z.string().max(80),
+  memories: z.array(z.object({ text: z.string().max(300), kind: z.string().max(20), told: z.boolean() })).max(30),
+  prefs: z.object({
+    callMe: z.string().max(60), tone: z.enum(["friendly", "professional", "playful"]), chattiness: z.enum(["brief", "normal", "detailed"]),
+    priorities: z.string().max(600), signOff: z.string().max(300),
+  }),
+});
+const personalFrom = (raw: unknown) => {
+  const p = personalBody.safeParse(raw);
+  return p.success ? p.data : null;
+};
+
 export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assistant, opts: { secureCookies: boolean; google: GoogleSignIn | null }) {
   const authLimit = limiter(10, 10 * 60_000);
   // authLimit on login is per address + email; this caps one address across all emails.
@@ -259,8 +273,10 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
     aiLimit(req, "assistant");
     const c = ctx(req);
     // carry: the signed snapshot from the last reply, so another server instance can continue the conversation.
-    const body = parse(z.object({ sessionId: z.string().max(80).nullish(), text: z.string().min(1).max(4000), mode: z.enum(["text", "voice"]).optional(), carry: z.string().max(120_000).nullish() }), req.body);
-    return assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "text", body.carry ?? null);
+    const body = parse(z.object({ sessionId: z.string().max(80).nullish(), text: z.string().min(1).max(4000), mode: z.enum(["text", "voice"]).optional(), carry: z.string().max(120_000).nullish(), personal: z.unknown().optional() }), req.body);
+    assistant.adopt(c.business.id, c.user.id, personalFrom(body.personal));
+    const out = await assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "text", body.carry ?? null);
+    return { ...out, personal: assistant.personalOf(c.business.id, c.user.id) };
   });
 
   // Undo something Amicable just did (task, booking, menu toggle, expense, memory note).
@@ -274,8 +290,10 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
   app.post("/api/b/:bid/assistant/greeting", async (req) => {
     aiLimit(req, "assistant");
     const c = ctx(req);
-    const body = parse(z.object({ sessionId: z.string().max(80).nullish(), carry: z.string().max(120_000).nullish() }), req.body ?? {});
-    return assistant.greet(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.carry ?? null);
+    const body = parse(z.object({ sessionId: z.string().max(80).nullish(), carry: z.string().max(120_000).nullish(), personal: z.unknown().optional() }), req.body ?? {});
+    assistant.adopt(c.business.id, c.user.id, personalFrom(body.personal));
+    const out = assistant.greet(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.carry ?? null);
+    return { ...out, personal: assistant.personalOf(c.business.id, c.user.id) };
   });
 
   // ---------- Amicable's voice and personality ----------

@@ -21,6 +21,11 @@ export function getPrefs(db: DB, bid: string): AmicablePrefs {
   return { ...DEFAULT_PREFS, ...(getSetting<Partial<AmicablePrefs>>(db, bid, KEY) ?? {}) };
 }
 
+/** Whether this database has ever stored prefs for the business (false = still the defaults). */
+export function hasPrefs(db: DB, bid: string): boolean {
+  return getSetting(db, bid, KEY) != null;
+}
+
 export function setPrefs(db: DB, bid: string, patch: Partial<AmicablePrefs>): AmicablePrefs {
   const clean = (x: unknown, max: number) => String(x ?? "").replace(/\s+/g, " ").trim().slice(0, max);
   const cur = getPrefs(db, bid);

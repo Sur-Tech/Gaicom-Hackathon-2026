@@ -18,9 +18,9 @@ import { buildDashboard, buildInsights, briefingFacts, insightFacts } from "../i
 import { getSetting, setSetting } from "../db";
 import type { Menu } from "../../shared/menu";
 import type { OrderStatus } from "../../shared/types";
-import { looksSensitive } from "./memory";
+import { looksSensitive, type MemoryKind } from "./memory";
 import type { BusinessProfile } from "../../shared/platformTypes";
-import { getPrefs, prefsPrompt } from "./prefs";
+import { DEFAULT_PREFS, getPrefs, hasPrefs, prefsPrompt, setPrefs, type AmicablePrefs } from "./prefs";
 import { Caller } from "../caller";
 
 interface AssistantSession {
@@ -122,6 +122,9 @@ const obj = (properties: Record<string, unknown>) => ({ type: "object" as const,
  */
 interface Carry { u: string; b: string; e: number; h: { r: "u" | "a"; c: string }[]; p: AssistantSession["pending"]; o: AssistantSession["offer"] }
 const PROCESS_SECRET = crypto.randomBytes(32).toString("hex");
+
+/** The owner's notes and preferences, as the page keeps them in localStorage and sends them back. */
+export interface Personal { u: string; memories: { text: string; kind: string; told: boolean }[]; prefs: AmicablePrefs }
 const carrySign = (payload: string) => {
   const env = process.env.SESSION_SECRET?.trim();
   return crypto.createHmac("sha256", env && env.length >= 16 ? `amicable-carry|${env}` : PROCESS_SECRET).update(payload).digest("base64url");
@@ -148,6 +151,30 @@ export class Assistant {
     if (c) console.info(`[assistant] picked up session ${sid.slice(0, 8)} from the page (${c.h.length} turns${c.p ? ", waiting on a yes" : ""})`);
     this.sessions.set(s.id, s);
     return s;
+  }
+
+  /** What this instance knows about the owner (notes, preferences): the page keeps a copy in localStorage. */
+  personalOf(bid: string, userId: string): Personal {
+    const memories = this.s.memory.list(bid, userId).slice(0, 25).map((m) => ({ text: m.text, kind: m.kind, told: m.source === "told" }));
+    return { u: userId, memories, prefs: getPrefs(this.s.db, bid) };
+  }
+
+  /**
+   * Bring this instance up to date with the page's copy (serverless hosting: each instance has its
+   * own database). Adds notes it's missing; takes the preferences only if it has none of its own.
+   */
+  adopt(bid: string, userId: string, p: Personal | null | undefined): void {
+    if (!p || p.u !== userId) return;
+    try {
+      const norm = (t: string) => t.toLowerCase().replace(/\s+/g, " ").trim();
+      const have = new Set(this.s.memory.list(bid, userId).map((m) => norm(m.text)));
+      for (const m of p.memories.slice(0, 25).reverse()) {
+        if (!have.has(norm(m.text))) this.s.memory.add(bid, userId, m.text, m.kind as MemoryKind, m.told ? "told" : "learned");
+      }
+      if (!hasPrefs(this.s.db, bid) && JSON.stringify(getPrefs(this.s.db, bid)) !== JSON.stringify({ ...DEFAULT_PREFS, ...p.prefs })) setPrefs(this.s.db, bid, p.prefs);
+    } catch (err) {
+      console.warn("[assistant] couldn't adopt the page's notes:", err instanceof Error ? err.message : err);
+    }
   }
 
   /** The signed snapshot the page keeps and sends with its next message. */

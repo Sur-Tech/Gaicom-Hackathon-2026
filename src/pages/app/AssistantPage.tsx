@@ -9,6 +9,7 @@ import { MicButton, SpeakerToggle, VoiceStatus } from "../../components/Voice";
 import { useVoiceChat } from "../../voice";
 import { MemoryPanel, type MemoryView } from "../../components/MemoryPanel";
 import { SmartChips } from "../../components/SmartChips";
+import { keepPersonal, loadPersonal } from "../../personal";
 
 interface Action { kind: string; label: string; link: string; undo?: { kind: string; id: string; available?: boolean }; undone?: boolean }
 interface Turn { role: "me" | "ai" | "error"; text: string; actions?: Action[] }
@@ -89,9 +90,10 @@ export default function AssistantPage() {
     setText("");
     setBusy(true);
     try {
-      const r = await api<{ sessionId: string; reply: string; actions: Action[]; carry?: string }>(b("/assistant"), { body: { sessionId, text: msg, mode: "text", carry } });
+      const r = await api<{ sessionId: string; reply: string; actions: Action[]; carry?: string; personal?: unknown }>(b("/assistant"), { body: { sessionId, text: msg, mode: "text", carry, personal: loadPersonal(business.id) } });
       setSessionId(r.sessionId);
       if (r.carry) setCarry(r.carry);
+      keepPersonal(business.id, r.personal);
       setTurns((t) => [...t, { role: "ai", text: r.reply, actions: r.actions }]);
       voice.replied(r.reply);
       // "Show me the kitchen": go there now (after a moment, so the reply can be read or heard).

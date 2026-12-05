@@ -13,10 +13,11 @@ import { DEFAULT_RATE, canPlaySound, englishVoices, pickVoice, setVoicePrefs, sp
 import "../styles/memory.css";
 import "../styles/amicable-voice.css";
 import { notify } from "../notify";
+import { keepPersonal, loadPersonal } from "../personal";
 import { SmartChips } from "./SmartChips";
 
 interface Action { kind: string; label: string; link?: string; undo?: { kind: string; id: string; available?: boolean } }
-interface Reply { sessionId: string; reply: string; actions?: Action[]; carry?: string }
+interface Reply { sessionId: string; reply: string; actions?: Action[]; carry?: string; personal?: unknown }
 interface Toast { id: number; text: string; undo?: Action["undo"] }
 /** The command bar (Ctrl+K) asks Amicable through these events. */
 export const ASK_EVENT = "amicable:ask";
@@ -122,7 +123,8 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
     let r: Reply;
     const started = Date.now();
     try {
-      r = await api<Reply>(b("/assistant"), { body: { sessionId: sid.current, text, mode: "voice", carry: carry.current } });
+      r = await api<Reply>(b("/assistant"), { body: { sessionId: sid.current, text, mode: "voice", carry: carry.current, personal: loadPersonal(business.id) } });
+      keepPersonal(business.id, r.personal);
       // A long task finished while the owner looked elsewhere: tell them.
       if (Date.now() - started > 8000 && document.hidden) notify("amicable", "Amicable is done", r.reply.split("```")[0].slice(0, 140));
     } catch (e) {
@@ -171,8 +173,9 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
   }, [soundOk]);
 
   const greet = async () => {
-    const r = await api<Reply>(b("/assistant/greeting"), { body: { sessionId: sid.current, carry: carry.current } });
+    const r = await api<Reply>(b("/assistant/greeting"), { body: { sessionId: sid.current, carry: carry.current, personal: loadPersonal(business.id) } });
     keep(r.sessionId, r.carry);
+    keepPersonal(business.id, r.personal);
     return r.reply;
   };
 

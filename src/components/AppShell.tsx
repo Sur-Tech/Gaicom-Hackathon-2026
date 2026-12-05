@@ -10,6 +10,7 @@ import { BrandLogo } from "./BrandLogo";
 import { AmicableVoice } from "./AmicableVoice";
 import { Notifier } from "./Notifier";
 import { CommandBar } from "./CommandBar";
+import { forgetPersonal } from "../personal";
 import "../styles/workspace.css";
 
 const Dashboard = lazy(() => import("../pages/app/DashboardPage"));
@@ -100,6 +101,7 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
 
   const logout = async () => {
     const m = await api<typeof me>("/api/auth/logout", { method: "POST" }).catch(() => null);
+    forgetPersonal();
     if (m) setMe(m);
     navigate("/");
   };

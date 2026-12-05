@@ -5709,6 +5709,9 @@ var KEY2 = "amicable_prefs";
 function getPrefs(db, bid) {
   return { ...DEFAULT_PREFS, ...getSetting(db, bid, KEY2) ?? {} };
 }
+function hasPrefs(db, bid) {
+  return getSetting(db, bid, KEY2) != null;
+}
 function setPrefs(db, bid, patch) {
   const clean3 = (x, max) => String(x ?? "").replace(/\s+/g, " ").trim().slice(0, max);
   const cur = getPrefs(db, bid);
@@ -5824,6 +5827,28 @@ var Assistant = class {
     if (c) console.info(`[assistant] picked up session ${sid.slice(0, 8)} from the page (${c.h.length} turns${c.p ? ", waiting on a yes" : ""})`);
     this.sessions.set(s.id, s);
     return s;
+  }
+  /** What this instance knows about the owner (notes, preferences): the page keeps a copy in localStorage. */
+  personalOf(bid, userId) {
+    const memories = this.s.memory.list(bid, userId).slice(0, 25).map((m) => ({ text: m.text, kind: m.kind, told: m.source === "told" }));
+    return { u: userId, memories, prefs: getPrefs(this.s.db, bid) };
+  }
+  /**
+   * Bring this instance up to date with the page's copy (serverless hosting: each instance has its
+   * own database). Adds notes it's missing; takes the preferences only if it has none of its own.
+   */
+  adopt(bid, userId, p) {
+    if (!p || p.u !== userId) return;
+    try {
+      const norm2 = (t) => t.toLowerCase().replace(/\s+/g, " ").trim();
+      const have = new Set(this.s.memory.list(bid, userId).map((m) => norm2(m.text)));
+      for (const m of p.memories.slice(0, 25).reverse()) {
+        if (!have.has(norm2(m.text))) this.s.memory.add(bid, userId, m.text, m.kind, m.told ? "told" : "learned");
+      }
+      if (!hasPrefs(this.s.db, bid) && JSON.stringify(getPrefs(this.s.db, bid)) !== JSON.stringify({ ...DEFAULT_PREFS, ...p.prefs })) setPrefs(this.s.db, bid, p.prefs);
+    } catch (err) {
+      console.warn("[assistant] couldn't adopt the page's notes:", err instanceof Error ? err.message : err);
+    }
   }
   /** The signed snapshot the page keeps and sends with its next message. */
   carryOf(s) {
@@ -7041,6 +7066,21 @@ var businessFields = {
 };
 var businessBody = z2.object(businessFields);
 var businessPatch = z2.object(businessFields).partial();
+var personalBody = z2.object({
+  u: z2.string().max(80),
+  memories: z2.array(z2.object({ text: z2.string().max(300), kind: z2.string().max(20), told: z2.boolean() })).max(30),
+  prefs: z2.object({
+    callMe: z2.string().max(60),
+    tone: z2.enum(["friendly", "professional", "playful"]),
+    chattiness: z2.enum(["brief", "normal", "detailed"]),
+    priorities: z2.string().max(600),
+    signOff: z2.string().max(300)
+  })
+});
+var personalFrom = (raw) => {
+  const p = personalBody.safeParse(raw);
+  return p.success ? p.data : null;
+};
 function accountRoutes(app, s, assistant, opts) {
   const authLimit = limiter(10, 10 * 6e4);
   const loginIpLimit = limiter(30, 10 * 6e4);
@@ -7216,8 +7256,10 @@ function accountRoutes(app, s, assistant, opts) {
   app.post("/api/b/:bid/assistant", async (req) => {
     aiLimit(req, "assistant");
     const c = ctx(req);
-    const body = parse(z2.object({ sessionId: z2.string().max(80).nullish(), text: z2.string().min(1).max(4e3), mode: z2.enum(["text", "voice"]).optional(), carry: z2.string().max(12e4).nullish() }), req.body);
-    return assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "text", body.carry ?? null);
+    const body = parse(z2.object({ sessionId: z2.string().max(80).nullish(), text: z2.string().min(1).max(4e3), mode: z2.enum(["text", "voice"]).optional(), carry: z2.string().max(12e4).nullish(), personal: z2.unknown().optional() }), req.body);
+    assistant.adopt(c.business.id, c.user.id, personalFrom(body.personal));
+    const out = await assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "text", body.carry ?? null);
+    return { ...out, personal: assistant.personalOf(c.business.id, c.user.id) };
   });
   app.post("/api/b/:bid/amicable/undo", async (req) => {
     const c = ctx(req);
@@ -7227,8 +7269,10 @@ function accountRoutes(app, s, assistant, opts) {
   app.post("/api/b/:bid/assistant/greeting", async (req) => {
     aiLimit(req, "assistant");
     const c = ctx(req);
-    const body = parse(z2.object({ sessionId: z2.string().max(80).nullish(), carry: z2.string().max(12e4).nullish() }), req.body ?? {});
-    return assistant.greet(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.carry ?? null);
+    const body = parse(z2.object({ sessionId: z2.string().max(80).nullish(), carry: z2.string().max(12e4).nullish(), personal: z2.unknown().optional() }), req.body ?? {});
+    assistant.adopt(c.business.id, c.user.id, personalFrom(body.personal));
+    const out = assistant.greet(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.carry ?? null);
+    return { ...out, personal: assistant.personalOf(c.business.id, c.user.id) };
   });
   const ttsLimit = limiter(90, 6e4);
   const cloneLimit = limiter(5, 60 * 6e4);
