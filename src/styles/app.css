@@ -192,6 +192,23 @@ button.list-item { width: 100%; border: 0; background: none; text-align: left; c
 .page-head .sub { color: var(--c-ink-2); font-size: 0.92rem; margin-top: 2px; }
 .page-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
+/* inbox: list + conversation side by side, stacked on narrow screens */
+.inbox-grid { grid-template-columns: minmax(280px, 1fr) minmax(320px, 1.6fr); align-items: start; }
+@media (max-width: 760px) { .inbox-grid { grid-template-columns: minmax(0, 1fr); } }
+/* settings: one row per weekday; wraps the time inputs onto a second line on phones */
+.hours-row { flex-wrap: nowrap; }
+.hours-day { width: 100px; flex: none; }
+.hours-open { width: 90px; flex: none; }
+.hours-row input[type="time"] { width: 130px; }
+@media (max-width: 560px) {
+  /* line 1: day + Open; line 2: opening time "to" closing time */
+  .hours-row { flex-wrap: wrap; row-gap: 6px; padding: 6px 0; border-bottom: 1px solid var(--c-line); }
+  .hours-row:last-child { border-bottom: 0; }
+  .hours-day { width: auto; flex: 1 0 60%; font-weight: 600; }
+  .hours-open { width: auto; }
+  .hours-row input[type="time"] { width: auto; flex: 1 1 38%; min-width: 0; }
+}
+
 @media (max-width: 900px) {
   .shell { grid-template-columns: 1fr; }
   .sidebar { position: fixed; inset: 0 auto 0 0; width: min(86vw, 300px); z-index: 60; transform: translateX(-100%); transition: transform 0.2s; }

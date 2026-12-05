@@ -59,14 +59,14 @@ function ProfileForm() {
             {WEEKDAYS.map((d) => {
               const h = f.hours[d];
               return (
-                <div key={d} className="row" style={{ flexWrap: "nowrap" }}>
-                  <span style={{ width: 100 }} className="small">{DAY[d]}</span>
-                  <label className="check small" style={{ width: 90 }}><input type="checkbox" checked={!!h} onChange={(e) => setHours(d, e.target.checked ? { open: "09:00", close: "17:00" } : null)} /> Open</label>
+                <div key={d} className="row hours-row">
+                  <span className="small hours-day">{DAY[d]}</span>
+                  <label className="check small hours-open"><input type="checkbox" checked={!!h} onChange={(e) => setHours(d, e.target.checked ? { open: "09:00", close: "17:00" } : null)} /> Open</label>
                   {h ? (
                     <>
-                      <input className="in" type="time" style={{ width: 130 }} value={h.open} onChange={(e) => setHours(d, { ...h, open: e.target.value })} aria-label={`${DAY[d]} opening time`} />
+                      <input className="in" type="time" value={h.open} onChange={(e) => setHours(d, { ...h, open: e.target.value })} aria-label={`${DAY[d]} opening time`} />
                       <span className="small muted">to</span>
-                      <input className="in" type="time" style={{ width: 130 }} value={h.close} onChange={(e) => setHours(d, { ...h, close: e.target.value })} aria-label={`${DAY[d]} closing time`} />
+                      <input className="in" type="time" value={h.close} onChange={(e) => setHours(d, { ...h, close: e.target.value })} aria-label={`${DAY[d]} closing time`} />
                     </>
                   ) : <span className="small faint">Closed</span>}
                 </div>
