@@ -5,6 +5,7 @@ import { useBiz } from "../../session";
 import { Markdown } from "../../components/Markdown";
 import { AiOffNote, Badge, Card, Empty, ErrorNote, Icon, Spinner, ago, dateOnly, money, timeOnly, useAction, useLoad } from "../../components/ui";
 import { BUSINESS_CATEGORIES, TOOL_BY_ID } from "../../../shared/platform";
+import { WeatherAndCrowd } from "../../components/WeatherAndCrowd";
 import type { Dashboard, ToolStatus } from "../../../shared/platformTypes";
 
 const LEAD_LABEL: Record<string, string> = { new: "New", contacted: "Contacted", showing: "Showing", offer: "Offer", closed: "Closed", lost: "Lost" };
@@ -47,6 +48,8 @@ export default function DashboardPage() {
   const cats = business.categories.map((c) => BUSINESS_CATEGORIES.find((x) => x.id === c)?.label).filter(Boolean).join(" · ");
   const hour = Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: tz }).format(Date.now()));
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+  // Restaurants get a focused dashboard; the other cards stay for other business types.
+  const restaurant = business.categories.includes("restaurant");
 
   const move = async (id: string, dir: -1 | 1) => {
     const ids = myTools.map((t) => t.id);
@@ -106,33 +109,9 @@ export default function DashboardPage() {
             </Card>
           )}
 
-          {(data.conversations.needsReply.length > 0 || data.tasks.overdue.length > 0 || data.tasks.dueToday.length > 0) && (
-            <Card title={<><Icon name="Bell" /> Needs your attention</>} pad={false}>
-              <div className="list">
-                {data.conversations.needsReply.map((c) => (
-                  <Link key={c.id} className="list-item" to={`/app/inbox?c=${c.id}`}>
-                    <span className="lead-icon"><Icon name={c.channel === "phone" ? "Phone" : "MessageCircle"} size={16} /></span>
-                    <div className="main"><b>{c.customerName ?? "Customer"} is waiting for a reply</b><span>{c.summary ?? c.lastMessage}</span></div>
-                    <span className="tiny faint nowrap">{ago(c.updatedAt)}</span>
-                  </Link>
-                ))}
-                {data.tasks.overdue.map((t) => (
-                  <Link key={t.id} className="list-item" to="/app/tasks">
-                    <span className="lead-icon" style={{ background: "var(--c-red-soft)", color: "var(--c-red)" }}><Icon name="Clock" size={16} /></span>
-                    <div className="main"><b>{t.title}</b><span>Overdue · was due {dateOnly(t.dueAt, tz)}</span></div>
-                  </Link>
-                ))}
-                {data.tasks.dueToday.map((t) => (
-                  <Link key={t.id} className="list-item" to="/app/tasks">
-                    <span className="lead-icon"><Icon name="CheckSquare" size={16} /></span>
-                    <div className="main"><b>{t.title}</b><span>Due today {timeOnly(t.dueAt, tz)}</span></div>
-                  </Link>
-                ))}
-              </div>
-            </Card>
-          )}
+          {restaurant && <WeatherAndCrowd />}
 
-          {on("appointments") && (
+          {!restaurant && on("appointments") && (
             <Card title={<><Icon name="CalendarDays" /> Today's appointments</>} actions={<Link className="b b-sm" to="/app/appointments">Calendar</Link>} pad={false}>
               {data.appointments.today.length ? (
                 <div className="list">
@@ -148,7 +127,7 @@ export default function DashboardPage() {
             </Card>
           )}
 
-          {(data.documents.expiringSoon.length > 0 || data.documents.needsAttention.length > 0) && (
+          {!restaurant && (data.documents.expiringSoon.length > 0 || data.documents.needsAttention.length > 0) && (
             <Card title={<><Icon name="FileText" /> Documents</>} pad={false}>
               <div className="list">
                 {data.documents.expiringSoon.map((d) => (
@@ -167,6 +146,7 @@ export default function DashboardPage() {
             </Card>
           )}
 
+          {!restaurant && (
           <Card title={<><Icon name="Grid3x3" /> My tools</>} actions={<Link className="b b-sm" to="/app/tools">Tool library</Link>}>
             <ErrorNote error={toolsAct.error} />
             {myTools.length ? (
@@ -193,9 +173,37 @@ export default function DashboardPage() {
               </div>
             ) : <Empty icon="Grid3x3" title="No tools yet"><Link to="/app/tools">Browse the tool library</Link></Empty>}
           </Card>
+          )}
         </div>
 
         <div className="stack">
+          {(data.conversations.needsReply.length > 0 || data.tasks.overdue.length > 0 || data.tasks.dueToday.length > 0) && (
+            <Card title={<><Icon name="Bell" /> Needs your attention</>} pad={false}>
+              <div className="list">
+                {data.conversations.needsReply.map((c) => (
+                  <Link key={c.id} className="list-item" to={`/app/inbox?c=${c.id}`}>
+                    <span className="lead-icon"><Icon name={c.channel === "phone" ? "Phone" : "MessageCircle"} size={16} /></span>
+                    <div className="main"><b>{c.customerName ?? "Customer"} is waiting for a reply</b><span>{c.summary ?? c.lastMessage}</span></div>
+                    <span className="tiny faint nowrap">{ago(c.updatedAt)}</span>
+                  </Link>
+                ))}
+                {data.tasks.overdue.map((t) => (
+                  <Link key={t.id} className="list-item" to="/app/tasks">
+                    <span className="lead-icon" style={{ background: "var(--c-red-soft)", color: "var(--c-red)" }}><Icon name="Clock" size={16} /></span>
+                    <div className="main"><b>{t.title}</b><span>Overdue · was due {dateOnly(t.dueAt, tz)}</span></div>
+                  </Link>
+                ))}
+                {data.tasks.dueToday.map((t) => (
+                  <Link key={t.id} className="list-item" to="/app/tasks">
+                    <span className="lead-icon"><Icon name="CheckSquare" size={16} /></span>
+                    <div className="main"><b>{t.title}</b><span>Due today {timeOnly(t.dueAt, tz)}</span></div>
+                  </Link>
+                ))}
+              </div>
+            </Card>
+          )}
+
+          {!restaurant && (
           <Card title="Your business">
             <div className="stack-sm small">
               <div><b>{business.name}</b></div>
@@ -208,15 +216,16 @@ export default function DashboardPage() {
               </div>
             </div>
           </Card>
+          )}
 
-          {data.invoices && (
+          {!restaurant && data.invoices && (
             <Card title={<><Icon name="Receipt" /> Money owed to you</>} actions={<Link className="b b-sm" to="/app/finance">Finance</Link>}>
               <b style={{ fontSize: "1.4rem" }}>{money(data.invoices.outstandingCents)}</b>
               <div className="small muted">outstanding{data.invoices.overdueCount ? ` · ${data.invoices.overdueCount} overdue` : ""}</div>
             </Card>
           )}
 
-          {data.leads && (
+          {!restaurant && data.leads && (
             <Card title={<><Icon name="KanbanSquare" /> Lead pipeline</>} actions={<Link className="b b-sm" to="/app/leads">Open</Link>}>
               <div className="stack-sm">
                 {Object.keys(LEAD_LABEL).map((k) => (
@@ -239,6 +248,7 @@ export default function DashboardPage() {
             ) : <Empty icon="Bell" title="All caught up" />}
           </Card>
 
+          {!restaurant && (
           <Card title="Recent activity" pad={false}>
             {data.activity.length ? (
               <div className="list">
@@ -250,6 +260,7 @@ export default function DashboardPage() {
               </div>
             ) : <Empty icon="Sparkles" title="No activity yet" />}
           </Card>
+          )}
         </div>
       </div>
     </>
