@@ -85,6 +85,22 @@ def _text_of(message) -> str:
     return "".join(b.text for b in message.content if b.type == "text").strip()
 
 
+def _capped(runner, max_turns: int) -> str:
+    """Step through the tool runner one AI reply at a time and stop after max_turns."""
+    last = None
+    for turn, message in enumerate(runner, start=1):
+        last = message
+        if turn >= max_turns:
+            break
+    if last is None:
+        raise LLMError("The AI sent no answer.")
+    text = _text_of(last)
+    if last.stop_reason == "tool_use":   # still wanted more lookups when we stopped it
+        text = (text + "\n\n" if text else "") + (
+            f"(I stopped after {max_turns} steps. Ask again in smaller pieces if something is missing.)")
+    return text
+
+
 def ask(
     prompt: str,
     tools: list[Callable] | None = None,
@@ -92,12 +108,15 @@ def ask(
     images: list[str | Path | bytes] | None = None,
     system: str | None = None,
     max_tokens: int = 16000,
+    max_turns: int | None = None,
 ) -> str:
     """Send one prompt to the LLM and return its text answer.
 
     tools: plain Python functions with type hints and a docstring. The AI may
         call them (as many times as it needs) before answering.
     images: file paths or raw bytes, sent along with the prompt.
+    max_turns: with tools, the most AI replies (tool rounds) in one go. The run
+        stops there, so a confused AI can't loop forever.
     """
     if model not in MODELS:
         raise ValueError(f"model must be 'fast' or 'smart', got {model!r}")
@@ -121,7 +140,9 @@ def ask(
             runner = client.beta.messages.tool_runner(
                 tools=[beta_tool(fn) for fn in tools], **kwargs
             )
-            return _text_of(runner.until_done())
+            if max_turns is None:
+                return _text_of(runner.until_done())
+            return _capped(runner, max_turns)
         return _text_of(client.beta.messages.create(**kwargs))
     except anthropic.AuthenticationError as e:
         raise LLMError("The API key in .env was rejected. Check it is correct.") from e
