@@ -239,7 +239,7 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>) {
   const r = useRef({
     active: false, phase: "idle" as TalkPhase, rec: null as SpeechRecognitionLike | null,
     base: 0, len: 0, text: "", timer: 0 as unknown as ReturnType<typeof setTimeout>,
-    queue: [] as string[], utter: null as SpeechSynthesisUtterance | null, reply: "",
+    queue: [] as string[], utter: null as SpeechSynthesisUtterance | null, reply: "", fails: 0,
   });
   const setPhase = (p: TalkPhase) => { r.current.phase = p; setPhaseState(p); };
 
@@ -279,7 +279,11 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>) {
     const v = pickVoice();
     if (v) u.voice = v;
     u.rate = voicePrefs().rate;
-    u.onend = u.onerror = () => { if (r.current.utter === u) speakNext(); };
+    // Chrome sometimes never fires onend (and some setups have no audio output at all), so a
+    // watchdog moves on after the sentence's expected length plus a margin.
+    const words = line.split(/\s+/).length;
+    const watchdog = setTimeout(() => { if (r.current.utter === u) { window.speechSynthesis.cancel(); speakNext(); } }, (words / (2.6 * u.rate)) * 1000 + 2500);
+    u.onend = u.onerror = () => { clearTimeout(watchdog); if (r.current.utter === u) speakNext(); };
     c.utter = u;
     setSaying(line);
     window.speechSynthesis.speak(u);
@@ -329,6 +333,7 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>) {
     c.len = 0;
     rec.onresult = (e) => {
       if (c.rec !== rec) return;
+      c.fails = 0;
       c.len = e.results.length;
       let text = "";
       for (let i = Math.min(c.base, e.results.length); i < e.results.length; i++) text += e.results[i][0].transcript;
@@ -363,13 +368,18 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>) {
       } else if (e.error === "audio-capture") {
         setError("No microphone found. Plug one in, or type below.");
         stop();
+      } else if (e.error !== "no-speech" && e.error !== "aborted" && ++c.fails >= 3) {
+        setError(e.error === "network"
+          ? "Voice recognition needs an internet connection (the browser sends audio to its speech service). Type below instead."
+          : `Voice stopped working (${e.error}). Type below, or tap Talk to try again.`);
+        stop();
       }
     };
     rec.onend = () => {
       if (c.rec !== rec) return;
       c.rec = null;
-      // Chrome ends recognition every so often; keep the conversation going.
-      if (c.active) setTimeout(startRecognition, 120);
+      // Chrome ends recognition every so often; keep the conversation going (slower after errors).
+      if (c.active) setTimeout(startRecognition, c.fails ? 600 * c.fails : 120);
     };
     c.rec = rec;
     try {
@@ -385,6 +395,7 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>) {
     if (c.active) return;
     setError(null);
     c.active = true;
+    c.fails = 0;
     setHeard("");
     setReply("");
     startRecognition();
