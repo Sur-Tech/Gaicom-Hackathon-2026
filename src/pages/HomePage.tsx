@@ -1,50 +1,18 @@
-// Public home page: what Amicable is, said plainly, like a note from a person rather than a product launch.
-// Warm dark glass, a soft serif and a few handwritten notes. Styles live in styles/home.css (scoped to .home).
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+// Public home page. Sleek black and red: a grid with light running along it, a glowing horizon, few words.
+// Styles live in styles/home.css (scoped to .home). Everything animated is pure CSS and stops under reduced motion.
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { Link } from "react-router-dom";
-import "@fontsource-variable/fraunces";
-import "@fontsource-variable/fraunces/wght-italic.css";
-import "@fontsource-variable/caveat";
 import "../styles/home.css";
 import { api } from "../api";
 import { useSession } from "../session";
-import { useDocumentTitle } from "../components/ui";
+import { Icon, useDocumentTitle } from "../components/ui";
 import { BrandRow } from "./AuthPages";
 
-// An illustrative evening chat (example only, not a real customer). `at` = seconds before it appears.
-const CHAT = [
-  { from: "them", text: "hey, you open Sunday? and do you do gluten-free?", at: 0.5 },
-  { from: "us", text: "We're open Sunday 12 to 9, and yep, any pizza can come on a gluten-free base. Want me to put an order in?", at: 2.3, typing: 1.1 },
-  { from: "them", text: "ooh perfect, maybe tomorrow. thanks!!", at: 3.5 },
-];
+const HEADLINE = ["Less", "admin.", "More", "business."];
 
-// An illustrative morning list (example only). `at` = seconds before it gets ticked off.
-const TODAY: { text: string; at: number | null }[] = [
-  { text: "3 new bookings came in overnight", at: 2.2 },
-  { text: "Ring Maria back about Saturday", at: 4.0 },
-  { text: "Food permit runs out in 20 days", at: null },
-];
-
-// A normal day with Amicable, told as moments rather than features.
-const DAY = [
-  { time: "7:40", part: "am", text: "Coffee in one hand, phone in the other. There's a short list of what's on today, and that's it." },
-  { time: "12:15", part: "pm", text: "Lunch rush. Someone asks on your website if you're open Sunday. They get an answer; you keep serving." },
-  { time: "3:00", part: "pm", text: "A quote needs writing. You jot down the details, it drafts it, you read it over and send it when you're happy." },
-  { time: "9:30", part: "pm", text: "You've closed up. A customer messages anyway. They're looked after, and there's a note waiting for you tomorrow." },
-];
-
-const DOES = [
-  "Answers customers on your website and over the phone",
-  "Takes bookings and orders, and passes on messages",
-  "Reads your contracts and permits, and reminds you before they run out",
-  "Drafts quotes, invoices, follow-ups and posts from your own details",
-];
-const WONT = [
-  "Make up prices or opening times. It only uses what you've told it",
-  "Send a quote, post or email you haven't read first",
-  "Take payments or use a real phone number, not yet anyway",
-  "Give legal, tax or accounting advice",
-];
+// Light pulses that run along the hero grid lines (row/column = which line, d = delay, s = duration).
+const BEAMS_X = [{ row: 2, d: 0, s: 6 }, { row: 5, d: 2.4, s: 7.5 }, { row: 8, d: 4.2, s: 6.5 }];
+const BEAMS_Y = [{ col: 3, d: 1.2, s: 5.5 }, { col: 14, d: 3.4, s: 6 }, { col: 9, d: 5.6, s: 7 }];
 
 // Seeded demo businesses, shown only when they exist on this server.
 const DEMO_SLUGS = ["amicable", "harbor-point-realty"];
@@ -62,10 +30,7 @@ function useDemoBusinesses(): DemoBiz[] {
   return demos;
 }
 
-/**
- * Fade things in as they scroll into view. Anything marked data-reveal starts hidden only once this has run,
- * so the page is never blank if scripts are slow; with reduced motion the CSS shows everything at once.
- */
+/** Fade sections in as they scroll into view (only once the script has run, so nothing is ever stuck hidden). */
 function useReveal(deps: unknown[]) {
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -84,7 +49,7 @@ function useReveal(deps: unknown[]) {
           io.unobserve(e.target);
         }
       }),
-      { rootMargin: "0px 0px -8% 0px", threshold: 0.12 },
+      { rootMargin: "0px 0px -8% 0px", threshold: 0.15 },
     );
     items.forEach((i) => io.observe(i));
     return () => io.disconnect();
@@ -93,170 +58,116 @@ function useReveal(deps: unknown[]) {
   return root;
 }
 
-const delay = (s: number) => ({ "--d": `${s}s` }) as CSSProperties;
-const step = (i: number) => ({ "--i": i }) as CSSProperties;
-
-/** A hand-drawn underline, so the headline looks marked up by a person. */
-function Scribble() {
-  return (
-    <svg className="hp-scribble" viewBox="0 0 300 18" preserveAspectRatio="none" aria-hidden="true">
-      <path d="M3 12 C 60 4, 120 3, 170 8 S 260 15, 297 6" />
-    </svg>
-  );
+/** A soft red light that follows the pointer across the feature cells. */
+function spotlight(e: MouseEvent<HTMLElement>) {
+  const r = e.currentTarget.getBoundingClientRect();
+  e.currentTarget.style.setProperty("--mx", `${e.clientX - r.left}px`);
+  e.currentTarget.style.setProperty("--my", `${e.clientY - r.top}px`);
 }
 
-/** A loose hand-drawn arrow, curling back towards the button. */
-function Squiggle() {
-  return (
-    <svg className="hp-arrow" viewBox="0 0 70 46" aria-hidden="true">
-      <path d="M66 6 C 50 2, 30 6, 24 20 C 20 30, 28 36, 34 30 C 40 24, 30 16, 18 24 C 12 28, 8 34, 6 40" />
-      <path d="M2 31 L 6 41 L 15 36" />
-    </svg>
-  );
-}
+const v = (vars: Record<string, string | number>) => vars as CSSProperties;
 
 export default function LandingPage() {
   const { me } = useSession();
   const signedIn = !!me?.user;
   const demos = useDemoBusinesses();
   const root = useReveal([demos.length]);
-  useDocumentTitle("Amicable — a helping hand for small businesses");
-  const start = signedIn ? { to: "/app", label: "Open my workspace" } : { to: "/signup", label: "Let's get you set up" };
+  useDocumentTitle("Amicable — less admin, more business");
+  const start = signedIn ? { to: "/app", label: "Open workspace" } : { to: "/signup", label: "Get started" };
 
   return (
     <div className="home" ref={root}>
-      <div className="hp-light" aria-hidden="true" />
-
       <header className="hp-top">
         <div className="hp-wrap hp-top-row">
-          <BrandRow height={26} />
+          <BrandRow height={24} />
           <nav aria-label="Account" className="hp-top-links">
-            {signedIn ? (
-              <Link className="hp-btn" to="/app">Open my workspace</Link>
-            ) : (
-              <>
-                <Link className="hp-link" to="/login">Sign in</Link>
-                <Link className="hp-btn hp-btn-quiet" to="/signup">Get started</Link>
-              </>
-            )}
+            {!signedIn && <Link className="hp-link" to="/login">Sign in</Link>}
+            <Link className="hp-btn hp-btn-sm" to={start.to}>{start.label}</Link>
           </nav>
         </div>
       </header>
 
       <main>
-        <section className="hp-hero hp-wrap">
-          <p className="hp-hand hp-hello hp-rise" style={delay(0.05)}>hey there!</p>
-          <h1>
-            <span className="hp-rise" style={delay(0.15)}>Running a business is a lot.</span>{" "}
-            <span className="hp-soft hp-rise" style={delay(0.35)}>We'll take some of it <span className="hp-mark">off your plate.<Scribble /></span></span>
-          </h1>
-          <p className="hp-lead hp-rise" style={delay(0.55)}>
-            Amicable chats with your customers when you're slammed, keeps an eye on the boring paperwork, and leaves you a little to-do list every morning.
-            No training. No fancy dashboards. Just fewer things to remember.
-          </p>
-          <div className="hp-actions hp-rise" style={delay(0.7)}>
-            <Link className="hp-btn hp-btn-go" to={start.to}>{start.label}<span className="hp-btn-arrow" aria-hidden="true">→</span></Link>
-            {demos.length > 0 && <a className="hp-link" href="#try">or just poke around a demo shop</a>}
-            {!signedIn && <span className="hp-hand hp-nudge" aria-hidden="true"><Squiggle />takes about 2 minutes</span>}
+        <section className="hp-hero">
+          <div className="hp-stage" aria-hidden="true">
+            <div className="hp-grid" />
+            {BEAMS_X.map((b, i) => <span key={`x${i}`} className="hp-beam hp-beam-x" style={v({ "--row": b.row, "--d": `${b.d}s`, "--s": `${b.s}s` })} />)}
+            {BEAMS_Y.map((b, i) => <span key={`y${i}`} className="hp-beam hp-beam-y" style={v({ "--col": b.col, "--d": `${b.d}s`, "--s": `${b.s}s` })} />)}
+            <div className="hp-horizon"><span className="hp-ring" /></div>
           </div>
 
-          <div className="hp-notes" aria-hidden="true">
-            <figure className="hp-glass hp-chat hp-pop" style={delay(0.3)}>
-              <span className="hp-tape" />
-              <figcaption className="hp-hand">a customer, 9:40 pm</figcaption>
-              {CHAT.map((m, i) => (
-                <div key={i} className="hp-msg-wrap">
-                  {m.typing != null && <span className="hp-typing" style={{ ...delay(m.typing), "--until": `${m.at}s` } as CSSProperties}><i /><i /><i /></span>}
-                  <p className={`hp-bubble ${m.from}`} style={delay(m.at)}>{m.text}</p>
-                </div>
+          <div className="hp-wrap hp-hero-copy">
+            {demos.length > 0 && (
+              <a className="hp-pill hp-in" style={v({ "--d": "0s" })} href="#try">
+                <span className="hp-pill-dot" /> Now with voice chat <Icon name="ArrowRight" size={14} />
+              </a>
+            )}
+            <h1 aria-label={HEADLINE.join(" ")}>
+              {HEADLINE.map((w, i) => (
+                <span key={w} aria-hidden="true" className={`hp-word${i >= 2 ? " hp-red" : ""}`} style={v({ "--d": `${0.15 + i * 0.12}s` })}>{w}</span>
               ))}
-              <span className="hp-tag">example</span>
-            </figure>
-            <figure className="hp-glass hp-today hp-pop" style={delay(0.6)}>
-              <span className="hp-tape" />
-              <figcaption className="hp-hand">your morning list</figcaption>
-              <ul>
-                {TODAY.map((t) => (
-                  <li key={t.text} className={t.at != null ? "ticks" : ""} style={t.at != null ? delay(t.at) : undefined}>
-                    <span className="box" /><span className="txt">{t.text}</span>
-                  </li>
-                ))}
-              </ul>
-              <span className="hp-tag">example</span>
-            </figure>
-          </div>
-        </section>
-
-        <section className="hp-section hp-wrap" aria-labelledby="day">
-          <h2 id="day" data-reveal>A normal day, <span className="hp-soft">a bit lighter.</span></h2>
-          <ol className="hp-glass hp-day" data-reveal>
-            {DAY.map((d, i) => (
-              <li key={d.time + d.part} data-reveal style={step(i)}>
-                <span className="hp-time">{d.time}<small>{d.part}</small></span>
-                <p>{d.text}</p>
-              </li>
-            ))}
-          </ol>
-        </section>
-
-        <section className="hp-section hp-wrap hp-who" data-reveal>
-          <p>
-            Made for the salon, the kitchen, the corner shop, the contractor's van and the estate agent's desk.
-            <span className="hp-soft"> Anyone who spends more time behind the counter than behind a computer.</span>
-          </p>
-        </section>
-
-        <section className="hp-section hp-wrap" aria-labelledby="straight">
-          <h2 id="straight" data-reveal>Straight answers.</h2>
-          <div className="hp-two">
-            <div className="hp-glass hp-list" data-reveal style={step(0)}>
-              <h3>What it does</h3>
-              <ul>{DOES.map((x) => <li key={x}>{x}</li>)}</ul>
-            </div>
-            <div className="hp-glass hp-list hp-list-wont" data-reveal style={step(1)}>
-              <h3>What it won't do</h3>
-              <ul>{WONT.map((x) => <li key={x}>{x}</li>)}</ul>
+            </h1>
+            <p className="hp-lead hp-in" style={v({ "--d": "0.7s" })}>Amicable answers your customers, tracks your paperwork and plans your day.</p>
+            <div className="hp-actions hp-in" style={v({ "--d": "0.85s" })}>
+              <Link className="hp-btn" to={start.to}>{start.label} <Icon name="ArrowRight" size={16} /></Link>
+              {demos.length > 0 && <a className="hp-btn hp-btn-ghost" href="#try">Try a demo</a>}
             </div>
           </div>
-          <p className="hp-small" data-reveal>Setting up takes about two minutes. You pick which parts to switch on, and you can switch them off again whenever you like.</p>
+        </section>
+
+        <section className="hp-wrap hp-cells" onMouseMove={spotlight} aria-label="What Amicable does">
+          <article className="hp-cell" data-reveal style={v({ "--i": 0 })}>
+            <div className="hp-mini hp-mini-chat" aria-hidden="true">
+              <span className="hp-bb them" /><span className="hp-bb us" /><span className="hp-bb them short" />
+            </div>
+            <h2>Answers customers</h2>
+            <p>Website chat and phone, day and night.</p>
+          </article>
+          <article className="hp-cell" data-reveal style={v({ "--i": 1 })}>
+            <div className="hp-mini hp-mini-doc" aria-hidden="true">
+              <span /><span /><span /><span className="short" /><i className="scan" />
+            </div>
+            <h2>Handles paperwork</h2>
+            <p>Summaries, and reminders before things expire.</p>
+          </article>
+          <article className="hp-cell" data-reveal style={v({ "--i": 2 })}>
+            <div className="hp-mini hp-mini-list" aria-hidden="true">
+              <span style={v({ "--t": "0s" })} /><span style={v({ "--t": "0.8s" })} /><span style={v({ "--t": "1.6s" })} />
+            </div>
+            <h2>Plans your day</h2>
+            <p>A short list every morning.</p>
+          </article>
         </section>
 
         {demos.length > 0 && (
-          <section className="hp-section hp-wrap" id="try" aria-labelledby="try-h">
-            <h2 id="try-h" data-reveal>Have a look around.</h2>
-            <p className="hp-hand hp-aside" data-reveal>pretend shops, made-up details. poke at anything!</p>
+          <section className="hp-wrap hp-try" id="try" aria-labelledby="try-h">
+            <div data-reveal>
+              <h2 id="try-h">Try it live.</h2>
+              <p className="hp-muted">Demo shops, made-up details.</p>
+            </div>
             <div className="hp-demos">
               {demos.map((d, i) => (
-                <article className="hp-glass hp-demo" key={d.slug} data-reveal style={step(i)}>
-                  <h3>{d.name}</h3>
-                  {d.description && <p>{d.description}</p>}
-                  <div className="hp-demo-links">
-                    <Link to={`/b/${d.slug}`}>Visit and chat</Link>
-                    {d.features.ordering && <Link to={`/b/${d.slug}/order`}>Place an order</Link>}
-                    {d.features.phone && <Link to={`/b/${d.slug}/call`}>Give them a call</Link>}
-                  </div>
-                </article>
+                <Link key={d.slug} className="hp-demo" to={`/b/${d.slug}`} data-reveal style={v({ "--i": i })}>
+                  <span>
+                    <b>{d.name}</b>
+                    <small>{[d.features.chat && "Chat", d.features.ordering && "Order", d.features.phone && "Call"].filter(Boolean).join(" · ")}</small>
+                  </span>
+                  <Icon name="ArrowRight" size={18} />
+                </Link>
               ))}
             </div>
           </section>
         )}
 
-        <section className="hp-section hp-wrap">
-          <div className="hp-glass hp-letter" data-reveal>
-            <span className="hp-tape" />
-            <p>
-              We built Amicable at the Gaicom Hackathon 2026 for people who run small places and never have enough hours in the day.
-              We wanted something you could set up over a cup of coffee, with no manual and no jargon. If it isn't saving you time, it isn't doing its job.
-            </p>
-            <p className="hp-hand hp-sign">Team Red Stormz</p>
-            <Link className="hp-btn hp-btn-go" to={start.to}>{start.label}<span className="hp-btn-arrow" aria-hidden="true">→</span></Link>
-          </div>
+        <section className="hp-wrap hp-end" data-reveal>
+          <h2>Ready when you are.</h2>
+          <Link className="hp-btn" to={start.to}>{start.label} <Icon name="ArrowRight" size={16} /></Link>
         </section>
       </main>
 
-      <footer className="hp-foot hp-wrap">
-        <BrandRow height={20} />
-        <span>Gaicom Hackathon 2026 · Team Red Stormz</span>
+      <footer className="hp-wrap hp-foot">
+        <BrandRow height={18} />
+        <span>© 2026 Amicable</span>
       </footer>
     </div>
   );
