@@ -115,21 +115,69 @@ export const PAGES: Record<string, { path: string; label: string; needs: string[
 const TTL = 2 * 60 * 60 * 1000;
 const obj = (properties: Record<string, unknown>) => ({ type: "object" as const, additionalProperties: false, required: Object.keys(properties), properties });
 
+/**
+ * What another server instance needs to continue a conversation (serverless hosting keeps no
+ * memory between instances): the recent turns, an action waiting for a yes, an open offer.
+ * Signed, so the page can carry it but not change it.
+ */
+interface Carry { u: string; b: string; e: number; h: { r: "u" | "a"; c: string }[]; p: AssistantSession["pending"]; o: AssistantSession["offer"] }
+const PROCESS_SECRET = crypto.randomBytes(32).toString("hex");
+const carrySign = (payload: string) => {
+  const env = process.env.SESSION_SECRET?.trim();
+  return crypto.createHmac("sha256", env && env.length >= 16 ? `amicable-carry|${env}` : PROCESS_SECRET).update(payload).digest("base64url");
+};
+
 export class Assistant {
   private sessions = new Map<string, AssistantSession>();
 
   constructor(private s: Services) {}
 
-  private session(id: string | null, userId: string, bid: string): AssistantSession {
+  private session(id: string | null, userId: string, bid: string, carry: string | null = null): AssistantSession {
     const now = this.s.clock();
     for (const [k, v] of this.sessions) if (now - v.lastActivity > TTL) this.sessions.delete(k);
     if (id) {
       const found = this.sessions.get(id);
       if (found && found.userId === userId && found.bid === bid) return found;
     }
-    const s: AssistantSession = { id: crypto.randomUUID(), userId, bid, messages: [], turns: [], pending: null, turn: 0, lastUserText: "", prevReply: "", offer: null, busy: false, lastActivity: now };
+    // Not on this instance: pick the conversation up from the snapshot the page sent back.
+    const c = carry ? this.readCarry(carry, userId, bid) : null;
+    const sid = c && id && /^[0-9a-f-]{36}$/i.test(id) && !this.sessions.has(id) ? id : crypto.randomUUID();
+    const messages: MessageParam[] = c ? c.h.map((t) => ({ role: t.r === "u" ? ("user" as const) : ("assistant" as const), content: t.c })) : [];
+    const prevReply = c ? ([...c.h].reverse().find((t) => t.r === "a")?.c ?? "") : "";
+    const s: AssistantSession = { id: sid, userId, bid, messages, turns: [], pending: c?.p ? { ...c.p, turn: 0 } : null, turn: 0, lastUserText: "", prevReply, offer: c?.o ?? null, busy: false, lastActivity: now };
+    if (c) console.info(`[assistant] picked up session ${sid.slice(0, 8)} from the page (${c.h.length} turns${c.p ? ", waiting on a yes" : ""})`);
     this.sessions.set(s.id, s);
     return s;
+  }
+
+  /** The signed snapshot the page keeps and sends with its next message. */
+  private carryOf(s: AssistantSession): string {
+    const h: Carry["h"] = [];
+    for (const m of s.messages) {
+      const r = m.role === "user" ? "u" : "a";
+      const c = typeof m.content === "string" ? m.content : r === "a" ? textOf(m.content as ContentBlock[]) : "";
+      if (!c.trim()) continue;
+      const last = h[h.length - 1];
+      if (last && last.r === r) last.c = `${last.c}\n${c}`.slice(-1200);
+      else h.push({ r, c: c.slice(0, 1200) });
+    }
+    const carry: Carry = { u: s.userId, b: s.bid, e: this.s.clock() + TTL, h: h.slice(-20), p: s.pending, o: s.offer };
+    const payload = Buffer.from(JSON.stringify(carry)).toString("base64url");
+    return `${payload}.${carrySign(payload)}`;
+  }
+
+  private readCarry(token: string, userId: string, bid: string): Carry | null {
+    const [payload, sig] = token.split(".");
+    if (!payload || !sig) return null;
+    const want = Buffer.from(carrySign(payload));
+    const got = Buffer.from(sig);
+    if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) return null;
+    try {
+      const c = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Carry;
+      return c.u === userId && c.b === bid && c.e > this.s.clock() && Array.isArray(c.h) ? c : null;
+    } catch {
+      return null;
+    }
   }
 
   private on(bid: string, toolId: string) {
@@ -334,8 +382,8 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
    * A short spoken greeting for the start of a voice session, built only from live numbers
    * (no model call, so it's instant and can't invent anything). It joins the session history.
    */
-  greet(userId: string, userName: string, bid: string, sessionId: string | null): { sessionId: string; reply: string } {
-    const s = this.session(sessionId, userId, bid);
+  greet(userId: string, userName: string, bid: string, sessionId: string | null, carry: string | null = null): { sessionId: string; reply: string; carry: string } {
+    const s = this.session(sessionId, userId, bid, carry);
     const first = getPrefs(this.s.db, bid).callMe || userName.split(/\s+/)[0] || userName;
     const d = buildDashboard(this.s, bid, userName);
     const bits: string[] = [];
@@ -356,14 +404,20 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     const reply = `Hey ${first}. ${list ? `So right now you've got ${list}.` : "Pretty quiet right now, nothing urgent."} ${habit ? habit.text : "What do you want to start with?"}`;
     s.messages.push({ role: "assistant", content: reply });
     s.lastActivity = this.s.clock();
-    return { sessionId: s.id, reply };
+    return { sessionId: s.id, reply, carry: this.carryOf(s) };
   }
 
-  async chat(userId: string, userName: string, bid: string, sessionId: string | null, text: string, mode: ChatMode = "text"): Promise<{ sessionId: string; reply: string; actions: AssistantAction[] }> {
+  /** `carry` is the snapshot from the previous reply, so any server instance can continue the conversation. */
+  async chat(userId: string, userName: string, bid: string, sessionId: string | null, text: string, mode: ChatMode = "text", carry: string | null = null): Promise<{ sessionId: string; reply: string; actions: AssistantAction[]; carry: string }> {
     if (!this.s.ai.available) throw new AIUnavailableError();
+    const s = this.session(sessionId, userId, bid, carry);
+    const out = await this.converse(s, userId, userName, bid, text, mode);
+    return { ...out, carry: this.carryOf(s) };
+  }
+
+  private async converse(s: AssistantSession, userId: string, userName: string, bid: string, text: string, mode: ChatMode): Promise<{ sessionId: string; reply: string; actions: AssistantAction[] }> {
     let msg = String(text ?? "").trim().slice(0, 4000);
     if (!msg) throw new PlatformError(400, "Type a message first.");
-    const s = this.session(sessionId, userId, bid);
     this.s.learning.checkIn(bid, userId, this.s.platform.getBusiness(bid).timezone);
     // Answer to a learned suggestion: yes runs it, no is remembered (twice = never again).
     if (s.offer && !s.busy) {

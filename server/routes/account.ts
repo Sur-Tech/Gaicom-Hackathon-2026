@@ -258,8 +258,9 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
   app.post("/api/b/:bid/assistant", async (req) => {
     aiLimit(req, "assistant");
     const c = ctx(req);
-    const body = parse(z.object({ sessionId: z.string().max(80).nullish(), text: z.string().min(1).max(4000), mode: z.enum(["text", "voice"]).optional() }), req.body);
-    return assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "text");
+    // carry: the signed snapshot from the last reply, so another server instance can continue the conversation.
+    const body = parse(z.object({ sessionId: z.string().max(80).nullish(), text: z.string().min(1).max(4000), mode: z.enum(["text", "voice"]).optional(), carry: z.string().max(120_000).nullish() }), req.body);
+    return assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "text", body.carry ?? null);
   });
 
   // Undo something Amicable just did (task, booking, menu toggle, expense, memory note).
@@ -273,8 +274,8 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
   app.post("/api/b/:bid/assistant/greeting", async (req) => {
     aiLimit(req, "assistant");
     const c = ctx(req);
-    const body = parse(z.object({ sessionId: z.string().max(80).nullish() }), req.body ?? {});
-    return assistant.greet(c.user.id, c.user.name, c.business.id, body.sessionId ?? null);
+    const body = parse(z.object({ sessionId: z.string().max(80).nullish(), carry: z.string().max(120_000).nullish() }), req.body ?? {});
+    return assistant.greet(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.carry ?? null);
   });
 
   // ---------- Amicable's voice and personality ----------

@@ -5268,7 +5268,11 @@ ${transcript}
 ${who}: ${text}` : `${who}: ${text}`;
     s.messages.push({ role: "user", content: userContent });
     try {
-      const reply = await this.runModel(s, b, caps);
+      let reply = await this.runModel(s, b, caps);
+      if (s.placed && !before.placed && !reply.includes(String(s.placed.number))) {
+        const name = s.draft?.customerName ?? s.customerName;
+        reply = `You're all set${name ? `, ${name}` : ""}. Your order number is ${s.placed.number} and it'll be ready around ${s.placed.readyClock}.${s.ended ? s.channel === "phone" ? " Thanks for calling, goodbye!" : " Thanks!" : " Anything else?"}`;
+      }
       ws.addMessage(s.conversationId, "assistant", reply);
       if (s.ended) this.finish(s);
       return { reply, state: this.state(s) };
@@ -5794,22 +5798,61 @@ var PAGES = {
 };
 var TTL = 2 * 60 * 60 * 1e3;
 var obj = (properties) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
+var PROCESS_SECRET = crypto9.randomBytes(32).toString("hex");
+var carrySign = (payload) => {
+  const env = process.env.SESSION_SECRET?.trim();
+  return crypto9.createHmac("sha256", env && env.length >= 16 ? `amicable-carry|${env}` : PROCESS_SECRET).update(payload).digest("base64url");
+};
 var Assistant = class {
   constructor(s) {
     this.s = s;
   }
   s;
   sessions = /* @__PURE__ */ new Map();
-  session(id2, userId, bid) {
+  session(id2, userId, bid, carry = null) {
     const now = this.s.clock();
     for (const [k, v] of this.sessions) if (now - v.lastActivity > TTL) this.sessions.delete(k);
     if (id2) {
       const found = this.sessions.get(id2);
       if (found && found.userId === userId && found.bid === bid) return found;
     }
-    const s = { id: crypto9.randomUUID(), userId, bid, messages: [], turns: [], pending: null, turn: 0, lastUserText: "", prevReply: "", offer: null, busy: false, lastActivity: now };
+    const c = carry ? this.readCarry(carry, userId, bid) : null;
+    const sid = c && id2 && /^[0-9a-f-]{36}$/i.test(id2) && !this.sessions.has(id2) ? id2 : crypto9.randomUUID();
+    const messages = c ? c.h.map((t) => ({ role: t.r === "u" ? "user" : "assistant", content: t.c })) : [];
+    const prevReply = c ? [...c.h].reverse().find((t) => t.r === "a")?.c ?? "" : "";
+    const s = { id: sid, userId, bid, messages, turns: [], pending: c?.p ? { ...c.p, turn: 0 } : null, turn: 0, lastUserText: "", prevReply, offer: c?.o ?? null, busy: false, lastActivity: now };
+    if (c) console.info(`[assistant] picked up session ${sid.slice(0, 8)} from the page (${c.h.length} turns${c.p ? ", waiting on a yes" : ""})`);
     this.sessions.set(s.id, s);
     return s;
+  }
+  /** The signed snapshot the page keeps and sends with its next message. */
+  carryOf(s) {
+    const h = [];
+    for (const m of s.messages) {
+      const r = m.role === "user" ? "u" : "a";
+      const c = typeof m.content === "string" ? m.content : r === "a" ? textOf(m.content) : "";
+      if (!c.trim()) continue;
+      const last = h[h.length - 1];
+      if (last && last.r === r) last.c = `${last.c}
+${c}`.slice(-1200);
+      else h.push({ r, c: c.slice(0, 1200) });
+    }
+    const carry = { u: s.userId, b: s.bid, e: this.s.clock() + TTL, h: h.slice(-20), p: s.pending, o: s.offer };
+    const payload = Buffer.from(JSON.stringify(carry)).toString("base64url");
+    return `${payload}.${carrySign(payload)}`;
+  }
+  readCarry(token, userId, bid) {
+    const [payload, sig] = token.split(".");
+    if (!payload || !sig) return null;
+    const want = Buffer.from(carrySign(payload));
+    const got = Buffer.from(sig);
+    if (want.length !== got.length || !crypto9.timingSafeEqual(want, got)) return null;
+    try {
+      const c = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+      return c.u === userId && c.b === bid && c.e > this.s.clock() && Array.isArray(c.h) ? c : null;
+    } catch {
+      return null;
+    }
   }
   on(bid, toolId) {
     return this.s.platform.isEnabled(bid, toolId);
@@ -6032,8 +6075,8 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
    * A short spoken greeting for the start of a voice session, built only from live numbers
    * (no model call, so it's instant and can't invent anything). It joins the session history.
    */
-  greet(userId, userName, bid, sessionId) {
-    const s = this.session(sessionId, userId, bid);
+  greet(userId, userName, bid, sessionId, carry = null) {
+    const s = this.session(sessionId, userId, bid, carry);
     const first = getPrefs(this.s.db, bid).callMe || userName.split(/\s+/)[0] || userName;
     const d = buildDashboard(this.s, bid, userName);
     const bits = [];
@@ -6053,13 +6096,18 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     const reply = `Hey ${first}. ${list ? `So right now you've got ${list}.` : "Pretty quiet right now, nothing urgent."} ${habit ? habit.text : "What do you want to start with?"}`;
     s.messages.push({ role: "assistant", content: reply });
     s.lastActivity = this.s.clock();
-    return { sessionId: s.id, reply };
+    return { sessionId: s.id, reply, carry: this.carryOf(s) };
   }
-  async chat(userId, userName, bid, sessionId, text, mode = "text") {
+  /** `carry` is the snapshot from the previous reply, so any server instance can continue the conversation. */
+  async chat(userId, userName, bid, sessionId, text, mode = "text", carry = null) {
     if (!this.s.ai.available) throw new AIUnavailableError();
+    const s = this.session(sessionId, userId, bid, carry);
+    const out = await this.converse(s, userId, userName, bid, text, mode);
+    return { ...out, carry: this.carryOf(s) };
+  }
+  async converse(s, userId, userName, bid, text, mode) {
     let msg = String(text ?? "").trim().slice(0, 4e3);
     if (!msg) throw new PlatformError(400, "Type a message first.");
-    const s = this.session(sessionId, userId, bid);
     this.s.learning.checkIn(bid, userId, this.s.platform.getBusiness(bid).timezone);
     if (s.offer && !s.busy) {
       const offer = s.offer;
@@ -7168,8 +7216,8 @@ function accountRoutes(app, s, assistant, opts) {
   app.post("/api/b/:bid/assistant", async (req) => {
     aiLimit(req, "assistant");
     const c = ctx(req);
-    const body = parse(z2.object({ sessionId: z2.string().max(80).nullish(), text: z2.string().min(1).max(4e3), mode: z2.enum(["text", "voice"]).optional() }), req.body);
-    return assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "text");
+    const body = parse(z2.object({ sessionId: z2.string().max(80).nullish(), text: z2.string().min(1).max(4e3), mode: z2.enum(["text", "voice"]).optional(), carry: z2.string().max(12e4).nullish() }), req.body);
+    return assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "text", body.carry ?? null);
   });
   app.post("/api/b/:bid/amicable/undo", async (req) => {
     const c = ctx(req);
@@ -7179,8 +7227,8 @@ function accountRoutes(app, s, assistant, opts) {
   app.post("/api/b/:bid/assistant/greeting", async (req) => {
     aiLimit(req, "assistant");
     const c = ctx(req);
-    const body = parse(z2.object({ sessionId: z2.string().max(80).nullish() }), req.body ?? {});
-    return assistant.greet(c.user.id, c.user.name, c.business.id, body.sessionId ?? null);
+    const body = parse(z2.object({ sessionId: z2.string().max(80).nullish(), carry: z2.string().max(12e4).nullish() }), req.body ?? {});
+    return assistant.greet(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.carry ?? null);
   });
   const ttsLimit = limiter(90, 6e4);
   const cloneLimit = limiter(5, 60 * 6e4);

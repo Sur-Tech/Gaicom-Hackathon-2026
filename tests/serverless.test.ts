@@ -27,6 +27,46 @@ describe("a call or chat continues on another instance", () => {
   });
 });
 
+describe("the owner's Amicable conversation continues on another instance", () => {
+  const order = { name: "take_order", input: { customer_name: "John", phone: null, items: [{ item: "pepperonis", size: "large", quantity: 2 }], notes: null } };
+
+  it("a yes that reaches a different instance places the order it confirms, using the snapshot the page sent back", async () => {
+    process.env.SESSION_SECRET = "test-secret-0123456789abcdef";
+    const { Assistant } = await import("../server/ai/assistant");
+    const { scriptedClient, text, toolUse, lastToolResults } = await import("./helpers");
+    const m = scriptedClient((req) => (lastToolResults(req.messages) ? text("Done.") : toolUse(order)));
+    const env = await makeEnv({ client: m.client });
+    const r = await restaurant(env.s, "Slice Spot");
+    const first = await new Assistant(env.s).chat(r.user.id, "Sam", r.business.id, null, "Take an order for 2 large pepperonis for John", "voice");
+    expect(first.reply).toMatch(/Should I send it to the kitchen\?$/);
+    const other = new Assistant(env.s); // never saw this conversation
+    const yes = await other.chat(r.user.id, "Sam", r.business.id, first.sessionId, "yes", "voice", first.carry);
+    expect(yes.reply).toMatch(/^Done\. Order \d+ for John is in the kitchen, ready around /);
+    expect(yes.sessionId).toBe(first.sessionId);
+    expect(env.s.db.prepare("SELECT COUNT(*) AS n FROM orders").get()).toEqual({ n: 1 });
+  });
+
+  it("a changed snapshot, or someone else's, is ignored: nothing runs without a fresh yes", async () => {
+    process.env.SESSION_SECRET = "test-secret-0123456789abcdef";
+    const { Assistant } = await import("../server/ai/assistant");
+    const { scriptedClient, text, toolUse, lastToolResults } = await import("./helpers");
+    const m = scriptedClient((req) => (lastToolResults(req.messages) ? text("Done.") : toolUse(order)));
+    const env = await makeEnv({ client: m.client });
+    const r = await restaurant(env.s, "Slice Spot");
+    const first = await new Assistant(env.s).chat(r.user.id, "Sam", r.business.id, null, "Take an order for 2 large pepperonis for John", "voice");
+    const [payload, sig] = first.carry.split(".");
+    const changed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    changed.p.input.items[0].quantity = 20;
+    const tampered = `${Buffer.from(JSON.stringify(changed)).toString("base64url")}.${sig}`;
+    const again = await new Assistant(env.s).chat(r.user.id, "Sam", r.business.id, first.sessionId, "yes", "voice", tampered);
+    expect(again.reply).toMatch(/Should I send it to the kitchen\?$/);
+    const r2 = await restaurant(env.s, "Other Spot");
+    const stranger = await new Assistant(env.s).chat(r2.user.id, "Kim", r2.business.id, first.sessionId, "yes", "voice", first.carry);
+    expect(stranger.reply).toMatch(/Should I send it to the kitchen\?$/);
+    expect(env.s.db.prepare("SELECT COUNT(*) AS n FROM orders").get()).toEqual({ n: 0 });
+  });
+});
+
 describe("signed session cookies (SESSION_SECRET)", () => {
   it("any instance with the same secret and user accepts the cookie; tampering or expiry is refused", async () => {
     process.env.SESSION_SECRET = "test-secret-0123456789abcdef";

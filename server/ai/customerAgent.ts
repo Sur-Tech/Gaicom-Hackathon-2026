@@ -464,7 +464,12 @@ ${menuForPrompt(caps.ordering)}`);
     s.messages.push({ role: "user", content: userContent });
 
     try {
-      const reply = await this.runModel(s, b, caps);
+      let reply = await this.runModel(s, b, caps);
+      // A newly placed order is always confirmed with its number, whatever words the model chose.
+      if (s.placed && !before.placed && !reply.includes(String(s.placed.number))) {
+        const name = s.draft?.customerName ?? s.customerName;
+        reply = `You're all set${name ? `, ${name}` : ""}. Your order number is ${s.placed.number} and it'll be ready around ${s.placed.readyClock}.${s.ended ? (s.channel === "phone" ? " Thanks for calling, goodbye!" : " Thanks!") : " Anything else?"}`;
+      }
       ws.addMessage(s.conversationId, "assistant", reply);
       if (s.ended) this.finish(s);
       return { reply, state: this.state(s) };

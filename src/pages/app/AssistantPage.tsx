@@ -19,6 +19,8 @@ export default function AssistantPage() {
   const { b, business, on, aiAvailable } = useBiz();
   const [turns, setTurns] = useState<Turn[]>(() => JSON.parse(sessionStorage.getItem(KEY(business.id)) ?? "null")?.turns ?? []);
   const [sessionId, setSessionId] = useState<string | null>(() => JSON.parse(sessionStorage.getItem(KEY(business.id)) ?? "null")?.sessionId ?? null);
+  // The server's signed snapshot of this conversation, sent back each time so any server instance can continue it.
+  const [carry, setCarry] = useState<string | null>(() => JSON.parse(sessionStorage.getItem(KEY(business.id)) ?? "null")?.carry ?? null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
@@ -53,9 +55,9 @@ export default function AssistantPage() {
   const toggleMem = () => setShowMem((v) => { localStorage.setItem("amicable.memoryPanel", v ? "off" : "on"); return !v; });
 
   useEffect(() => {
-    sessionStorage.setItem(KEY(business.id), JSON.stringify({ turns: turns.slice(-40), sessionId }));
+    try { sessionStorage.setItem(KEY(business.id), JSON.stringify({ turns: turns.slice(-40), sessionId, carry })); } catch { /* storage full */ }
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: "smooth" });
-  }, [turns, sessionId, business.id]);
+  }, [turns, sessionId, carry, business.id]);
 
   const suggestions = [
     "What needs my attention today?",
@@ -87,8 +89,9 @@ export default function AssistantPage() {
     setText("");
     setBusy(true);
     try {
-      const r = await api<{ sessionId: string; reply: string; actions: Action[] }>(b("/assistant"), { body: { sessionId, text: msg, mode: "text" } });
+      const r = await api<{ sessionId: string; reply: string; actions: Action[]; carry?: string }>(b("/assistant"), { body: { sessionId, text: msg, mode: "text", carry } });
       setSessionId(r.sessionId);
+      if (r.carry) setCarry(r.carry);
       setTurns((t) => [...t, { role: "ai", text: r.reply, actions: r.actions }]);
       voice.replied(r.reply);
       // "Show me the kitchen": go there now (after a moment, so the reply can be read or heard).

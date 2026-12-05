@@ -16,7 +16,7 @@ import { notify } from "../notify";
 import { SmartChips } from "./SmartChips";
 
 interface Action { kind: string; label: string; link?: string; undo?: { kind: string; id: string; available?: boolean } }
-interface Reply { sessionId: string; reply: string; actions?: Action[] }
+interface Reply { sessionId: string; reply: string; actions?: Action[]; carry?: string }
 interface Toast { id: number; text: string; undo?: Action["undo"] }
 /** The command bar (Ctrl+K) asks Amicable through these events. */
 export const ASK_EVENT = "amicable:ask";
@@ -108,16 +108,21 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
   const [hint, setHint] = useState(() => typeof localStorage !== "undefined" && !localStorage.getItem(HINT_KEY));
   const seen = () => { setHint(false); localStorage.setItem(HINT_KEY, "1"); };
   const [chipKey, setChipKey] = useState(0);
-  const keep = (id: string) => {
+  // The server's signed snapshot of this conversation: sent back each time, so any server instance can continue it.
+  const carry = useRef<string | null>(sessionStorage.getItem(`${key}.carry`));
+  const keep = (id: string, c?: string) => {
     sid.current = id;
     sessionStorage.setItem(key, id);
+    if (!c) return;
+    carry.current = c;
+    try { sessionStorage.setItem(`${key}.carry`, c); } catch { /* storage full: the in-memory copy still works */ }
   };
 
   const ask = async (text: string) => {
     let r: Reply;
     const started = Date.now();
     try {
-      r = await api<Reply>(b("/assistant"), { body: { sessionId: sid.current, text, mode: "voice" } });
+      r = await api<Reply>(b("/assistant"), { body: { sessionId: sid.current, text, mode: "voice", carry: carry.current } });
       // A long task finished while the owner looked elsewhere: tell them.
       if (Date.now() - started > 8000 && document.hidden) notify("amicable", "Amicable is done", r.reply.split("```")[0].slice(0, 140));
     } catch (e) {
@@ -127,7 +132,7 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
       if (/still working/i.test(m)) return null;
       throw e;
     }
-    keep(r.sessionId);
+    keep(r.sessionId, r.carry);
     for (const a of r.actions ?? []) {
       if (a.kind === "navigate" && a.link) {
         nav(a.link);
@@ -166,8 +171,8 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
   }, [soundOk]);
 
   const greet = async () => {
-    const r = await api<Reply>(b("/assistant/greeting"), { body: { sessionId: sid.current } });
-    keep(r.sessionId);
+    const r = await api<Reply>(b("/assistant/greeting"), { body: { sessionId: sid.current, carry: carry.current } });
+    keep(r.sessionId, r.carry);
     return r.reply;
   };
 
