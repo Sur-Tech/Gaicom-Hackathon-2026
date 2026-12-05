@@ -13,6 +13,7 @@ import { writeBriefing } from "../ai/writers";
 import { looksSensitive } from "../ai/memory";
 import { GoogleAuthError, type GoogleSignIn } from "../googleAuth";
 import { MAX_PERSONA, MAX_TTS_CHARS, TTSError } from "../ai/tts";
+import { getPrefs, setPrefs } from "../ai/prefs";
 import type {} from "@fastify/multipart";
 
 const GOOGLE_COOKIE = "sd_google";
@@ -272,6 +273,18 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
   const cloneLimit = limiter(5, 60 * 60_000);
   const voiceErr = (err: unknown) => (err instanceof TTSError ? new HttpError(err.status, err.message) : err);
   app.get("/api/b/:bid/voice", async (req) => s.voice.status(ctx(req).business.id));
+  // How the owner wants Amicable to talk to them.
+  app.get("/api/b/:bid/amicable/prefs", async (req) => getPrefs(s.db, ctx(req).business.id));
+  app.put("/api/b/:bid/amicable/prefs", async (req) => {
+    requireRole(req, "manager");
+    const c = ctx(req);
+    const body = parse(z.object({
+      callMe: z.string().max(40).optional(), tone: z.enum(["friendly", "professional", "playful"]).optional(),
+      chattiness: z.enum(["brief", "normal", "detailed"]).optional(), priorities: z.string().max(500).optional(), signOff: z.string().max(200).optional(),
+    }), req.body);
+    if ([body.callMe, body.priorities, body.signOff].some((x) => x && looksSensitive(x))) throw new HttpError(400, "That looks like private information (a password, card or ID number). Leave it out.");
+    return setPrefs(s.db, c.business.id, body);
+  });
   // Weather + expected crowd. A weather outage still returns the crowd (from past orders).
   app.get("/api/b/:bid/forecast", async (req) => {
     const bid = ctx(req).business.id;

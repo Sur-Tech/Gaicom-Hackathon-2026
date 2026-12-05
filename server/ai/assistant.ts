@@ -19,6 +19,7 @@ import type { Menu } from "../../shared/menu";
 import type { OrderStatus } from "../../shared/types";
 import { looksSensitive } from "./memory";
 import type { BusinessProfile } from "../../shared/platformTypes";
+import { getPrefs, prefsPrompt } from "./prefs";
 
 interface AssistantSession {
   id: string;
@@ -216,6 +217,21 @@ export class Assistant {
         }),
       });
     }
+    if (this.on(bid, "invoices") || this.on(bid, "expenses")) {
+      t.push({ name: "finance_summary", strict: true, description: "Money snapshot: outstanding and overdue invoices (number, customer, total, due) and expenses in the last 30 days by category.", input_schema: obj({}) });
+    }
+    if (this.on(bid, "invoices")) {
+      t.push({ name: "set_invoice_status", strict: true, description: "Mark an invoice (by number like INV-0003) as sent, paid or void. Voiding needs the owner's yes first.", input_schema: obj({ number: { type: "string" }, status: { type: "string", enum: ["sent", "paid", "void"] } }) });
+    }
+    if (this.on(bid, "expenses")) {
+      t.push({
+        name: "add_expense", strict: true, description: "Record an expense the owner already paid (bookkeeping only, it doesn't pay anything).",
+        input_schema: obj({ amount_dollars: { type: "number" }, vendor: { type: ["string", "null"] }, description: { type: ["string", "null"] }, category: { type: "string", description: "e.g. Inventory / Cost of Goods, Rent & Utilities, Marketing & Advertising, Payroll, Other" }, date: { type: ["string", "null"], description: "YYYY-MM-DD, null = today" } }),
+      });
+    }
+    if (this.on(bid, "inbox") || this.on(bid, "web_chat") || this.on(bid, "ai_receptionist")) {
+      t.push({ name: "inbox_messages", strict: true, description: "Customer conversations: who is waiting for a reply, their last message and a summary.", input_schema: obj({}) });
+    }
     if (this.on(bid, "insights")) {
       t.push({ name: "business_insights", strict: true, description: "Recorded performance data for the last 28 days: busy/slow times, top items or services, revenue, customer counts.", input_schema: obj({}) });
     }
@@ -229,12 +245,15 @@ export class Assistant {
   private system(b: BusinessProfile, userId: string, userName: string, mode: ChatMode = "text"): string {
     const persona = this.s.voice.persona(b.id);
     const enabled = TOOLS.filter((t) => this.on(b.id, t.id)).map((t) => `${t.name} (${t.route ?? "in app"})`);
-    const first = userName.split(/\s+/)[0] || userName;
+    const prefs = getPrefs(this.s.db, b.id);
+    const first = prefs.callMe || userName.split(/\s+/)[0] || userName;
     return `You are Amicable, the AI right-hand at ${b.name}, working with ${userName} (call them ${first}). You can look at and run every part of their dashboard through tools.
 
 Personality
 - Warm, relaxed and quick-witted: the best shift manager they've ever worked with. Talk like a real coworker, not a customer-service script.
-- Skip filler like "Certainly!", "Great question", "I'd be happy to" or "As an AI". Just answer.
+- Skip filler like "Certainly!", "Great question", "I'd be happy to" or "As an AI". Never sound robotic. Just answer.
+- Remember what they've told you (the notes below) and use it naturally.
+${prefsPrompt(prefs)}
 - Use ${first}'s name now and then, not in every reply.
 - Celebrate good news in a few words ("Friday's up 18% — nice"). Stay calm and practical when something's wrong.
 - Light humor is welcome, but never joke about money trouble, complaints, mistakes or anything stressful.${persona ? `
@@ -275,7 +294,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
    */
   greet(userId: string, userName: string, bid: string, sessionId: string | null): { sessionId: string; reply: string } {
     const s = this.session(sessionId, userId, bid);
-    const first = userName.split(/\s+/)[0] || userName;
+    const first = getPrefs(this.s.db, bid).callMe || userName.split(/\s+/)[0] || userName;
     const d = buildDashboard(this.s, bid, userName);
     const bits: string[] = [];
     if (d.kitchen) {
@@ -635,6 +654,47 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
       case "get_expected_crowd": {
         const c = await this.s.weather.crowd(bid);
         return { ok: true, tip: c.tip, weather: c.weather, delivery_heavy: c.deliveryHeavy, hours: c.hours.map((h) => `${h.label}: ~${Math.round(h.expected)} orders (${h.level})`) };
+      }
+      case "finance_summary": {
+        const now = this.s.clock();
+        const open = ws.listInvoices({ kind: "invoice" }).filter((x) => x.status === "sent" || x.status === "draft");
+        const exp = ws.listExpenses(now - 30 * 86_400_000, now);
+        const byCat: Record<string, number> = {};
+        for (const e of exp) byCat[e.category] = (byCat[e.category] ?? 0) + e.amountCents;
+        return {
+          ok: true,
+          outstanding: open.map((x) => ({ number: x.number, customer: x.customerName, total: formatCents(x.totalCents), status: x.status, due: when(x.dueAt), overdue: !!x.dueAt && x.dueAt < now })),
+          outstanding_total: formatCents(open.reduce((a, x) => a + x.totalCents, 0)),
+          expenses_30_days: Object.entries(byCat).map(([k, v]) => `${k}: ${formatCents(v)}`),
+          expenses_30_days_total: formatCents(exp.reduce((a, e) => a + e.amountCents, 0)),
+        };
+      }
+      case "set_invoice_status": {
+        const i = input as { number: string; status: "sent" | "paid" | "void" };
+        const n = i.number.toLowerCase();
+        const inv = ws.listInvoices().find((x) => x.number.toLowerCase() === n || (/\d/.test(n) && x.number.replace(/\D/g, "").replace(/^0+/, "") === n.replace(/\D/g, "").replace(/^0+/, "")));
+        if (!inv) return { ok: false, error: `No invoice ${i.number}.` };
+        if (i.status === "void") {
+          const gate = this.needsYes(sess, name, input, `${inv.id}:void`, `Void ${inv.number} for ${inv.customerName} (${formatCents(inv.totalCents)})?`, [inv.number, inv.customerName]);
+          if (gate) return gate;
+        }
+        const done = ws.setInvoiceStatus(inv.id, i.status);
+        this.s.platform.logActivity(bid, actor, "invoice", `${done.number} marked ${i.status}`, `/app/finance/${done.id}`);
+        actions.push({ kind: "invoice", label: `${done.number} → ${i.status}`, link: `/app/finance/${done.id}` });
+        return { ok: true, invoice: done.number, now: i.status };
+      }
+      case "add_expense": {
+        const i = input as { amount_dollars: number; vendor: string | null; description: string | null; category: string; date: string | null };
+        if (!(i.amount_dollars > 0)) return { ok: false, error: "The amount must be more than zero." };
+        const spentAt = i.date && /^\d{4}-\d{2}-\d{2}$/.test(i.date) ? zonedToEpoch(i.date, "12:00", tz) : this.s.clock();
+        const e = ws.createExpense({ spentAt, amountCents: Math.round(i.amount_dollars * 100), vendor: i.vendor, description: i.description, category: i.category || "Other" });
+        this.s.platform.logActivity(bid, actor, "expense", `Recorded ${formatCents(e.amountCents)} expense${e.vendor ? ` (${e.vendor})` : ""}`, "/app/finance");
+        actions.push({ kind: "invoice", label: `Expense ${formatCents(e.amountCents)}`, link: "/app/finance" });
+        return { ok: true, recorded: formatCents(e.amountCents), category: e.category };
+      }
+      case "inbox_messages": {
+        const list = ws.listConversations({ limit: 15 });
+        return { ok: true, conversations: list.map((c) => ({ customer: c.customerName ?? "unknown", channel: c.channel, status: c.status, summary: c.summary, last_message: c.lastMessage?.slice(0, 200) ?? null, when: when(c.updatedAt) })) };
       }
       case "business_insights":
         return { ok: true, facts: insightFacts(buildInsights(this.s, bid)) };

@@ -7,6 +7,7 @@ import { Badge, Card, ErrorNote, Field, Icon, Note, PageHeader, Spinner, useActi
 import { BUSINESS_CATEGORIES, BUSINESS_SIZES, ROLES, TIMEZONES, WEEKDAYS, type Hours, type Role } from "../../../shared/platform";
 import type { BusinessProfile } from "../../../shared/platformTypes";
 import { VoiceSettings } from "../../components/AmicableVoice";
+import { AmicablePrefsForm } from "../../components/AmicablePrefs";
 
 const DAY: Record<string, string> = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday" };
 
@@ -139,6 +140,9 @@ export default function SettingsPage() {
         <ProfileForm />
         <div className="stack">
           <Team />
+          <Card title="Amicable">
+            <AmicablePrefsForm />
+          </Card>
           <Card title="Amicable's voice">
             <VoiceSettings />
           </Card>

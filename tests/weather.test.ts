@@ -58,3 +58,21 @@ describe("weather and expected crowd", () => {
     expect(weatherKind(0, 70)).toBe("nice");
   });
 });
+
+describe("Amicable personalization", () => {
+  it("saves the owner's preferences and puts them in the prompt", async () => {
+    const { scriptedClient, text } = await import("./helpers");
+    const m = scriptedClient(() => text("Sure thing, Chef."));
+    const env = await makeEnv({ client: m.client });
+    const o = await register(env.app, { email: "p@x.example", business: BIZ });
+    const put = await env.app.inject({ method: "PUT", url: `/api/b/${o.bid}/amicable/prefs`, cookies: o.cookies, payload: { callMe: "Chef", tone: "playful", chattiness: "brief", priorities: "keep food cost under 30%", signOff: "Cheers, Sam" } });
+    expect(put.statusCode).toBe(200);
+    expect(put.json()).toMatchObject({ callMe: "Chef", tone: "playful" });
+    await env.app.inject({ method: "POST", url: `/api/b/${o.bid}/assistant`, cookies: o.cookies, payload: { text: "hi" } });
+    const sys = String(m.calls[0].system);
+    expect(sys).toMatch(/call them Chef/);
+    expect(sys).toMatch(/Playful/);
+    expect(sys).toMatch(/food cost under 30%/);
+    expect(sys).toMatch(/Cheers, Sam/);
+  });
+});
