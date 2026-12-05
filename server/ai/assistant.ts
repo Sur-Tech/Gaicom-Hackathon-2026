@@ -188,7 +188,7 @@ export class Assistant {
         },
         {
           name: "take_order", strict: true,
-          description: "Take a pickup order for a customer the owner names (e.g. 'take an order for 2 large pepperonis for John'). Call it straight away with the items as the menu names them: it prices them, reads the order back and places it only after the owner says yes.",
+          description: "Take a pickup order for a customer the owner names (e.g. 'take an order for 2 large pepperonis for John'). Call it straight away with the items as the menu names them (phone is optional: pass null and never ask for it): it prices them, reads the order back and places it only after the owner says yes.",
           input_schema: obj({
             customer_name: { type: "string" },
             phone: { type: ["string", "null"] },
