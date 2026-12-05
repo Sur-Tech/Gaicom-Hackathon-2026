@@ -4970,7 +4970,7 @@ Taking orders (pickup only, paid at pickup)
 - For each item you need the item and quantity, plus a size when the item has sizes; crust is hand-tossed unless they ask. Call update_order with the complete current order every time it changes; it validates items and returns real prices.
 - Only offer what's on the menu below. ${voice ? "Get a first name for the order; caller ID gives you their number." : "Get a first name and a phone number for the order (pass it as customer_phone) so the kitchen can reach them."}
 - Wait times come only from get_wait_time; never estimate one yourself.
-- When complete, read back the items, the total with tax and the ready time, and ask if that's correct. Call place_order only after a clear yes, passing the latest draft_version. Never say it's placed until place_order returns ok; then give the order number and ready time.
+- When complete, read back the items, the total with tax and the ready time, and ask if that's correct. Call place_order only after a clear yes, passing the latest draft_version. Never say it's placed until place_order returns ok; then give the order number and ready time. Write the order number in digits exactly as place_order returns it (e.g. "order 423"), never in words.
 
 MENU
 ${menuForPrompt(caps.ordering)}`);
