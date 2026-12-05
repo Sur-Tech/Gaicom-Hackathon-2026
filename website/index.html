@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BizAgent · run the shop, not the paperwork</title>
+    <!-- Inter font from Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="css/styles.css" />
+    <!-- Lucide icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+  </head>
+  <body>
+
+    <!--SIDEBAR-->
+    <aside class="sidebar">
+      <div class="logo">
+        <span class="logo-mark"><i></i><i></i><i></i></span>
+        BizAgent
+      </div>
+
+      <p class="sidebar-label">Business</p>
+      <select id="business-picker">
+        <option value="pizza">Tony's Pizza</option>
+        <option value="salon">Glow Hair Salon</option>
+      </select>
+
+      <p class="sidebar-label">Menu</p>
+      <nav>
+        <a href="#" class="nav-link active" data-page="command"><span class="label">Command center</span></a>
+        <a href="#" class="nav-link" data-page="orders"><span class="label">Orders</span></a>
+        <a href="#" class="nav-link" data-page="inventory"><span class="label">Inventory</span></a>
+        <a href="#" class="nav-link" data-page="bills"><span class="label">Bills</span></a>
+        <a href="#" class="nav-link" data-page="staff"><span class="label">Staff</span></a>
+        <a href="#" class="nav-link" data-page="customers"><span class="label">Customers</span></a>
+        <a href="#" class="nav-link" data-page="reports"><span class="label">Reports</span></a>
+        <a href="#" class="nav-link" data-page="compliance"><span class="label">Compliance</span></a>
+        <a href="#" class="nav-link" data-page="automations"><span class="label">Automations</span></a>
+      </nav>
+
+      <div class="ai-status">
+        <span class="pulse"></span>
+        Assistant is on
+      </div>
+    </aside>
+
+    <!--MAIN AREA-->
+    <div class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">Command center</h1>
+          <p class="subtitle"><span id="business-name">Tony's Pizza</span> · Millburn, NJ</p>
+        </div>
+
+        <div class="topbar-actions">
+          <label class="search">
+            <i data-lucide="search"></i>
+            <input type="search" placeholder="Search anything..." />
+          </label>
+          <button class="icon-btn" title="Notifications">
+            <i data-lucide="bell"></i>
+            <span class="dot"></span>
+          </button>
+          <div class="avatar" title="Owner">TP</div>
+        </div>
+      </header>
+
+      <main class="content">
+        <section id="command" class="page active">
+          <div class="card hero">
+            <h2>Good morning. Here’s today.</h2>
+            <p>3 orders are waiting. 2 things are running low: mozzarella and napkins. $412.50 to Jake’s Supply is due today.</p>
+          </div>
+
+          <div class="row">
+            <div class="card stat">
+              <div class="stat-top">Sales today <span class="stat-icon"><i data-lucide="dollar-sign"></i></span></div>
+              <h3>$1,284.00</h3>
+              <span class="trend up">+12% vs last Wednesday</span>
+            </div>
+            <div class="card stat">
+              <div class="stat-top">Orders waiting <span class="stat-icon"><i data-lucide="shopping-bag"></i></span></div>
+              <h3>3</h3>
+              <span class="trend up">Average wait 14 min</span>
+            </div>
+            <div class="card stat">
+              <div class="stat-top">Running low <span class="stat-icon"><i data-lucide="package"></i></span></div>
+              <h3>2</h3>
+              <span class="trend down">Mozzarella and napkins</span>
+            </div>
+          </div>
+
+          <div class="row">
+            <div class="card">
+              <h2>Needs your approval</h2>
+              <div class="approval">
+                <p>Reorder 20 lb mozzarella from Jake’s Supply · $86.00</p>
+                <button class="btn">Approve</button>
+                <button class="btn secondary">Reject</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2>Ask BizAgent</h2>
+              <div id="chat-box">
+                <p class="empty-chat">Ask anything about how today is going.</p>
+              </div>
+              <div class="input-row">
+                <input id="chat-input" type="text" placeholder="How much did we spend on cheese last month?" />
+                <button id="chat-send" class="btn"><i data-lucide="send"></i> Send</button>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="orders" class="page">
+          <div class="card">
+            <h2>Queue</h2>
+            <p class="hint">Top of the list goes first.</p>
+            <table>
+              <tr><th>#</th><th>Customer</th><th>Items</th><th>Channel</th><th>Status</th></tr>
+              <tr><td>1</td><td>Maria</td><td>2× Large Pepperoni</td><td>Phone</td><td><span class="badge info">Cooking</span></td></tr>
+              <tr><td>2</td><td>Dev</td><td>1× Garlic Knots</td><td>Website</td><td><span class="badge warn">New</span></td></tr>
+            </table>
+          </div>
+        </section>
+
+        <section id="inventory" class="page">
+          <div class="card">
+            <h2>Ingredients</h2>
+            <table>
+              <tr><th>Item</th><th class="num">On hand</th><th class="num">Reorder at</th><th>Status</th></tr>
+              <tr><td>Mozzarella</td><td class="num">4 lb</td><td class="num">10 lb</td><td><span class="badge bad">Low</span></td></tr>
+              <tr><td>Pizza Boxes</td><td class="num">120</td><td class="num">50</td><td><span class="badge">Stocked</span></td></tr>
+            </table>
+          </div>
+        </section>
+
+        <section id="bills" class="page">
+          <div class="card">
+            <h2>Add a bill</h2>
+            <label class="dropzone">
+              <i data-lucide="cloud-upload"></i>
+              <strong>Upload a photo or PDF of the invoice</strong>
+              <span>The assistant fills in who, how much and when. You check it.</span>
+              <input type="file" id="invoice-upload" accept="image/*,.pdf" />
+            </label>
+          </div>
+
+          <div class="card">
+            <h2>Due soon</h2>
+            <table>
+              <tr><th>From</th><th class="num">Amount</th><th>Due</th><th>Status</th></tr>
+              <tr><td>Jake's Supply</td><td class="num">$412.50</td><td>Fri, Dec 4</td><td><span class="badge bad">Due today</span></td></tr>
+              <tr><td>PSE&amp;G Electric</td><td class="num">$268.00</td><td>Sat, Dec 12</td><td><span class="badge">Unpaid</span></td></tr>
+              <tr><td>Millburn Water</td><td class="num">$74.20</td><td>Sat, Nov 28</td><td><span class="badge good">Paid</span></td></tr>
+            </table>
+          </div>
+        </section>
+        <section id="staff" class="page">
+          <div class="card">
+            <h2>This week</h2>
+            <table>
+              <tr><th>Name</th><th>Role</th><th>Mon</th><th>Tue</th><th>Wed</th><th>Thu</th><th>Fri</th></tr>
+              <tr><td>Luis</td><td>Cook</td><td>11–7</td><td>11–7</td><td>—</td><td>11–7</td><td>4–11</td></tr>
+              <tr><td>Priya</td><td>Cashier</td><td>4–10</td><td>—</td><td>4–10</td><td>4–10</td><td>4–11</td></tr>
+              <tr><td>Sam</td><td>Delivery</td><td>—</td><td>5–10</td><td>5–10</td><td>—</td><td>5–11</td></tr>
+            </table>
+          </div>
+
+          <div class="card">
+            <h2>Time off</h2>
+            <div class="approval">
+              <p>Priya asked for Sat, Dec 12 off. Sam can cover the shift.</p>
+              <button class="btn">Approve</button>
+              <button class="btn secondary">Reject</button>
+            </div>
+          </div>
+        </section>
+        <section id="customers" class="page">
+          <div class="card">
+            <h2>Customers</h2>
+            <table>
+              <tr><th>Name</th><th class="num">Orders</th><th>Last visit</th><th>Favorite</th><th></th></tr>
+              <tr><td>Maria</td><td class="num">24</td><td>Today</td><td>Large Pepperoni</td><td><span class="badge good">Regular</span></td></tr>
+              <tr><td>Dev</td><td class="num">9</td><td>Mon, Nov 30</td><td>Garlic Knots</td><td></td></tr>
+              <tr><td>Kim</td><td class="num">15</td><td>Sun, Oct 18</td><td>Veggie Slice</td><td><span class="badge warn">Hasn’t been back</span></td></tr>
+            </table>
+          </div>
+
+          <div class="card">
+            <h2>New review</h2>
+            <p><b>2 out of 5:</b> “Pizza was great but it took 50 minutes.”</p>
+            <p class="ai-draft">“Thanks for the kind words about the pizza, and sorry about the wait. Friday nights get busy, so we’ve added a driver. Hope to see you again soon.”</p>
+            <button class="btn">Post reply</button>
+            <button class="btn secondary">Edit</button>
+          </div>
+        </section>
+        <section id="reports" class="page">
+          <div class="row">
+            <div class="card stat">
+              <div class="stat-top">Sales today <span class="stat-icon"><i data-lucide="dollar-sign"></i></span></div>
+              <h3>$1,284.00</h3>
+              <span class="trend up">+12% vs last Wednesday</span>
+            </div>
+            <div class="card stat">
+              <div class="stat-top">Profit today <span class="stat-icon"><i data-lucide="piggy-bank"></i></span></div>
+              <h3>$402.00</h3>
+              <span class="trend up">+8% vs last Wednesday</span>
+            </div>
+            <div class="card stat">
+              <div class="stat-top">Orders today <span class="stat-icon"><i data-lucide="shopping-bag"></i></span></div>
+              <h3>57</h3>
+              <span class="trend down">−3% vs last Wednesday</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Sales this week</h2>
+            <div class="bar-chart">
+              <div class="bar" style="height: 55%"><span>Mon</span></div>
+              <div class="bar" style="height: 48%"><span>Tue</span></div>
+              <div class="bar" style="height: 60%"><span>Wed</span></div>
+              <div class="bar" style="height: 70%"><span>Thu</span></div>
+              <div class="bar" style="height: 95%"><span>Fri</span></div>
+              <div class="bar" style="height: 100%"><span>Sat</span></div>
+              <div class="bar" style="height: 80%"><span>Sun</span></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Best sellers</h2>
+            <table>
+              <tr><th>Menu item</th><th class="num">Sold this week</th></tr>
+              <tr><td>Large Pepperoni</td><td class="num">142</td></tr>
+              <tr><td>Garlic Knots</td><td class="num">98</td></tr>
+              <tr><td>Veggie Slice</td><td class="num">61</td></tr>
+            </table>
+          </div>
+        </section>
+        <section id="compliance" class="page">
+          <div class="card">
+            <h2>Deadlines and renewals</h2>
+            <table>
+              <tr><th>Task</th><th>Due</th><th>Status</th></tr>
+              <tr><td>Health inspection</td><td>Wed, Dec 9</td><td><span class="badge bad">In 5 days</span></td></tr>
+              <tr><td>Quarterly sales tax filing</td><td>Sun, Dec 20</td><td><span class="badge warn">In 16 days</span></td></tr>
+              <tr><td>Food handler license renewal</td><td>Mon, Feb 1</td><td><span class="badge">Upcoming</span></td></tr>
+              <tr><td>Fire extinguisher check</td><td>Sun, Nov 15</td><td><span class="badge good">Done</span></td></tr>
+            </table>
+          </div>
+        </section>
+        <section id="automations" class="page">
+          <div class="card">
+            <h2>New automation</h2>
+            <p class="hint">Write it the way you’d tell a manager. You see what it understood before it’s saved.</p>
+            <div class="input-row">
+              <input id="rule-input" type="text" placeholder="Every Friday, check if we're low on boxes and email Jake's Supply" />
+              <button id="rule-add" class="btn"><i data-lucide="plus"></i> Create</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Your automations</h2>
+            <ul id="rule-list" class="rule-list">
+              <li>Reorder napkins when we’re under 2 boxes (up to $50.00) <span class="badge good">On</span></li>
+              <li>Text me if any bill is due in 3 days <span class="badge good">On</span></li>
+            </ul>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script src="js/app.js"></script>
+  </body>
+</html>

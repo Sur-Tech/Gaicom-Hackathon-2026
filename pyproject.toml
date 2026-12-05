@@ -1,0 +1,31 @@
+[project]
+name = "gaicom-hackathon-2026"
+version = "0.1.0"
+description = "AI management suite for small local businesses (Millburn, NJ)"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "streamlit>=1.40",
+    "sqlalchemy>=2.0",
+    "python-dotenv>=1.0",
+    "anthropic>=2.16.0",
+]
+
+[dependency-groups]
+dev = [
+    "playwright>=1.65.3",
+    "pytest>=8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# Installs this repo into .venv in editable mode, so `import src.core...` works
+# from streamlit pages, tests and scripts alike.
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

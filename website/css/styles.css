@@ -1,0 +1,440 @@
+/* =========================================================
+   BizAgent website: black and white, same system as the app
+   (src/assets/style.css). Change these to restyle everything.
+   ========================================================= */
+:root {
+  --paper: #ffffff;          /* page */
+  --surface: #fafafa;        /* sidebar, quiet panels */
+  --hover: #f2f2f2;
+  --fill: #ebebeb;           /* grey pill: in progress */
+  --line: #eaeaea;           /* hairline borders */
+  --line-strong: #d4d4d4;
+  --ink: #000000;            /* buttons, key numbers */
+  --text: #111111;
+  --muted: #666666;
+  --faint: #999999;
+  --error: #b42318;          /* the only color: error text */
+
+  --radius: 10px;
+  --serif: "Newsreader", Georgia, "Times New Roman", serif;
+  --sans: "Inter", -apple-system, "Segoe UI", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.5;
+  background: var(--paper);
+  color: var(--text);
+  display: flex;
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Line icons (Lucide), used sparingly */
+svg.lucide { width: 16px; height: 16px; stroke-width: 1.75; flex-shrink: 0; }
+
+/* =========================================================
+   SIDEBAR: business name, plain text nav, current page in bold
+   ========================================================= */
+.sidebar {
+  width: 240px;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  padding: 32px 16px;
+  display: flex;
+  flex-direction: column;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  flex-shrink: 0;
+}
+
+.logo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  padding: 0 12px 24px;
+}
+.logo-mark {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--ink);
+  display: grid;
+  align-content: center;
+  gap: 3px;
+  padding: 0 6px;
+}
+.logo-mark i { display: block; height: 2px; border-radius: 1px; background: #fff; }
+.logo-mark i:last-child { width: 60%; }
+
+.sidebar-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--faint);
+  padding: 0 12px 6px;
+}
+
+#business-picker {
+  width: 100%;
+  padding: 8px 10px;
+  margin-bottom: 24px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  font: inherit;
+  font-family: var(--serif);
+  font-size: 18px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+nav { display: flex; flex-direction: column; gap: 2px; }
+
+.nav-link {
+  display: block;
+  padding: 5px 12px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 15px;
+  text-decoration: none;
+}
+.nav-link:hover { background: var(--hover); color: var(--text); }
+.nav-link.active { color: var(--ink); font-weight: 600; }
+
+/* "Assistant is on" line at the bottom of the sidebar */
+.ai-status {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--ink); }
+
+/* =========================================================
+   TOP OF THE PAGE
+   ========================================================= */
+.main { flex: 1; min-width: 0; }
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  padding: 56px 48px 0;
+  max-width: 1200px;
+}
+.topbar h1 {
+  font-family: var(--serif);
+  font-size: 32px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  color: var(--ink);
+}
+.subtitle { color: var(--muted); font-size: 15px; margin-top: 8px; }
+
+.topbar-actions { display: flex; align-items: center; gap: 8px; }
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 12px;
+  color: var(--muted);
+}
+.search input {
+  border: none;
+  outline: none;
+  background: transparent;
+  padding: 8px 0;
+  font: inherit;
+  width: 200px;
+  color: var(--text);
+}
+
+.icon-btn {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.icon-btn:hover { background: var(--hover); color: var(--ink); }
+.dot {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink);
+}
+
+.avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--fill);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+}
+
+/* =========================================================
+   PAGES: hierarchy from size, weight and space, not boxes
+   ========================================================= */
+.content { padding: 40px 48px 80px; max-width: 1200px; }
+
+.page { display: none; }
+.page.active { display: block; }
+
+/* A row of sections that wraps on small screens */
+.row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 24px 48px;
+  margin-bottom: 40px;
+}
+
+/* =========================================================
+   SECTIONS ("cards" are plain sections; only a few get a box)
+   ========================================================= */
+.card { margin-bottom: 40px; overflow-x: auto; }
+.row .card { margin-bottom: 0; }
+
+.card h2 {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.card h2 svg.lucide { display: none; }   /* headings speak for themselves */
+.card p { color: var(--text); line-height: 1.6; }
+.hint { color: var(--muted) !important; font-size: 13px; margin: -8px 0 16px; }
+
+/* The day in a sentence */
+.hero { padding-bottom: 32px; border-bottom: 1px solid var(--line); }
+.hero h2 { font-size: 13px; font-weight: 500; color: var(--muted); margin-bottom: 8px; }
+.hero p { font-size: 17px; max-width: 760px; }
+
+/* Number cards: no boxes, the number carries it */
+.stat { padding-bottom: 8px; }
+.stat-top { color: var(--muted); font-size: 13px; }
+.stat-icon { display: none; }
+.stat h3 { font-size: 30px; font-weight: 600; letter-spacing: -0.02em; color: var(--ink); margin: 8px 0 4px; }
+.trend { font-size: 13px; color: var(--muted); }
+.trend.down { color: var(--ink); font-weight: 600; }
+.trend.down::before {
+  content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--ink); margin-right: 6px; vertical-align: 2px;
+}
+
+/* =========================================================
+   TABLES: hairlines, muted headers, numbers right-aligned
+   ========================================================= */
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th {
+  text-align: left;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 8px 12px 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+td { padding: 12px 12px 12px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td.num, th.num { text-align: right; }
+tr:last-child td { border-bottom: none; }
+
+/* =========================================================
+   STATUS PILLS: fill and shape, never color
+   outline = new / waiting, grey = in progress, black = ready / done / on
+   ========================================================= */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+  background: var(--paper);
+}
+.badge.info { background: var(--fill); border-color: var(--fill); color: var(--ink); }
+.badge.good { background: var(--ink); border-color: var(--ink); color: #fff; }
+.badge.warn { border-color: var(--ink); color: var(--ink); }
+.badge.bad  { border-color: var(--ink); color: var(--ink); font-weight: 600; }
+
+/* =========================================================
+   APPROVALS: one of the few boxed things
+   ========================================================= */
+.approval {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 20px 24px;
+}
+.approval p { margin-bottom: 12px; font-weight: 500; }
+.approval .btn { margin-right: 6px; }
+
+/* =========================================================
+   CHAT: owner in light grey, assistant on white with a hairline
+   ========================================================= */
+#chat-box {
+  height: 200px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0;
+  margin-bottom: 12px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.empty-chat { color: var(--muted); margin: auto; text-align: center; }
+.msg { max-width: 80%; padding: 10px 14px; border-radius: var(--radius); line-height: 1.5; }
+.msg.user { align-self: flex-end; background: var(--hover); color: var(--text); }
+.msg.ai { align-self: flex-start; background: var(--paper); border: 1px solid var(--line); }
+
+/* Text the assistant drafted */
+.ai-draft {
+  border-left: 2px solid var(--ink);
+  padding: 4px 0 4px 16px;
+  margin: 16px 0;
+  font-family: var(--serif);
+  font-size: 18px;
+}
+
+/* =========================================================
+   FORMS & BUTTONS: black primary, white with a hairline secondary
+   ========================================================= */
+.input-row { display: flex; gap: 8px; }
+
+input[type="text"] {
+  flex: 1;
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  background: var(--paper);
+  color: var(--text);
+}
+input[type="text"]:focus { outline: none; border-color: var(--ink); }
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--ink);
+  color: #fff;
+  border: 1px solid var(--ink);
+  padding: 8px 16px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover { background: #2b2b2b; }
+.btn.secondary { background: var(--paper); color: var(--ink); border: 1px solid var(--line); }
+.btn.secondary:hover { background: var(--hover); }
+.btn svg.lucide { display: none; }
+
+/* Invoice upload drop zone */
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 32px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  text-align: center;
+}
+.dropzone:hover { border-color: var(--ink); }
+.dropzone svg.lucide { width: 24px; height: 24px; color: var(--ink); }
+.dropzone strong { color: var(--text); font-weight: 500; }
+.dropzone input { display: none; }
+
+/* =========================================================
+   BAR CHART: black bars, labels below, no grid
+   ========================================================= */
+.bar-chart {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-around;
+  height: 220px;
+  padding: 8px 0 28px;
+  border-bottom: 1px solid var(--line);
+}
+.bar { flex: 0 0 28px; background: var(--ink); border-radius: 3px 3px 0 0; position: relative; }
+.bar span { left: -20px; width: calc(100% + 40px) !important; }
+.bar:hover { background: #333; }
+.bar span {
+  position: absolute;
+  bottom: -24px;
+  width: 100%;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* =========================================================
+   AUTOMATION LIST
+   ========================================================= */
+.rule-list { list-style: none; }
+.rule-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.rule-list li:last-child { border-bottom: none; }
+
+/* =========================================================
+   PHONES & SMALL SCREENS
+   ========================================================= */
+@media (max-width: 900px) {
+  body { flex-direction: column; }
+  .sidebar { width: 100%; height: auto; position: static; padding: 20px 12px 12px; border-right: none; border-bottom: 1px solid var(--line); }
+  nav { flex-direction: row; overflow-x: auto; }
+  .nav-link { white-space: nowrap; }
+  .ai-status { display: none; }
+  .search { display: none; }
+  .topbar { padding: 32px 20px 0; }
+  .topbar h1 { font-size: 28px; }
+  .content { padding: 32px 20px 64px; }
+  .row:has(.stat) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 16px; }
+  .stat h3 { font-size: 24px; }
+}

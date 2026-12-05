@@ -1,0 +1,139 @@
+/* BizAgent, black and white. Colors, fonts, radius, buttons, tabs, tables and alerts come from
+   .streamlit/config.toml. This file only adds what the theme can't do.
+   Selectors: data-testid attributes, st-key-NAME classes (from st.container(key=...)) and our own ba- classes.
+   Never put angle brackets in this file: it is injected as HTML and they break it. */
+@import url("https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap");
+:root {
+  --paper: #FFFFFF; --surface: #FAFAFA; --hover: #F2F2F2; --fill: #EBEBEB;
+  --line: #EAEAEA; --line-strong: #D4D4D4;
+  --ink: #000000; --text: #111111; --muted: #666666; --faint: #999999;
+  --error: #B42318;
+  --serif: "Newsreader", Georgia, "Times New Roman", serif;
+}
+
+/* chrome: no Streamlit menu, deploy button, status spinner or footer */
+[data-testid="stMainMenu"], [data-testid="stAppDeployButton"], [data-testid="stToolbarActions"],
+[data-testid="stStatusWidget"], [data-testid="stDecoration"], footer { display: none !important; }
+[data-testid="stHeader"] { background: transparent; }
+
+/* one page width everywhere */
+[data-testid="stMainBlockContainer"] { max-width: 1200px; padding-left: 48px; padding-right: 48px; }
+.ba-num, .ba-metric-value, .ba-row-right, .ba-total b { font-variant-numeric: tabular-nums; }
+
+/* page header: the only serif on the page */
+.ba-title { font-family: var(--serif); font-size: 32px; font-weight: 500; letter-spacing: -0.01em; line-height: 1.2; color: var(--ink); margin: 0; padding: 0; }
+.ba-subtitle { font-size: 15px; line-height: 1.5; color: var(--muted); margin: 8px 0 0; max-width: 680px; }
+.ba-header { margin-bottom: 40px; }
+
+/* section heading + one muted line */
+.ba-section { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.3; color: var(--ink); }
+.ba-hint { font-size: 13px; line-height: 1.5; color: var(--muted); margin: 4px 0 16px; }
+.ba-hint.tight { margin-bottom: 8px; }
+
+/* metric strip: no boxes, numbers carry the weight */
+.ba-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 24px 32px; padding-bottom: 32px; margin-bottom: 40px; border-bottom: 1px solid var(--line); }
+.ba-metric { min-width: 0; }
+.ba-metric-label { font-size: 13px; color: var(--muted); }
+.ba-metric-value { font-size: 30px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; color: var(--ink); margin-top: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ba-metric-context { font-size: 13px; line-height: 1.4; color: var(--muted); margin-top: 4px; }
+.ba-metric.urgent .ba-metric-context { color: var(--ink); font-weight: 600; }
+.ba-metric-context .ba-urgent { white-space: normal; }
+
+/* the day in a sentence (home) */
+.ba-summary { font-size: 17px; line-height: 1.6; color: var(--text); max-width: 760px; margin: 0; }
+.ba-summary-list { margin: 0; padding-left: 20px; max-width: 760px; }
+.ba-summary-list li { font-size: 15px; line-height: 1.6; color: var(--text); margin: 4px 0; }
+.ba-foot { font-size: 13px; color: var(--muted); margin-top: 8px; }
+
+/* list rows separated by hairlines */
+.ba-rows { margin: 0; }
+.ba-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 12px 0; border-top: 1px solid var(--line); }
+.ba-rows .ba-row:first-child { border-top: none; padding-top: 0; }
+.ba-row-main { min-width: 0; flex: 1; }
+.ba-row-title { font-size: 15px; font-weight: 500; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+.ba-row-detail { font-size: 13px; line-height: 1.5; color: var(--muted); margin-top: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.ba-row-right { flex: none; font-size: 14px; line-height: 1.45; color: var(--muted); text-align: right; white-space: nowrap; }
+.ba-row-right b { color: var(--ink); font-weight: 600; }
+
+/* a row that holds its own button: st.container(key="line_...") */
+div[class*="st-key-line_"] { border-top: 1px solid var(--line); padding-top: 12px; }
+div[class*="st-key-line_"] .ba-row { border-top: none; padding: 0; }
+
+/* urgency: black dot + bold, never red */
+.ba-urgent { font-weight: 600; color: var(--ink); white-space: nowrap; }
+.ba-urgent::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ink); margin-right: 6px; vertical-align: 2px; }
+
+/* status pills: outline = new, grey = in progress, black = ready */
+.ba-pill { display: inline-flex; align-items: center; height: 22px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; border: 1px solid var(--line-strong); color: var(--muted); background: var(--paper); }
+.ba-pill.outline { border-color: var(--ink); color: var(--ink); }
+.ba-pill.grey { background: var(--fill); border-color: var(--fill); color: var(--ink); }
+.ba-pill.black { background: var(--ink); border-color: var(--ink); color: #FFFFFF; }
+.ba-done { color: var(--muted); text-decoration: line-through; }
+
+/* empty state: one calm sentence, then the next step */
+.ba-empty { padding: 8px 0 16px; font-size: 15px; line-height: 1.5; color: var(--muted); max-width: 520px; }
+.ba-empty b { display: block; font-weight: 500; color: var(--text); margin-bottom: 2px; }
+
+/* boxed items: approvals, kitchen tickets, saved automations */
+div[class*="st-key-box_"] { border: 1px solid var(--line); border-radius: 10px; padding: 20px 24px; background: var(--paper); }
+div[class*="st-key-box_ticket_in_progress"] { border-color: var(--ink); }
+.ba-item-title { font-size: 15px; font-weight: 500; line-height: 1.45; color: var(--text); }
+.ba-item-meta { font-size: 13px; color: var(--muted); margin: 4px 0 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.ba-item-meta b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* kitchen tickets: readable from the line */
+.ba-ticket-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ba-ticket-no { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; color: var(--ink); font-variant-numeric: tabular-nums; }
+.ba-ticket-who { font-size: 17px; font-weight: 500; color: var(--text); overflow-wrap: anywhere; }
+.ba-ticket-items { font-size: 17px; line-height: 1.5; color: var(--ink); margin: 12px 0; }
+.ba-ticket-items div { display: flex; gap: 4px; margin: 2px 0; }
+.ba-ticket-items b { flex: none; min-width: 32px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ba-ticket-times { display: flex; flex-wrap: wrap; gap: 4px 24px; font-size: 13px; color: var(--muted); }
+.ba-ticket-times b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+div[class*="st-key-go_"] button { min-height: 56px; }
+div[class*="st-key-go_"] button p { font-size: 16px; font-weight: 600; }
+
+/* order total line */
+.ba-total { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px 0; margin: 8px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-size: 14px; color: var(--muted); }
+.ba-total b { color: var(--ink); font-weight: 600; }
+
+/* chat: owner in light grey, assistant on white with a hairline, no avatars */
+[data-testid="stChatMessage"] { padding: 12px 16px; border-radius: 10px; gap: 0; margin-bottom: 8px; }
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) { background: var(--hover); margin-left: auto; width: auto; max-width: 80%; }
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarAssistant"]) { background: var(--paper); border: 1px solid var(--line); max-width: 88%; }
+[data-testid="stChatMessageAvatarUser"], [data-testid="stChatMessageAvatarAssistant"], [data-testid="stChatMessageAvatarCustom"] { display: none; }
+.ba-used { font-size: 12px; color: var(--muted); margin-top: 8px; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+
+/* automations: a rule read back in words */
+.ba-rule { margin: 8px 0 16px; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.ba-rule div { display: flex; gap: 16px; align-items: baseline; margin: 4px 0; font-size: 15px; color: var(--text); }
+.ba-rule span { flex: 0 0 56px; font-size: 13px; color: var(--muted); }
+.ba-quote { font-family: var(--serif); font-size: 19px; line-height: 1.45; color: var(--ink); }
+
+/* sidebar: business name, plain text nav, the current page in bold black */
+[data-testid="stSidebarHeader"] { height: 24px; min-height: 24px; padding: 0; }
+.ba-biz { font-family: var(--serif); font-size: 22px; font-weight: 500; line-height: 1.25; color: var(--ink); padding: 0 12px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.ba-biz-sub { font-size: 13px; color: var(--muted); margin: 4px 0 16px; padding: 0 12px; }
+.ba-nav-group { font-size: 12px; font-weight: 500; color: var(--faint); padding: 20px 12px 6px; }
+div[class*="st-key-nav_"] [data-testid="stPageLink"] a { padding: 4px 12px; border-radius: 6px; background: transparent; }
+div[class*="st-key-nav_"] [data-testid="stPageLink"] a:hover { background: var(--hover); }
+div[class*="st-key-nav_"] [data-testid="stPageLink"] p { font-size: 15px; color: var(--muted); }
+div[class*="st-key-nav_on_"] [data-testid="stPageLink"] p { font-weight: 600; color: var(--ink); }
+div[class*="st-key-sidenav"] { gap: 2px; }
+.ba-side-foot { font-size: 13px; line-height: 1.5; color: var(--muted); padding: 0 12px; }
+
+/* picked options in a multiselect: grey chips, not black ones */
+[data-testid="stMultiSelect"] [data-tag] { background-color: var(--fill); color: var(--ink); }
+[data-testid="stMultiSelect"] [data-tag] * { color: var(--ink); }
+
+/* narrow windows */
+@media (max-width: 760px) {
+  [data-testid="stMainBlockContainer"] { padding-left: 20px; padding-right: 20px; }
+  .ba-title { font-size: 28px; }
+  .ba-header { margin-bottom: 32px; }
+  .ba-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 16px; }
+  .ba-metric-value { font-size: 24px; }
+  div[class*="st-key-box_"] { padding: 16px; }
+  [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) { max-width: 92%; }
+  [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarAssistant"]) { max-width: 100%; }
+}
