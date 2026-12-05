@@ -9,7 +9,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { Ear, EarOff, Mic, Send, Square, Upload, X } from "lucide-react";
 import { api, upload } from "../api";
 import { useBiz, useSession } from "../session";
-import { DEFAULT_RATE, englishVoices, pickVoice, setVoicePrefs, speakable, ttsAvailable, useHandsFree, voicePrefs, SpeechRecognitionImpl, type TalkPhase } from "../voice";
+import { DEFAULT_RATE, canPlaySound, englishVoices, pickVoice, setVoicePrefs, speakable, ttsAvailable, useHandsFree, voicePrefs, SpeechRecognitionImpl, type TalkPhase } from "../voice";
 import "../styles/memory.css";
 import "../styles/amicable-voice.css";
 
@@ -27,7 +27,9 @@ export interface VoiceStatus {
 const LABEL: Record<TalkPhase, string> = { idle: "Ready", listening: "Listening…", thinking: "Thinking…", speaking: "Speaking" };
 const WAKE_KEY = "amicable.wake";
 const PREFS_EVENT = "amicable:voice-prefs";
-const wakeOn = () => typeof localStorage !== "undefined" && localStorage.getItem(WAKE_KEY) === "1";
+// On unless the person switched it off.
+const wakeOn = () => typeof localStorage !== "undefined" && localStorage.getItem(WAKE_KEY) !== "0";
+const ACKS = ["Yeah?", "What's up?", "I'm here.", "Go ahead."];
 function setWake(on: boolean) {
   localStorage.setItem(WAKE_KEY, on ? "1" : "0");
   window.dispatchEvent(new Event(PREFS_EVENT));
@@ -113,11 +115,26 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
     }
     return r.reply;
   };
+  const natural = !!status && status.provider !== "browser";
   const talk = useHandsFree(ask, {
-    fetchAudio: status && status.provider !== "browser" ? (text) => fetchVoice(b("/tts"), text) : undefined,
+    fetchAudio: natural ? (text) => fetchVoice(b("/tts"), text) : undefined,
     wake,
     onWake: () => setOpen(true),
+    ackLine: () => ACKS[Math.floor(Math.random() * ACKS.length)],
   });
+  // Warm the short replies in the natural voice so the wake-up answer is instant.
+  useEffect(() => {
+    if (!natural) return;
+    for (const line of ACKS) void fetchVoice(b("/tts"), line).catch(() => null);
+  }, [natural, b]);
+  const [soundOk, setSoundOk] = useState(canPlaySound);
+  useEffect(() => {
+    if (soundOk) return;
+    const ok = () => setSoundOk(true);
+    window.addEventListener("pointerdown", ok, { once: true });
+    window.addEventListener("keydown", ok, { once: true });
+    return () => { window.removeEventListener("pointerdown", ok); window.removeEventListener("keydown", ok); };
+  }, [soundOk]);
 
   const greet = async () => {
     const r = await api<Reply>(b("/assistant/greeting"), { body: { sessionId: sid.current } });
@@ -151,9 +168,10 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
   }, [open]);
 
   const live = talk.phase !== "idle";
-  const fabText = open ? (live ? LABEL[talk.phase] : "Close") : talk.dozing ? "Say “Amicable”" : "Amicable";
+  const fabText = open ? (live ? LABEL[talk.phase] : "Close") : talk.dozing ? "Say “Hey Amicable”" : "Amicable";
   return (
     <>
+      <div className={`amv-glow${live ? ` on amv-g-${talk.phase}` : ""}`} aria-hidden="true"><i /><i /></div>
       <div className="amv-toasts" role="status" aria-live="polite">
         {toasts.map((t) => <div key={t.id} className="amv-toast"><span className="amv-tick" aria-hidden="true">✓</span>{t.text}</div>)}
       </div>
@@ -212,6 +230,7 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
       <button className={`amv-fab${open ? " open" : ""}${live ? " live" : ""}${talk.dozing && !live ? " dozing" : ""}`} onClick={() => (open ? close() : begin())} aria-label={open ? "Close Amicable" : "Talk to Amicable"} aria-expanded={open}>
         <AmicableOrb phase={talk.phase} size={30} dozing={talk.dozing} />
         <span>{fabText}</span>
+        {talk.dozing && !soundOk && !live && <em className="amv-fab-tip">click anywhere once so I can talk</em>}
       </button>
     </>
   );

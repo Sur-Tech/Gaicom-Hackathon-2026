@@ -100,6 +100,41 @@ export function speakable(text: string): string {
 
 const PREF_KEY = "amicable.voiceReplies";
 
+// Only one speech recognizer can listen at a time. When a page's own mic button is in use,
+// the always-on Amicable listener steps aside, then picks up again afterwards.
+const micListeners = new Set<(busy: boolean) => void>();
+let micBusy = false;
+function setPageMic(busy: boolean) {
+  if (micBusy === busy) return;
+  micBusy = busy;
+  micListeners.forEach((f) => f(busy));
+}
+
+// ---------- sound: unlocked on the first click, so wake-ups can play sound later ----------
+let sharedCtx: AudioContext | null = null;
+function audioCtx(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctx) return null;
+  sharedCtx ??= new Ctx();
+  return sharedCtx;
+}
+if (typeof window !== "undefined") {
+  const unlock = () => {
+    const c = audioCtx();
+    if (c && c.state === "suspended") void c.resume();
+    window.removeEventListener("pointerdown", unlock, true);
+    window.removeEventListener("keydown", unlock, true);
+  };
+  window.addEventListener("pointerdown", unlock, true);
+  window.addEventListener("keydown", unlock, true);
+}
+/** False until the person has clicked or typed on the page (browsers block sound before that). */
+export function canPlaySound(): boolean {
+  const ua = (navigator as unknown as { userActivation?: { hasBeenActive: boolean } }).userActivation;
+  return ua ? ua.hasBeenActive : true;
+}
+
 /**
  * Voice input + spoken replies for a chat box.
  * `onHeard(text)` is called with the final transcript when the person stops talking.
@@ -126,12 +161,14 @@ export function useVoiceChat(onHeard: (text: string) => void) {
     recRef.current = null;
     setListening(false);
     setInterim("");
+    setPageMic(false);
   }, []);
 
   useEffect(() => {
     if (ttsAvailable) window.speechSynthesis.getVoices(); // warm the voice list
     return () => {
       recRef.current?.abort();
+      if (recRef.current) setPageMic(false);
       if (ttsAvailable) window.speechSynthesis.cancel();
     };
   }, []);
@@ -163,6 +200,7 @@ export function useVoiceChat(onHeard: (text: string) => void) {
     rec.onend = () => {
       if (recRef.current !== rec) return; // replaced or cancelled
       recRef.current = null;
+      setPageMic(false);
       setListening(false);
       setInterim("");
       const said = finalText.trim();
@@ -173,11 +211,13 @@ export function useVoiceChat(onHeard: (text: string) => void) {
     };
     recRef.current = rec;
     setListening(true);
+    setPageMic(true); // the always-on listener steps aside first
     try {
       rec.start();
     } catch {
       recRef.current = null;
       setListening(false);
+      setPageMic(false);
     }
   }, [stopSpeaking]);
 
@@ -241,26 +281,32 @@ export function chunks(sentence: string, max = 180): string[] {
   return out;
 }
 
-/** A short two-note chime, like an assistant waking up. */
+/** Amicable's wake-up sound: a soft rising shimmer (three notes with a gentle tail). */
 export function chime() {
   try {
-    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctx) return;
-    const ctx = new Ctx();
-    [660, 990].forEach((f, i) => {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.frequency.value = f;
-      o.type = "sine";
-      const t0 = ctx.currentTime + i * 0.11;
-      g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(0.18, t0 + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.22);
-      o.connect(g).connect(ctx.destination);
-      o.start(t0);
-      o.stop(t0 + 0.25);
+    const ctx = audioCtx();
+    if (!ctx) return;
+    if (ctx.state === "suspended") void ctx.resume();
+    const out = ctx.createGain();
+    out.gain.value = 0.22;
+    out.connect(ctx.destination);
+    const now = ctx.currentTime + 0.01;
+    [523.25, 783.99, 1046.5].forEach((f, i) => {
+      for (const [type, detune, level] of [["sine", 0, 1], ["triangle", 7, 0.35]] as const) {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = type;
+        o.frequency.value = f;
+        o.detune.value = detune;
+        const t0 = now + i * 0.09;
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(0.5 * level, t0 + 0.025);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.55 + i * 0.1);
+        o.connect(g).connect(out);
+        o.start(t0);
+        o.stop(t0 + 0.8);
+      }
     });
-    setTimeout(() => void ctx.close(), 800);
   } catch {
     /* no audio: fine */
   }
@@ -273,6 +319,8 @@ export interface HandsFreeOptions {
   wake?: boolean;
   /** Called when the wake word is heard (e.g. to open the panel). */
   onWake?: () => void;
+  /** A short spoken "Yeah?" after the wake word, when no command followed it. */
+  ackLine?: () => string | null;
 }
 
 /**
@@ -376,7 +424,12 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
       el.onended = done;
       el.onerror = done;
       c.audio = el;
-      el.play().catch(done);
+      el.play().catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === "NotAllowedError") {
+          setError("Click anywhere on the page once so I can talk out loud (browsers block sound until you do).");
+        }
+        done();
+      });
       return;
     }
     if (!ttsAvailable) { void speakNext(); return; }
@@ -468,11 +521,17 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
     chime();
     setPhase("listening");
     optsRef.current.onWake?.();
+    // Like a person looking up: if they didn't go straight into a command, say "Yeah?".
+    setTimeout(() => {
+      const cur = r.current;
+      const line = optsRef.current.ackLine?.();
+      if (line && cur.active && cur.phase === "listening" && !cur.text) say(line);
+    }, 650);
   };
 
   function startRecognition() {
     const c = r.current;
-    if (!SpeechRecognitionImpl || c.rec || (!c.active && !c.dozing)) return;
+    if (!SpeechRecognitionImpl || c.rec || (!c.active && !c.dozing) || micBusy) return;
     const rec = new SpeechRecognitionImpl();
     rec.lang = navigator.language || "en-US";
     rec.continuous = true;
@@ -599,6 +658,18 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
         if (!was) { r.current.active = false; setPhase("idle"); }
       }
     }, 300);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Step aside while a page's own mic button is listening, then pick up again.
+  useEffect(() => {
+    const onMic = (busy: boolean) => {
+      const c = r.current;
+      if (busy) stopRecognition();
+      else if (c.active || c.dozing) setTimeout(startRecognition, 250);
+    };
+    micListeners.add(onMic);
+    return () => { micListeners.delete(onMic); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
