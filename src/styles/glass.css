@@ -1,0 +1,272 @@
+/* Red & black glass theme. Loaded last (see main.tsx), so it re-points the shared tokens and restyles
+   the public pages (landing, sign-in, storefront) without touching the component markup elsewhere.
+   Everything here is same-origin or a data: URI, so the server CSP stays as strict as it is. */
+
+/* ---------- tokens: the workspace stays light for long working sessions, in red & black ---------- */
+:root {
+  --c-bg: #f7f5f5;
+  --c-surface: #ffffff;
+  --c-surface-2: #f1eeee;
+  --c-alt: #f3efef;
+  --c-ink: #141416;
+  --c-ink-2: #55545c;
+  --c-ink-3: #807e86;
+  --c-line: #e7e2e2;
+  --c-line-2: #dcd6d6;
+  --c-navy: #121214;      /* "navy" is the dark tone: now near-black */
+  --c-navy-2: #1d1d21;
+  --c-navy-3: #2a2a30;
+  --c-olive: #d4202f;     /* "olive" is the accent: now red */
+  --c-olive-2: #ad1724;
+  --c-olive-soft: #fde6e8;
+  --c-brand: #c81d2b;
+  --c-brand-2: #a11522;
+  --c-brand-soft: #fde6e8;
+  --c-accent: #d4202f;
+  --c-violet: #a11522;
+  --c-violet-soft: #fde6e8;
+  --sh: 0 1px 2px rgba(20, 20, 22, 0.06), 0 8px 24px -8px rgba(20, 20, 22, 0.16);
+  --sh-lg: 0 20px 50px -20px rgba(20, 20, 22, 0.5);
+
+  /* restaurant.css names */
+  --red: #121214;
+  --red-dark: #1d1d21;
+  --red-soft: #fde6e8;
+  --olive: #d4202f;
+  --cream: #f7f5f5;
+  --paper: #ffffff;
+  --ink: #141416;
+  --line: #e7e2e2;
+  --line-2: #dcd6d6;
+  --gold: #ff5a66;
+  --gray-soft: #f3efef;
+  --shadow: 0 1px 2px rgba(20, 20, 22, 0.06), 0 8px 24px -8px rgba(20, 20, 22, 0.16);
+
+  /* glass recipe */
+  --gl-red: #e3202f;
+  --gl-red-hi: #ff4b58;
+  --gl-ink: #f4f1f1;
+  --gl-ink-2: rgba(244, 241, 241, 0.72);
+  --gl-ink-3: rgba(244, 241, 241, 0.5);
+  --gl-fill: rgba(255, 255, 255, 0.055);
+  --gl-fill-2: rgba(255, 255, 255, 0.09);
+  --gl-edge: rgba(255, 255, 255, 0.12);
+  --gl-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 24px 60px -28px rgba(0, 0, 0, 0.85);
+  --gl-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* hard-coded olive tints in app.css, re-pointed to red */
+.b:focus-visible, .icon-btn:focus-visible, .in:focus-visible { outline-color: rgba(212, 32, 47, 0.45); }
+.b-primary { background: var(--c-olive); border-color: var(--c-olive); color: #fff !important; }
+.b-primary:hover { background: var(--c-olive-2); border-color: var(--c-olive-2); }
+.sb-link.active svg { color: #ff5a66; }
+.demo-strip { border-bottom-color: #f6c4c8; }
+.lp-tools li svg { color: var(--gl-red-hi); }
+.lp-pill { border-color: #f6c4c8; }
+.auth-wrap { background: radial-gradient(900px 500px at 100% 0%, rgba(212, 32, 47, 0.1), transparent), var(--c-bg); }
+
+/* ---------- workspace sidebar: black glass ---------- */
+.sidebar {
+  background:
+    radial-gradient(420px 320px at 0% 100%, rgba(212, 32, 47, 0.22), transparent 70%),
+    #0c0c0e;
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+}
+.sb-link:hover, .sb-link.active { background: rgba(255, 255, 255, 0.07); }
+.sb-link.active { box-shadow: inset 3px 0 0 var(--gl-red); }
+.biz-switch select { background: rgba(255, 255, 255, 0.06); border-color: rgba(255, 255, 255, 0.12); }
+.sb-foot { border-top-color: rgba(255, 255, 255, 0.08); }
+
+/* ================================================================== */
+/* landing                                                            */
+/* ================================================================== */
+.landing.glass { position: relative; background: #08080a; color: var(--gl-ink); overflow-x: clip; }
+.glass .brand-logo { filter: brightness(0) invert(1); }
+
+/* fixed backdrop: drifting red light + film grain */
+.gl-bg { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
+.gl-bg::after { content: ""; position: absolute; inset: 0; background: var(--gl-grain); opacity: 0.07; mix-blend-mode: overlay; }
+.orb { position: absolute; border-radius: 50%; filter: blur(80px); opacity: 0.55; will-change: transform; }
+.orb-a { width: 46vw; height: 46vw; top: -14vw; right: -10vw; background: radial-gradient(circle, #e3202f, transparent 65%); animation: gl-drift 22s ease-in-out infinite alternate; }
+.orb-b { width: 38vw; height: 38vw; bottom: -16vw; left: -12vw; background: radial-gradient(circle, #8f0d18, transparent 65%); animation: gl-drift 28s ease-in-out infinite alternate-reverse; }
+.orb-c { width: 22vw; height: 22vw; top: 42%; left: 46%; background: radial-gradient(circle, #ff4b58, transparent 65%); opacity: 0.22; animation: gl-drift 34s ease-in-out infinite alternate; }
+@keyframes gl-drift { to { transform: translate3d(-6vw, 5vw, 0) scale(1.12); } }
+
+.landing.glass > section, .landing.glass > footer { position: relative; z-index: 1; }
+
+/* type */
+.glass h1, .glass h2, .glass h3 { color: var(--gl-ink); }
+.glass h1 em, .glass h2 em {
+  font-style: normal; color: var(--gl-red-hi);
+  background: linear-gradient(100deg, #ff6b75 0%, #e3202f 60%, #ff4b58 100%);
+  -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+}
+.glass .eyebrow { color: var(--gl-red-hi); }
+.glass p, .glass .lead, .glass .sub { color: var(--gl-ink-2); }
+.glass a:not(.b) { color: var(--gl-ink); }
+
+/* buttons on dark */
+.glass .b { border-color: var(--gl-edge); background: var(--gl-fill); color: var(--gl-ink); }
+.glass .b:hover { background: var(--gl-fill-2); }
+.glass .b-primary {
+  background: linear-gradient(180deg, #ef2b3a, #c4121f); border-color: rgba(255, 120, 130, 0.45); color: #fff !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 10px 30px -10px rgba(227, 32, 47, 0.75);
+}
+.glass .b-primary:hover { background: linear-gradient(180deg, #ff3a49, #d0141f); }
+.glass .b-ghost { background: transparent; border-color: transparent; }
+.glass .b-ghost:hover { background: var(--gl-fill); }
+.b-glass { backdrop-filter: blur(14px) saturate(140%); -webkit-backdrop-filter: blur(14px) saturate(140%); }
+
+/* shared glass panel */
+.glass .lp-card, .glass .lp-ind, .glass .lp-steps li, .glass .lp-tools, .glass .lp-demo,
+.glass .lp-glance, .gl-chip, .gl-ind-cap, .lp-band-glass, .gl-person figcaption {
+  background: var(--gl-fill); border: 1px solid var(--gl-edge); box-shadow: var(--gl-shadow);
+  backdrop-filter: blur(18px) saturate(150%); -webkit-backdrop-filter: blur(18px) saturate(150%);
+}
+
+/* nav */
+.glass .lp-nav { background: rgba(8, 8, 10, 0.55); border-bottom-color: rgba(255, 255, 255, 0.08); backdrop-filter: blur(16px) saturate(150%); -webkit-backdrop-filter: blur(16px) saturate(150%); }
+.glass .lp-links a { color: var(--gl-ink-2) !important; }
+.glass .lp-links a:hover { color: #fff !important; }
+
+/* hero */
+.glass .lp-hero { background: none; }
+.glass .lp-hero p.lead { color: var(--gl-ink-2); }
+.glass .lp-pill { background: rgba(227, 32, 47, 0.14); border-color: rgba(255, 90, 102, 0.35); color: #ffd9dc; }
+.glass .lp-pill::before { background: var(--gl-red-hi); box-shadow: 0 0 0 4px rgba(255, 75, 88, 0.2); }
+.glass .lp-count { color: var(--gl-ink-2); margin-top: 0; }
+.glass .lp-count b { color: #fff; }
+.gl-proof { display: flex; align-items: center; gap: 14px; margin-top: 26px; flex-wrap: wrap; }
+.gl-faces { display: flex; }
+.gl-faces img { width: 38px; height: 38px; border-radius: 50%; object-fit: cover; border: 2px solid #0b0b0d; margin-left: -10px; }
+.gl-faces img:first-child { margin-left: 0; }
+
+.gl-hero-art { position: relative; padding: 0 0 96px 0; }
+.gl-hero-photo {
+  display: block; width: 100%; aspect-ratio: 1 / 1; object-position: 40% center; object-fit: cover; border-radius: 30px;
+  border: 1px solid var(--gl-edge); box-shadow: 0 40px 90px -40px rgba(227, 32, 47, 0.55), 0 30px 60px -30px #000;
+}
+.glass .lp-glance {
+  position: absolute; left: -36px; bottom: 0; width: min(380px, 92%); padding: 18px; gap: 8px; border-radius: 22px;
+  background: rgba(14, 14, 17, 0.6);
+}
+.glass .lp-glance-head b { color: var(--gl-ink-3); }
+.glass .lp-live { color: #ffd9dc; }
+.glass .lp-live::before { background: var(--gl-red-hi); animation: gl-pulse 1.8s ease-in-out infinite; }
+@keyframes gl-pulse { 50% { box-shadow: 0 0 0 5px rgba(255, 75, 88, 0); } 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 75, 88, 0.55); } }
+.glass .lp-glance-row { background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.06); padding: 10px 12px; font-size: 0.86rem; color: var(--gl-ink); }
+.glass .lp-glance-row .ic { width: 32px; height: 32px; background: linear-gradient(160deg, #ef2b3a, #9d0f1a); }
+.glass .lp-tag { color: var(--gl-ink-2); border-color: rgba(255, 255, 255, 0.16); }
+.gl-chip {
+  position: absolute; top: 22px; right: -18px; max-width: 290px; display: flex; gap: 8px; align-items: center;
+  padding: 10px 14px; border-radius: 16px; font-size: 0.84rem; line-height: 1.35; color: var(--gl-ink); background: rgba(14, 14, 17, 0.55);
+}
+.gl-chip svg { color: var(--gl-red-hi); flex: none; }
+
+/* entrance */
+.gl-rise, .gl-rise-2 { animation: gl-rise 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.gl-rise-2 { animation-delay: 0.15s; }
+@keyframes gl-rise { from { opacity: 0; transform: translateY(18px); } }
+
+/* people strip */
+.gl-people { padding: 8px 0 clamp(24px, 4vw, 40px); }
+.gl-people-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.gl-person { position: relative; margin: 0; border-radius: 24px; overflow: hidden; aspect-ratio: 3 / 4; border: 1px solid var(--gl-edge); }
+.gl-person img { width: 100%; height: 100%; object-fit: cover; transition: transform 0.6s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.gl-person::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, transparent 45%, rgba(0, 0, 0, 0.65)); pointer-events: none; }
+.gl-person:hover img { transform: scale(1.05); }
+.gl-person figcaption {
+  position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 1; display: grid; gap: 2px;
+  padding: 12px 14px; border-radius: 16px; background: rgba(12, 12, 14, 0.45);
+}
+.gl-person figcaption b { font-family: var(--font-display); font-weight: 600; font-size: 1rem; color: #fff; }
+.gl-person figcaption span { font-size: 0.8rem; line-height: 1.4; color: var(--gl-ink-2); }
+@media (max-width: 900px) { .gl-people-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* cards */
+.glass .lp-card { transition: transform 0.25s, border-color 0.25s; }
+.glass .lp-card:hover { transform: translateY(-3px); border-color: rgba(255, 90, 102, 0.4); }
+.glass .lp-card p, .glass .lp-ind p, .glass .lp-steps p, .glass .lp-demo p { color: var(--gl-ink-2); }
+.glass .lp-card .ic, .glass .lp-ind .ic, .glass .lp-tools-head .ic, .gl-ind-cap .ic {
+  background: linear-gradient(160deg, rgba(239, 43, 58, 0.9), rgba(157, 15, 26, 0.9)); color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+.glass .lp-steps .num { color: transparent; -webkit-text-stroke: 1.5px var(--gl-red-hi); }
+.glass .lp-tools ul { color: var(--gl-ink-2); }
+.glass .lp-honest { color: var(--gl-ink-3); }
+.glass .lp-demo:hover { box-shadow: var(--gl-shadow), 0 0 0 1px rgba(255, 90, 102, 0.35); }
+
+/* industries with photos */
+.gl-ind-photos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.gl-ind { position: relative; min-height: 340px; border-radius: 26px; overflow: hidden; border: 1px solid var(--gl-edge); }
+.gl-ind img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: transform 0.6s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.gl-ind:hover img { transform: scale(1.05); }
+.gl-ind::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0, 0, 0, 0.05) 30%, rgba(0, 0, 0, 0.7)); }
+.gl-ind-cap {
+  position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 1; display: flex; gap: 12px; align-items: flex-start;
+  padding: 14px; border-radius: 18px; background: rgba(12, 12, 14, 0.45);
+}
+.gl-ind-cap .ic { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; flex: none; }
+.gl-ind-cap h3 { font-size: 1rem; font-weight: 600; }
+.gl-ind-cap p { font-size: 0.84rem; line-height: 1.45; margin-top: 3px; }
+@media (max-width: 900px) { .gl-ind-photos { grid-template-columns: 1fr; } .gl-ind { min-height: 260px; } }
+
+/* closing band: photo under glass */
+.glass .lp-band { position: relative; overflow: hidden; display: block; padding: clamp(80px, 12vw, 150px) clamp(16px, 4vw, 40px) clamp(16px, 4vw, 40px); background: #111; border: 1px solid var(--gl-edge); }
+.lp-band > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.glass .lp-band::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(8, 8, 10, 0.1), rgba(8, 8, 10, 0.65)), linear-gradient(90deg, rgba(143, 13, 24, 0.45), transparent 60%); }
+.lp-band-glass {
+  position: relative; z-index: 1; display: flex; gap: 20px; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  padding: clamp(22px, 3vw, 32px); border-radius: 22px; background: rgba(12, 12, 14, 0.45);
+}
+.glass .lp-band h2 { color: #fff; }
+.glass .lp-band p { color: var(--gl-ink-2); }
+
+.glass .lp-foot { border-top-color: rgba(255, 255, 255, 0.08); color: var(--gl-ink-3); }
+
+/* phones: photo first, glance card overlaps its bottom edge */
+@media (max-width: 960px) {
+  .gl-hero-art { max-width: 620px; padding-bottom: 0; }
+  .glass .lp-glance { position: relative; left: auto; bottom: auto; width: auto; margin: -64px 14px 0; }
+  .gl-chip { right: 12px; }
+}
+@media (max-width: 560px) {
+  .gl-chip { display: none; }
+  .gl-people-row { gap: 10px; }
+  .gl-person figcaption span { display: none; }
+}
+
+/* ================================================================== */
+/* sign-in / sign-up: photo side panel under black glass              */
+/* ================================================================== */
+.auth-side { overflow: hidden; background: #0a0a0c; isolation: isolate; }
+.auth-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -2; }
+.auth-side::before {
+  content: ""; position: absolute; inset: 0; z-index: -1;
+  background: linear-gradient(180deg, rgba(8, 8, 10, 0.35), rgba(8, 8, 10, 0.8)), linear-gradient(120deg, rgba(143, 13, 24, 0.55), transparent 60%);
+}
+.auth-side .logo-pill { background: rgba(255, 255, 255, 0.08); border: 1px solid var(--gl-edge); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+.auth-side .logo-pill .brand-logo { filter: brightness(0) invert(1); }
+.auth-quote {
+  padding: 28px; border-radius: 24px; background: rgba(12, 12, 14, 0.45); border: 1px solid var(--gl-edge); box-shadow: var(--gl-shadow);
+  backdrop-filter: blur(18px) saturate(150%); -webkit-backdrop-filter: blur(18px) saturate(150%);
+}
+.auth-side blockquote::first-letter { color: var(--gl-red-hi); }
+.auth-side p { color: var(--gl-ink-2); }
+
+/* ================================================================== */
+/* public storefront hero: photo by industry under black glass        */
+/* ================================================================== */
+.store-hero { position: relative; overflow: hidden; isolation: isolate; background: #0a0a0c; color: #fff; padding-top: 64px; padding-bottom: 64px; }
+.store-hero-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -2; }
+.store-hero::before {
+  content: ""; position: absolute; inset: 0; z-index: -1;
+  background: linear-gradient(90deg, rgba(8, 8, 10, 0.88), rgba(8, 8, 10, 0.45)), linear-gradient(0deg, rgba(143, 13, 24, 0.45), transparent 60%);
+}
+.store-hero .open-pill { backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+.store-hero .b:not(.b-on-dark) { background: linear-gradient(180deg, #ef2b3a, #c4121f); border-color: rgba(255, 120, 130, 0.45); color: #fff; }
+
+@media (prefers-reduced-motion: reduce) {
+  .orb { animation: none !important; }
+  .gl-rise, .gl-rise-2 { animation: none !important; }
+}

@@ -6,6 +6,9 @@ import { Icon, Spinner } from "../../components/ui";
 import { WEEKDAYS, type Hours } from "../../../shared/platform";
 import { localParts } from "../../../shared/time";
 
+// Hero photo by industry (Unsplash License, see public/img/CREDITS.md). Other industries get the plain dark hero.
+const HERO_PHOTO: Record<string, string> = { restaurant: "/img/oven.jpg", retail: "/img/parcels.jpg", beauty: "/img/cape.jpg" };
+
 interface PublicBiz {
   name: string; slug: string; categories: string[]; description: string | null; services: string | null; address: string | null; city: string | null;
   phone: string | null; email: string | null; website: string | null; hours: Hours; timezone: string; isDemo: boolean;
@@ -123,12 +126,14 @@ export default function StorefrontPage() {
   if (error) return <div className="center-screen"><div className="stack" style={{ textAlign: "center" }}><h1>Not found</h1><p className="muted">{error}</p><Link to="/">Amicable home</Link></div></div>;
   if (!biz) return <Spinner />;
   const status = openStatus(biz.hours, biz.timezone);
+  const heroPhoto = biz.categories.map((c) => HERO_PHOTO[c]).find(Boolean);
   let todayKey: string | null = null;
   try { todayKey = WEEKDAYS[localParts(Date.now(), biz.timezone).weekday]; } catch { /* unknown zone: no highlight */ }
   return (
     <div className="store">
       {biz.isDemo && <div className="demo-strip">Demo business with fictional information · built on Amicable</div>}
       <header className="store-hero">
+        {heroPhoto && <img className="store-hero-photo" src={heroPhoto} alt="" />}
         <div className="store-hero-inner">
           {status && <span className={`open-pill${status.open ? " is-open" : ""}`}><span className="dot" aria-hidden="true" /> {status.text}</span>}
           <h1>{biz.name}</h1>

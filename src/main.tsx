@@ -8,6 +8,7 @@ import "@fontsource-variable/outfit";
 import "@fontsource-variable/josefin-sans";
 import "./styles/restaurant.css";
 import "./styles/app.css";
+import "./styles/glass.css";
 
 document.body.classList.add("platform");
 

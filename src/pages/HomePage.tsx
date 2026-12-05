@@ -1,4 +1,4 @@
-// Public landing page for the platform.
+// Public landing page for the platform. Red & black glass theme (styles in styles/glass.css).
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
@@ -29,6 +29,15 @@ const STEPS = [
   { title: "Work with your AI", text: "Ask the assistant, upload documents, answer customers, track tasks." },
 ];
 
+// The people Amicable is for. Photos: Unsplash License, see public/img/CREDITS.md.
+const PEOPLE = [
+  { img: "/img/cape.jpg", label: "Salons", line: "Bookings and reminders while you're with a client." },
+  { img: "/img/oven.jpg", label: "Kitchens", line: "Honest ready times, even in the dinner rush." },
+  { img: "/img/shopkeeper.jpg", label: "Shops", line: "Questions answered while you restock." },
+  { img: "/img/barber.jpg", label: "Barbers", line: "Calls picked up when your hands are busy." },
+];
+const INDUSTRY_PHOTO: Record<string, string> = { restaurant: "/img/oven.jpg", beauty: "/img/cape.jpg", retail: "/img/shopkeeper.jpg" };
+
 // Seeded demo businesses, shown only when they exist on this server.
 const DEMO_SLUGS = ["amicable", "harbor-point-realty"];
 interface DemoBiz { name: string; slug: string; description: string | null; isDemo: boolean; features: { ordering: boolean; phone: boolean; chat: boolean } }
@@ -52,11 +61,15 @@ export default function LandingPage() {
   const demos = useDemoBusinesses();
   useDocumentTitle("Amicable — AI assistant for small businesses");
   const cta = signedIn ? { to: "/app", label: "Open my workspace" } : { to: "/signup", label: "Create your workspace" };
+  const pictured = BUSINESS_CATEGORIES.filter((c) => INDUSTRY_PHOTO[c.id]);
+  const others = BUSINESS_CATEGORIES.filter((c) => !INDUSTRY_PHOTO[c.id]);
   return (
-    <div className="landing">
+    <div className="landing glass">
+      <div className="gl-bg" aria-hidden="true"><span className="orb orb-a" /><span className="orb orb-b" /><span className="orb orb-c" /></div>
+
       <header className="lp-nav">
         <div className="lp-wrap">
-          <BrandRow height={32} />
+          <BrandRow height={28} />
           <nav className="lp-links" aria-label="Sections">
             <a href="#features">Features</a>
             <a href="#industries">Industries</a>
@@ -78,7 +91,7 @@ export default function LandingPage() {
 
       <section className="lp-hero">
         <div className="lp-wrap lp-hero-inner">
-          <div>
+          <div className="gl-rise">
             <span className="lp-pill">One AI assistant · any small business</span>
             <h1>The AI front office for <em>small businesses.</em></h1>
             <p className="lead">
@@ -87,26 +100,44 @@ export default function LandingPage() {
             </p>
             <div className="lp-cta">
               <Link className="b b-primary b-lg" to={cta.to}>{cta.label} <Icon name="ArrowRight" size={17} /></Link>
-              <a className="b b-lg" href={demos.length ? "#demo" : "#how"}>{demos.length ? "Try the live demo" : "See how it works"}</a>
+              <a className="b b-lg b-glass" href={demos.length ? "#demo" : "#how"}>{demos.length ? "Try the live demo" : "See how it works"}</a>
             </div>
-            <p className="lp-count"><b>{built} working tools</b> today · pick your industry and we recommend the right ones.</p>
+            <div className="gl-proof">
+              <span className="gl-faces" aria-hidden="true">{PEOPLE.map((p) => <img key={p.img} src={p.img} alt="" />)}</span>
+              <p className="lp-count"><b>{built} working tools</b> today · made for the people behind the counter.</p>
+            </div>
           </div>
-          <div className="lp-glance" aria-hidden="true">
-            <div className="lp-glance-head"><b>Today at a glance</b><span className="lp-live">Live</span></div>
-            {GLANCE.map((g) => (
-              <div className="lp-glance-row" key={g.text}>
-                <span className="ic"><Icon name={g.icon} size={18} /></span>
-                <span className="txt">{g.text}</span>
-                <span className="lp-tag">{g.tag}</span>
-              </div>
-            ))}
+          <div className="gl-hero-art gl-rise-2">
+            <img className="gl-hero-photo" src="/img/barista.jpg" alt="A café owner smiling as she serves a customer at the counter" />
+            <div className="lp-glance" aria-hidden="true">
+              <div className="lp-glance-head"><b>Today at a glance</b><span className="lp-live">Live</span></div>
+              {GLANCE.slice(0, 3).map((g) => (
+                <div className="lp-glance-row" key={g.text}>
+                  <span className="ic"><Icon name={g.icon} size={17} /></span>
+                  <span className="txt">{g.text}</span>
+                  <span className="lp-tag">{g.tag}</span>
+                </div>
+              ))}
+            </div>
+            <div className="gl-chip" aria-hidden="true"><Icon name={GLANCE[4].icon} size={15} /> {GLANCE[4].text}</div>
           </div>
+        </div>
+      </section>
+
+      <section className="gl-people" aria-label="Who Amicable is for">
+        <div className="lp-wrap gl-people-row">
+          {PEOPLE.map((p) => (
+            <figure className="gl-person" key={p.label}>
+              <img src={p.img} alt="" loading="lazy" />
+              <figcaption><b>{p.label}</b><span>{p.line}</span></figcaption>
+            </figure>
+          ))}
         </div>
       </section>
 
       <section className="lp-section" id="features">
         <div className="lp-wrap lp-section-inner">
-          <div><span className="eyebrow">Features</span><h2>What it does for you</h2></div>
+          <div><span className="eyebrow">Features</span><h2>Less admin. <em>More time with customers.</em></h2></div>
           <div className="lp-grid">
             {BENEFITS.map((b) => (
               <div className="lp-card" key={b.title}>
@@ -124,7 +155,7 @@ export default function LandingPage() {
           <div className="lp-wrap lp-section-inner">
             <div>
               <span className="eyebrow">Live demo</span>
-              <h2>See it live</h2>
+              <h2>See it <em>live</em></h2>
               <p className="sub">Two demo businesses with fictional data. Order, chat or call the AI receptionist right in your browser.</p>
             </div>
             <div className="lp-demos">
@@ -136,8 +167,8 @@ export default function LandingPage() {
                   </div>
                   <div className="lp-demo-actions">
                     <Link className="b b-primary" to={`/b/${d.slug}`}><Icon name="Store" size={16} /> Visit the page</Link>
-                    {d.features.ordering && <Link className="b" to={`/b/${d.slug}/order`}><Icon name="ShoppingBag" size={16} /> Order</Link>}
-                    {d.features.phone && <Link className="b" to={`/b/${d.slug}/call`}><Icon name="PhoneCall" size={16} /> Call</Link>}
+                    {d.features.ordering && <Link className="b b-glass" to={`/b/${d.slug}/order`}><Icon name="ShoppingBag" size={16} /> Order</Link>}
+                    {d.features.phone && <Link className="b b-glass" to={`/b/${d.slug}/call`}><Icon name="PhoneCall" size={16} /> Call</Link>}
                   </div>
                 </article>
               ))}
@@ -146,11 +177,22 @@ export default function LandingPage() {
         </section>
       )}
 
-      <section className="lp-section alt" id="industries">
+      <section className="lp-section" id="industries">
         <div className="lp-wrap lp-section-inner">
-          <div><span className="eyebrow">Industries</span><h2>Built for your kind of business</h2></div>
+          <div><span className="eyebrow">Industries</span><h2>Built for <em>your kind</em> of business</h2></div>
+          <div className="gl-ind-photos">
+            {pictured.map((c) => (
+              <article className="gl-ind" key={c.id}>
+                <img src={INDUSTRY_PHOTO[c.id]} alt="" loading="lazy" />
+                <div className="gl-ind-cap">
+                  <span className="ic"><Icon name={c.icon} size={18} /></span>
+                  <div><h3>{c.label}</h3><p>{c.description}</p></div>
+                </div>
+              </article>
+            ))}
+          </div>
           <div className="lp-grid lp-grid-3">
-            {BUSINESS_CATEGORIES.map((c) => (
+            {others.map((c) => (
               <div className="lp-ind" key={c.id}>
                 <span className="ic"><Icon name={c.icon} size={19} /></span>
                 <div><h3>{c.label}</h3><p>{c.description}</p></div>
@@ -162,7 +204,7 @@ export default function LandingPage() {
 
       <section className="lp-section" id="how">
         <div className="lp-wrap lp-section-inner">
-          <div><span className="eyebrow">How it works</span><h2>Up and running in four steps</h2></div>
+          <div><span className="eyebrow">How it works</span><h2>Up and running in <em>four steps</em></h2></div>
           <ol className="lp-steps">
             {STEPS.map((st, i) => (
               <li key={st.title}>
@@ -175,9 +217,9 @@ export default function LandingPage() {
         </div>
       </section>
 
-      <section className="lp-section dark" id="tools">
+      <section className="lp-section" id="tools">
         <div className="lp-wrap lp-section-inner">
-          <div><span className="eyebrow">Tool library</span><h2>Turn on only what you need</h2></div>
+          <div><span className="eyebrow">Tool library</span><h2>Turn on only <em>what you need</em></h2></div>
           <div className="lp-grid lp-grid-3">
             {TOOL_CATEGORIES.map((c) => {
               const names = TOOLS.filter((t) => t.category === c.id && t.availability === "built").map((t) => t.name);
@@ -201,19 +243,22 @@ export default function LandingPage() {
       <section className="lp-section">
         <div className="lp-wrap">
           <div className="lp-band">
-            <div>
-              <h2>Ready to meet your AI front office?</h2>
-              <p>Create a workspace in minutes — pick your industry and go.</p>
+            <img src="/img/baristas.jpg" alt="" loading="lazy" />
+            <div className="lp-band-glass">
+              <div>
+                <h2>Ready to meet your <em>AI front office?</em></h2>
+                <p>Create a workspace in minutes — pick your industry and go.</p>
+              </div>
+              <Link className="b b-primary b-lg" to={signedIn ? "/app" : "/signup"}>{signedIn ? "Open my workspace" : "Get started free"} <Icon name="ArrowRight" size={17} /></Link>
             </div>
-            <Link className="b b-primary b-lg" to={signedIn ? "/app" : "/signup"}>{signedIn ? "Open my workspace" : "Get started free"} <Icon name="ArrowRight" size={17} /></Link>
           </div>
         </div>
       </section>
 
       <footer className="lp-foot">
         <div className="lp-wrap">
-          <BrandRow height={26} />
-          <span>Gaicom Hackathon 2026 · Team Red Stormz</span>
+          <BrandRow height={24} />
+          <span>Gaicom Hackathon 2026 · Team Red Stormz · Photos from Unsplash</span>
         </div>
       </footer>
     </div>

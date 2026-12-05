@@ -10,13 +10,14 @@ export function BrandRow({ height = 30 }: { height?: number }) {
   return <Link to="/" className="brand-row"><img className="brand-logo" src="/amicable-logo.png" alt="Amicable" style={{ height }} /></Link>;
 }
 
-// Split layout from the redesign: navy brand panel on the left, the form on the right.
+// Split layout: a photo panel under black glass on the left, the form on the right.
 function AuthLayout({ children }: { children: ReactNode }) {
   return (
     <div className="auth-split">
       <aside className="auth-side" aria-hidden="true">
+        <img className="auth-photo" src="/img/baristas.jpg" alt="" />
         <Link to="/" className="logo-pill" tabIndex={-1}><img className="brand-logo" src="/amicable-logo.png" alt="" /></Link>
-        <div>
+        <div className="auth-quote">
           <blockquote>“Paperwork, customers and the day's schedule — finally in one place.”</blockquote>
           <p>Your AI front office, built for small businesses.</p>
         </div>
