@@ -1,6 +1,6 @@
 // Public home page: what Amicable is, said plainly, like a note from a person rather than a product launch.
 // Warm dark glass, a soft serif and a few handwritten notes. Styles live in styles/home.css (scoped to .home).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import "@fontsource-variable/fraunces";
 import "@fontsource-variable/fraunces/wght-italic.css";
@@ -11,25 +11,25 @@ import { useSession } from "../session";
 import { useDocumentTitle } from "../components/ui";
 import { BrandRow } from "./AuthPages";
 
-// An illustrative evening chat (example only, not a real customer).
+// An illustrative evening chat (example only, not a real customer). `at` = seconds before it appears.
 const CHAT = [
-  { from: "them", text: "Hi, are you open Sunday? And do you do gluten-free?" },
-  { from: "us", text: "We're open Sunday 12 to 9, and yes, every pizza comes in a gluten-free base. Want me to put an order in for you?" },
-  { from: "them", text: "Oh perfect, maybe tomorrow. Thanks!" },
+  { from: "them", text: "hey, you open Sunday? and do you do gluten-free?", at: 0.5 },
+  { from: "us", text: "We're open Sunday 12 to 9, and yep, any pizza can come on a gluten-free base. Want me to put an order in?", at: 2.3, typing: 1.1 },
+  { from: "them", text: "ooh perfect, maybe tomorrow. thanks!!", at: 3.5 },
 ];
 
-// An illustrative morning list (example only).
-const TODAY = [
-  { done: true, text: "3 bookings came in overnight" },
-  { done: false, text: "Ring Maria back about Saturday" },
-  { done: false, text: "Food permit runs out in 20 days" },
+// An illustrative morning list (example only). `at` = seconds before it gets ticked off.
+const TODAY: { text: string; at: number | null }[] = [
+  { text: "3 new bookings came in overnight", at: 2.2 },
+  { text: "Ring Maria back about Saturday", at: 4.0 },
+  { text: "Food permit runs out in 20 days", at: null },
 ];
 
 // A normal day with Amicable, told as moments rather than features.
 const DAY = [
-  { time: "7:40", part: "am", text: "You check your phone over breakfast. There's a short list of what's on today, and nothing else." },
+  { time: "7:40", part: "am", text: "Coffee in one hand, phone in the other. There's a short list of what's on today, and that's it." },
   { time: "12:15", part: "pm", text: "Lunch rush. Someone asks on your website if you're open Sunday. They get an answer; you keep serving." },
-  { time: "3:00", part: "pm", text: "A quote needs writing. You jot the details, it drafts it, you read it over and send it when you're happy." },
+  { time: "3:00", part: "pm", text: "A quote needs writing. You jot down the details, it drafts it, you read it over and send it when you're happy." },
   { time: "9:30", part: "pm", text: "You've closed up. A customer messages anyway. They're looked after, and there's a note waiting for you tomorrow." },
 ];
 
@@ -62,6 +62,40 @@ function useDemoBusinesses(): DemoBiz[] {
   return demos;
 }
 
+/**
+ * Fade things in as they scroll into view. Anything marked data-reveal starts hidden only once this has run,
+ * so the page is never blank if scripts are slow; with reduced motion the CSS shows everything at once.
+ */
+function useReveal(deps: unknown[]) {
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    el.classList.add("hp-js");
+    const items = el.querySelectorAll<HTMLElement>("[data-reveal]:not(.is-in)");
+    if (!("IntersectionObserver" in window)) {
+      items.forEach((i) => i.classList.add("is-in"));
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => entries.forEach((e) => {
+        if (e.isIntersecting) {
+          e.target.classList.add("is-in");
+          io.unobserve(e.target);
+        }
+      }),
+      { rootMargin: "0px 0px -8% 0px", threshold: 0.12 },
+    );
+    items.forEach((i) => io.observe(i));
+    return () => io.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+  return root;
+}
+
+const delay = (s: number) => ({ "--d": `${s}s` }) as CSSProperties;
+const step = (i: number) => ({ "--i": i }) as CSSProperties;
+
 /** A hand-drawn underline, so the headline looks marked up by a person. */
 function Scribble() {
   return (
@@ -71,15 +105,26 @@ function Scribble() {
   );
 }
 
+/** A loose hand-drawn arrow, curling back towards the button. */
+function Squiggle() {
+  return (
+    <svg className="hp-arrow" viewBox="0 0 70 46" aria-hidden="true">
+      <path d="M66 6 C 50 2, 30 6, 24 20 C 20 30, 28 36, 34 30 C 40 24, 30 16, 18 24 C 12 28, 8 34, 6 40" />
+      <path d="M2 31 L 6 41 L 15 36" />
+    </svg>
+  );
+}
+
 export default function LandingPage() {
   const { me } = useSession();
   const signedIn = !!me?.user;
   const demos = useDemoBusinesses();
+  const root = useReveal([demos.length]);
   useDocumentTitle("Amicable — a helping hand for small businesses");
-  const start = signedIn ? { to: "/app", label: "Open my workspace" } : { to: "/signup", label: "Set up your business" };
+  const start = signedIn ? { to: "/app", label: "Open my workspace" } : { to: "/signup", label: "Let's get you set up" };
 
   return (
-    <div className="home">
+    <div className="home" ref={root}>
       <div className="hp-light" aria-hidden="true" />
 
       <header className="hp-top">
@@ -100,30 +145,42 @@ export default function LandingPage() {
 
       <main>
         <section className="hp-hero hp-wrap">
-          <p className="hp-hand hp-hello">hello there,</p>
+          <p className="hp-hand hp-hello hp-rise" style={delay(0.05)}>hey there!</p>
           <h1>
-            Running a small business is a lot.{" "}
-            <span className="hp-soft">Let us take a little of it <span className="hp-mark">off your hands.<Scribble /></span></span>
+            <span className="hp-rise" style={delay(0.15)}>Running a business is a lot.</span>{" "}
+            <span className="hp-soft hp-rise" style={delay(0.35)}>We'll take some of it <span className="hp-mark">off your plate.<Scribble /></span></span>
           </h1>
-          <p className="hp-lead">
-            Amicable answers your customers when you're busy, keeps an eye on your paperwork, and leaves you a short list each morning of what needs doing.
-            That's it. No dashboards to learn.
+          <p className="hp-lead hp-rise" style={delay(0.55)}>
+            Amicable chats with your customers when you're slammed, keeps an eye on the boring paperwork, and leaves you a little to-do list every morning.
+            No training. No fancy dashboards. Just fewer things to remember.
           </p>
-          <div className="hp-actions">
-            <Link className="hp-btn" to={start.to}>{start.label}</Link>
-            {demos.length > 0 && <a className="hp-link" href="#try">or look around a pretend shop first</a>}
+          <div className="hp-actions hp-rise" style={delay(0.7)}>
+            <Link className="hp-btn hp-btn-go" to={start.to}>{start.label}<span className="hp-btn-arrow" aria-hidden="true">→</span></Link>
+            {demos.length > 0 && <a className="hp-link" href="#try">or just poke around a demo shop</a>}
+            {!signedIn && <span className="hp-hand hp-nudge" aria-hidden="true"><Squiggle />takes about 2 minutes</span>}
           </div>
 
           <div className="hp-notes" aria-hidden="true">
-            <figure className="hp-glass hp-chat">
+            <figure className="hp-glass hp-chat hp-pop" style={delay(0.3)}>
+              <span className="hp-tape" />
               <figcaption className="hp-hand">a customer, 9:40 pm</figcaption>
-              {CHAT.map((m, i) => <p key={i} className={`hp-bubble ${m.from}`} style={{ animationDelay: `${0.4 + i * 0.5}s` }}>{m.text}</p>)}
+              {CHAT.map((m, i) => (
+                <div key={i} className="hp-msg-wrap">
+                  {m.typing != null && <span className="hp-typing" style={{ ...delay(m.typing), "--until": `${m.at}s` } as CSSProperties}><i /><i /><i /></span>}
+                  <p className={`hp-bubble ${m.from}`} style={delay(m.at)}>{m.text}</p>
+                </div>
+              ))}
               <span className="hp-tag">example</span>
             </figure>
-            <figure className="hp-glass hp-today">
+            <figure className="hp-glass hp-today hp-pop" style={delay(0.6)}>
+              <span className="hp-tape" />
               <figcaption className="hp-hand">your morning list</figcaption>
               <ul>
-                {TODAY.map((t) => <li key={t.text} className={t.done ? "done" : ""}><span className="box" />{t.text}</li>)}
+                {TODAY.map((t) => (
+                  <li key={t.text} className={t.at != null ? "ticks" : ""} style={t.at != null ? delay(t.at) : undefined}>
+                    <span className="box" /><span className="txt">{t.text}</span>
+                  </li>
+                ))}
               </ul>
               <span className="hp-tag">example</span>
             </figure>
@@ -131,10 +188,10 @@ export default function LandingPage() {
         </section>
 
         <section className="hp-section hp-wrap" aria-labelledby="day">
-          <h2 id="day">A normal day, <span className="hp-soft">a bit lighter.</span></h2>
-          <ol className="hp-glass hp-day">
-            {DAY.map((d) => (
-              <li key={d.time + d.part}>
+          <h2 id="day" data-reveal>A normal day, <span className="hp-soft">a bit lighter.</span></h2>
+          <ol className="hp-glass hp-day" data-reveal>
+            {DAY.map((d, i) => (
+              <li key={d.time + d.part} data-reveal style={step(i)}>
                 <span className="hp-time">{d.time}<small>{d.part}</small></span>
                 <p>{d.text}</p>
               </li>
@@ -142,7 +199,7 @@ export default function LandingPage() {
           </ol>
         </section>
 
-        <section className="hp-section hp-wrap hp-who">
+        <section className="hp-section hp-wrap hp-who" data-reveal>
           <p>
             Made for the salon, the kitchen, the corner shop, the contractor's van and the estate agent's desk.
             <span className="hp-soft"> Anyone who spends more time behind the counter than behind a computer.</span>
@@ -150,27 +207,27 @@ export default function LandingPage() {
         </section>
 
         <section className="hp-section hp-wrap" aria-labelledby="straight">
-          <h2 id="straight">Straight answers.</h2>
+          <h2 id="straight" data-reveal>Straight answers.</h2>
           <div className="hp-two">
-            <div className="hp-glass hp-list">
+            <div className="hp-glass hp-list" data-reveal style={step(0)}>
               <h3>What it does</h3>
               <ul>{DOES.map((x) => <li key={x}>{x}</li>)}</ul>
             </div>
-            <div className="hp-glass hp-list hp-list-wont">
+            <div className="hp-glass hp-list hp-list-wont" data-reveal style={step(1)}>
               <h3>What it won't do</h3>
               <ul>{WONT.map((x) => <li key={x}>{x}</li>)}</ul>
             </div>
           </div>
-          <p className="hp-small">Setting up takes about two minutes. You pick which parts to switch on, and you can switch them off again whenever you like.</p>
+          <p className="hp-small" data-reveal>Setting up takes about two minutes. You pick which parts to switch on, and you can switch them off again whenever you like.</p>
         </section>
 
         {demos.length > 0 && (
           <section className="hp-section hp-wrap" id="try" aria-labelledby="try-h">
-            <h2 id="try-h">Have a look around.</h2>
-            <p className="hp-hand hp-aside">pretend shops, made-up details. poke at anything!</p>
+            <h2 id="try-h" data-reveal>Have a look around.</h2>
+            <p className="hp-hand hp-aside" data-reveal>pretend shops, made-up details. poke at anything!</p>
             <div className="hp-demos">
-              {demos.map((d) => (
-                <article className="hp-glass hp-demo" key={d.slug}>
+              {demos.map((d, i) => (
+                <article className="hp-glass hp-demo" key={d.slug} data-reveal style={step(i)}>
                   <h3>{d.name}</h3>
                   {d.description && <p>{d.description}</p>}
                   <div className="hp-demo-links">
@@ -185,13 +242,14 @@ export default function LandingPage() {
         )}
 
         <section className="hp-section hp-wrap">
-          <div className="hp-glass hp-letter">
+          <div className="hp-glass hp-letter" data-reveal>
+            <span className="hp-tape" />
             <p>
               We built Amicable at the Gaicom Hackathon 2026 for people who run small places and never have enough hours in the day.
               We wanted something you could set up over a cup of coffee, with no manual and no jargon. If it isn't saving you time, it isn't doing its job.
             </p>
             <p className="hp-hand hp-sign">Team Red Stormz</p>
-            <Link className="hp-btn" to={start.to}>{start.label}</Link>
+            <Link className="hp-btn hp-btn-go" to={start.to}>{start.label}<span className="hp-btn-arrow" aria-hidden="true">→</span></Link>
           </div>
         </section>
       </main>
