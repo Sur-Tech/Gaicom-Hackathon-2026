@@ -5141,6 +5141,54 @@ ${caps.faq.trim()}`);
     console.info(`[agent] ${channel} session ${id2.slice(0, 8)} started for ${b.slug}`);
     return { sessionId: id2, greeting: caps.greeting, state: this.state(s) };
   }
+  /**
+   * Serverless hosting runs several instances, each with its own memory: a call can reach one
+   * that never saw it. The page sends the recent transcript, so this instance picks the
+   * conversation up instead of hanging up (the cart is rebuilt from the conversation).
+   */
+  resume(sessionId, bid, r) {
+    if (this.sessions.has(sessionId) || !/^[0-9a-f-]{36}$/i.test(sessionId)) return;
+    if (!this.s.platform.isEnabled(bid, this.toolFor(r.channel))) return;
+    const now = this.s.clock();
+    const ws = this.s.workspace(bid);
+    const callerNumber = r.callerNumber ?? null;
+    const conversationId = ws.startConversation(r.channel === "phone" ? "phone" : "chat", { contact: callerNumber });
+    const who = r.channel === "phone" ? "Caller" : "Visitor";
+    const said = r.history.filter((h) => h.text.trim()).slice(-20);
+    const messages = [];
+    if (said.length) {
+      const transcript = said.map((h) => `${h.role === "caller" ? who : "You"}: ${h.text.trim().slice(0, 1500)}`).join("\n");
+      messages.push({ role: "user", content: `[${r.channel === "phone" ? `Call in progress. Caller ID: ${callerNumber ?? "unavailable"}.` : "Chat in progress."} The conversation so far:
+${transcript}
+(Any order draft must be rebuilt with update_order before it can be placed.)]` });
+      messages.push({ role: "assistant", content: "Understood." });
+    }
+    const turns = said.filter((h) => h.role === "caller").length;
+    this.sessions.set(sessionId, {
+      id: sessionId,
+      bid,
+      clientKey: null,
+      channel: r.channel,
+      conversationId,
+      callerNumber,
+      messages,
+      draft: null,
+      draftVersion: 0,
+      draftTurn: -1,
+      turn: Math.max(1, turns),
+      lastUserText: "",
+      busy: false,
+      ended: false,
+      closed: false,
+      lastActivity: now,
+      lastQuote: null,
+      placed: null,
+      bookings: [],
+      messageTaken: false,
+      customerName: null
+    });
+    console.info(`[agent] ${r.channel} session ${sessionId.slice(0, 8)} resumed on this instance (${said.length} lines of history)`);
+  }
   end(sessionId, bid) {
     const s = this.get(sessionId, bid);
     this.finish(s);
@@ -5195,7 +5243,8 @@ ${caps.faq.trim()}`);
       messageTaken: s.messageTaken
     };
   }
-  async turn(sessionId, bid, rawText) {
+  async turn(sessionId, bid, rawText, resume) {
+    if (resume) this.resume(sessionId, bid, resume);
     const s = this.get(sessionId, bid);
     if (s.ended) throw new AgentError(409, "This conversation has ended.");
     if (s.busy) throw new AgentError(409, "Still working on your last message.");
@@ -7837,8 +7886,16 @@ function publicRoutes(app, s, agent, opts) {
   app.post("/api/public/:slug/agent/:sid/turn", async (req) => {
     turnLimit(req, "turn");
     const b = biz(req);
-    const { text } = parse(z5.object({ text: z5.string().min(1).max(600) }), req.body);
-    return agent.turn(req.params.sid, b.id, text);
+    const { text, resume } = parse(z5.object({
+      text: z5.string().min(1).max(600),
+      // The recent transcript, so another server instance can pick the conversation up.
+      resume: z5.object({
+        channel: z5.enum(["phone", "chat"]),
+        callerNumber: z5.string().max(40).nullish(),
+        history: z5.array(z5.object({ role: z5.enum(["caller", "agent"]), text: z5.string().max(1500) })).max(30)
+      }).nullish()
+    }), req.body);
+    return agent.turn(req.params.sid, b.id, text, resume ?? null);
   });
   app.post("/api/public/:slug/agent/:sid/end", async (req) => agent.end(req.params.sid, biz(req).id));
   app.get("/api/public/:slug/menu", async (req) => ordering(biz(req)).getMenu());

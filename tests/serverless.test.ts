@@ -5,6 +5,28 @@ import { makeEnv, restaurant } from "./helpers";
 
 afterEach(() => { delete process.env.SESSION_SECRET; });
 
+describe("a call or chat continues on another instance", () => {
+  it("picks the conversation up from the transcript the page sends, instead of hanging up", async () => {
+    const { CustomerAgent } = await import("../server/ai/customerAgent");
+    const { scriptedClient, text } = await import("./helpers");
+    const seen: string[] = [];
+    const m = scriptedClient((req) => { seen.push(JSON.stringify(req.messages)); return text("Sure, one large pepperoni. Anything else?"); });
+    const env = await makeEnv({ client: m.client });
+    const r = await restaurant(env.s, "Slice Spot");
+    const first = new CustomerAgent(env.s);
+    const call = first.start(r.business.id, "phone", "(555) 010-7799");
+    const other = new CustomerAgent(env.s); // another instance: never saw this call
+    await expect(other.turn(call.sessionId, r.business.id, "That's all")).rejects.toThrow(/has ended/);
+    const out = await other.turn(call.sessionId, r.business.id, "That's all", {
+      channel: "phone", callerNumber: "(555) 010-7799",
+      history: [{ role: "agent", text: call.greeting }, { role: "caller", text: "One large pepperoni please, I'm Riley." }, { role: "agent", text: "One large pepperoni for Riley. Anything else?" }],
+    });
+    expect(out.reply).toMatch(/pepperoni/);
+    expect(seen.at(-1)).toContain("One large pepperoni please, I'm Riley.");
+    expect(seen.at(-1)).toContain("Caller: That's all");
+  });
+});
+
 describe("signed session cookies (SESSION_SECRET)", () => {
   it("any instance with the same secret and user accepts the cookie; tampering or expiry is refused", async () => {
     process.env.SESSION_SECRET = "test-secret-0123456789abcdef";

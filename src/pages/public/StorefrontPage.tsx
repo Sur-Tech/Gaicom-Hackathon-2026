@@ -81,7 +81,9 @@ function ChatWidget({ biz }: { biz: PublicBiz }) {
     setMsgs((m) => [...m, { who: "me", text: t }]);
     setBusy(true);
     try {
-      const r = await api<{ reply: string; state: AgentState }>(`/api/public/${biz.slug}/agent/${sid}/turn`, { body: { text: t } });
+      // The transcript so far, so any server instance can continue the chat.
+      const history = msgs.filter((m) => m.who === "me" || m.who === "ai").slice(-20).map((m) => ({ role: m.who === "me" ? "caller" : "agent", text: m.text }));
+      const r = await api<{ reply: string; state: AgentState }>(`/api/public/${biz.slug}/agent/${sid}/turn`, { body: { text: t, resume: { channel: "chat", callerNumber: null, history } } });
       setMsgs((m) => [...m, { who: "ai", text: r.reply }]);
       setState(r.state);
       voice.replied(r.reply);

@@ -90,8 +90,16 @@ export function publicRoutes(app: FastifyInstance, s: Services, agent: CustomerA
   app.post<S<{ sid: string }>>("/api/public/:slug/agent/:sid/turn", async (req) => {
     turnLimit(req, "turn");
     const b = biz(req);
-    const { text } = parse(z.object({ text: z.string().min(1).max(600) }), req.body);
-    return agent.turn(req.params.sid, b.id, text);
+    const { text, resume } = parse(z.object({
+      text: z.string().min(1).max(600),
+      // The recent transcript, so another server instance can pick the conversation up.
+      resume: z.object({
+        channel: z.enum(["phone", "chat"]),
+        callerNumber: z.string().max(40).nullish(),
+        history: z.array(z.object({ role: z.enum(["caller", "agent"]), text: z.string().max(1500) })).max(30),
+      }).nullish(),
+    }), req.body);
+    return agent.turn(req.params.sid, b.id, text, resume ?? null);
   });
 
   app.post<S<{ sid: string }>>("/api/public/:slug/agent/:sid/end", async (req) => agent.end(req.params.sid, biz(req).id));

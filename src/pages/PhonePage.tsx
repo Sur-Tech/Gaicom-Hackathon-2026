@@ -30,6 +30,9 @@ export default function PhonePage() {
   const [callerNumber, setCallerNumber] = useState("(555) 014-2277");
   const [call, setCall] = useState<CallState | null>(null);
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
+  // The transcript so far, sent with each turn so any server instance can continue the call.
+  const bubblesRef = useRef<Bubble[]>([]);
+  bubblesRef.current = bubbles;
   const [mic, setMic] = useState<Mic>("idle");
   const [interim, setInterim] = useState("");
   const [text, setText] = useState("");
@@ -151,11 +154,12 @@ export default function PhonePage() {
       const c = callRef.current;
       if (!c || c.ended) return;
       stopListening();
+      const history = bubblesRef.current.filter((x) => x.who === "caller" || x.who === "agent").slice(-20).map((x) => ({ role: x.who === "caller" ? "caller" : "agent", text: x.text }));
       setBubbles((b) => [...b, { who: "caller", text: said }]);
       setMic("thinking");
       setError(null);
       try {
-        const res = await api<{ reply: string; state: CallState }>(`/api/public/${slug}/agent/${c.sessionId}/turn`, { body: { text: said } });
+        const res = await api<{ reply: string; state: CallState }>(`/api/public/${slug}/agent/${c.sessionId}/turn`, { body: { text: said, resume: { channel: "phone", callerNumber, history } } });
         setCall(res.state);
         callRef.current = res.state;
         setBubbles((b) => [...b, { who: "agent", text: res.reply }]);
@@ -166,7 +170,7 @@ export default function PhonePage() {
         setError((e as ApiError).message);
       }
     },
-    [speak, endUi, slug],
+    [speak, endUi, slug, callerNumber],
   );
   const sendRef = useRef(send);
   sendRef.current = send;
