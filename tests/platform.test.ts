@@ -29,6 +29,16 @@ describe("accounts and onboarding", () => {
     expect((await app.inject({ url: "/api/auth/me", cookies })).json().user).toBeNull();
   });
 
+  it("limits sign-in attempts from one address even when every email is different", async () => {
+    const { app } = await makeEnv();
+    const codes: number[] = [];
+    for (let i = 0; i < 32; i++) {
+      codes.push((await app.inject({ method: "POST", url: "/api/auth/login", payload: { email: `spray${i}@x.example`, password: "wrongpass1" } })).statusCode);
+    }
+    expect(codes.slice(0, 30).every((c) => c === 401)).toBe(true);
+    expect(codes.slice(30)).toEqual([429, 429]);
+  });
+
   it("leaves no half-made account when the business details on sign-up are invalid", async () => {
     const { app } = await makeEnv();
     const closed = { tue: null, wed: null, thu: null, fri: null, sat: null, sun: null };

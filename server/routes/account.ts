@@ -32,6 +32,8 @@ const businessPatch = z.object(businessFields).partial();
 
 export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assistant, opts: { secureCookies: boolean }) {
   const authLimit = limiter(10, 10 * 60_000);
+  // authLimit on login is per address + email; this caps one address across all emails.
+  const loginIpLimit = limiter(30, 10 * 60_000);
   const aiLimit = limiter(30, 60_000);
 
   const setSession = (reply: FastifyReply, userId: string) => {
@@ -60,9 +62,11 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
       }),
       req.body,
     );
-    // One transaction: if the business details are invalid, no half-made account is left behind.
+    // Hash the password first (async, off the main thread), then write account + business in
+    // one transaction: if the business details are invalid, no half-made account is left behind.
+    const prepared = await s.auth.prepareUser(body);
     const { user, business } = tx(s.db, () => {
-      const user = s.auth.createUser(body);
+      const user = s.auth.insertUser(prepared);
       return { user, business: body.business ? s.platform.createBusiness(user.id, body.business) : null };
     });
     setSession(reply, user.id);
@@ -72,8 +76,9 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
 
   app.post("/api/auth/login", async (req, reply) => {
     const body = parse(z.object({ email: z.string().max(120), password: z.string().max(200) }), req.body);
+    loginIpLimit(req, "login");
     authLimit(req, body.email.toLowerCase());
-    const user = s.auth.checkCredentials(body.email, body.password);
+    const user = await s.auth.checkCredentials(body.email, body.password);
     if (!user) {
       console.warn(`[auth] failed sign-in from ${req.ip}`);
       throw new AuthError(401, "That email and password don't match.");

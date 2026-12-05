@@ -13,7 +13,7 @@ const key = () => `test-key-${++keyN}-${Math.random().toString(36).slice(2)}`;
 
 async function setup() {
   const env = await makeEnv();
-  const r = restaurant(env.s);
+  const r = await restaurant(env.s);
   return { ...env, ...r, service: r.orders, db: env.s.db, bid: r.business.id };
 }
 
@@ -128,8 +128,8 @@ describe("order service", () => {
     expect(ctx.service.pace()).toEqual({ factor: 1.5, samples: 3 });
   });
 
-  it("keeps two restaurants' kitchens completely separate", () => {
-    const other = restaurant(ctx.s, "Second Slice");
+  it("keeps two restaurants' kitchens completely separate", async () => {
+    const other = await restaurant(ctx.s, "Second Slice");
     for (let i = 0; i < 5; i++) ctx.service.createOrder({ source: "web", customerName: `Q${i}`, lines: [{ itemId: "supreme", size: "xlarge", quantity: 3 }], idempotencyKey: key() });
     const mine = ctx.service.quote([largePep]);
     const theirs = other.orders.quote([largePep]);
@@ -231,7 +231,7 @@ describe("public ordering API", () => {
   let bid: string;
   beforeEach(async () => {
     env = await makeEnv({ ordersPer10Min: 100 });
-    bid = restaurant(env.s).business.id;
+    bid = (await restaurant(env.s)).business.id;
   });
   const base = "/api/public/amicable";
 
@@ -249,7 +249,7 @@ describe("public ordering API", () => {
 
   it("rate-limits order spam from one address", async () => {
     const strict = await makeEnv({ ordersPer10Min: 3 });
-    restaurant(strict.s);
+    await restaurant(strict.s);
     const codes = [];
     for (let i = 0; i < 5; i++) {
       codes.push((await strict.app.inject({ method: "POST", url: `${base}/orders`, payload: { customerName: "S", lines: [largePep], idempotencyKey: `spam-key-${i}` } })).statusCode);

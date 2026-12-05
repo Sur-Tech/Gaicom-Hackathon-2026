@@ -62,7 +62,7 @@ function asOf<T>(t: number, fn: () => T): T {
 
 // ============================ Amicable ============================
 
-const alex = s.auth.createUser({ email: "owner@amicable.example", name: "Alex Moreno", password: DEMO_PASSWORD });
+const alex = await s.auth.createUser({ email: "owner@amicable.example", name: "Alex Moreno", password: DEMO_PASSWORD });
 const pizza = asOf(realNow - (DAYS + 2) * 86_400_000, () =>
   s.platform.createBusiness(alex.id, {
     name: "Amicable",
@@ -224,7 +224,7 @@ This license must be posted in public view. Renewal applications must be receive
 
 // ============================ Harbor Point Realty ============================
 
-const jordan = s.auth.createUser({ email: "owner@harborpoint.example", name: "Jordan Ellis", password: DEMO_PASSWORD });
+const jordan = await s.auth.createUser({ email: "owner@harborpoint.example", name: "Jordan Ellis", password: DEMO_PASSWORD });
 const realty = asOf(at(-30, "09:00"), () =>
   s.platform.createBusiness(jordan.id, {
     name: "Harbor Point Realty",

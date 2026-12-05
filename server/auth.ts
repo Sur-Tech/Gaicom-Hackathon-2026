@@ -15,17 +15,24 @@ export class AuthError extends Error {
 
 const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 };
 
-export function hashPassword(password: string): string {
+// Async scrypt runs on libuv's thread pool, so hashing never blocks other requests.
+function scrypt(password: string, salt: Buffer, keylen: number, N: number): Promise<Buffer> {
+  return new Promise((resolve, reject) =>
+    crypto.scrypt(password, salt, keylen, { N, r: SCRYPT.r, p: SCRYPT.p }, (err, key) => (err ? reject(err) : resolve(key))),
+  );
+}
+
+export async function hashPassword(password: string): Promise<string> {
   const salt = crypto.randomBytes(16);
-  const hash = crypto.scryptSync(password, salt, SCRYPT.keylen, { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p });
+  const hash = await scrypt(password, salt, SCRYPT.keylen, SCRYPT.N);
   return `scrypt$${SCRYPT.N}$${salt.toString("base64")}$${hash.toString("base64")}`;
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const [scheme, n, saltB64, hashB64] = stored.split("$");
   if (scheme !== "scrypt" || !n || !saltB64 || !hashB64) return false;
   const expected = Buffer.from(hashB64, "base64");
-  const actual = crypto.scryptSync(password, Buffer.from(saltB64, "base64"), expected.length, { N: Number(n), r: SCRYPT.r, p: SCRYPT.p });
+  const actual = await scrypt(password, Buffer.from(saltB64, "base64"), expected.length, Number(n));
   return crypto.timingSafeEqual(expected, actual);
 }
 
@@ -38,7 +45,8 @@ export function passwordProblem(password: string): string | null {
 }
 
 const tokenHash = (token: string) => crypto.createHash("sha256").update(token).digest("hex");
-const DUMMY_HASH = hashPassword("timing-equalizer-1");
+let dummyHash: Promise<string> | null = null;
+const DUMMY_HASH = () => (dummyHash ??= hashPassword("timing-equalizer-1"));
 
 export interface SessionUser {
   id: string;
@@ -46,33 +54,55 @@ export interface SessionUser {
   name: string;
 }
 
+/** A validated sign-up with its password already hashed, ready to insert. */
+export interface PreparedUser {
+  email: string;
+  name: string;
+  passwordHash: string;
+}
+
 export class Auth {
   constructor(private db: DB, private clock: () => number = Date.now) {}
 
-  createUser(input: { email: string; name: string; password: string }): SessionUser {
-    const problem = passwordProblem(input.password);
-    if (problem) throw new AuthError(400, problem);
-    const email = input.email.trim().toLowerCase();
+  private emailTaken(email: string): void {
     if (this.db.prepare("SELECT 1 FROM users WHERE email = ?").get(email)) {
       throw new AuthError(409, "An account with that email already exists. Try signing in.");
     }
+  }
+
+  /** Validate a sign-up and hash its password (the slow part), without writing anything. */
+  async prepareUser(input: { email: string; name: string; password: string }): Promise<PreparedUser> {
+    const problem = passwordProblem(input.password);
+    if (problem) throw new AuthError(400, problem);
+    const email = input.email.trim().toLowerCase();
+    this.emailTaken(email);
+    return { email, name: input.name.trim(), passwordHash: await hashPassword(input.password) };
+  }
+
+  /** Insert a prepared user. Synchronous, so it can run inside a database transaction. */
+  insertUser(p: PreparedUser): SessionUser {
+    this.emailTaken(p.email); // another sign-up may have taken the email while we were hashing
     const id = crypto.randomUUID();
     this.db
       .prepare("INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)")
-      .run(id, email, input.name.trim(), hashPassword(input.password), this.clock());
-    return { id, email, name: input.name.trim() };
+      .run(id, p.email, p.name, p.passwordHash, this.clock());
+    return { id, email: p.email, name: p.name };
+  }
+
+  async createUser(input: { email: string; name: string; password: string }): Promise<SessionUser> {
+    return this.insertUser(await this.prepareUser(input));
   }
 
   /** Returns the user, or null for a wrong email or password (same answer for both). */
-  checkCredentials(email: string, password: string): SessionUser | null {
+  async checkCredentials(email: string, password: string): Promise<SessionUser | null> {
     const row = this.db.prepare("SELECT id, email, name, password_hash FROM users WHERE email = ?").get(email.trim().toLowerCase()) as
       | { id: string; email: string; name: string; password_hash: string }
       | undefined;
     if (!row) {
-      verifyPassword(password, DUMMY_HASH); // similar timing for unknown emails
+      await verifyPassword(password, await DUMMY_HASH()); // similar timing for unknown emails
       return null;
     }
-    return verifyPassword(password, row.password_hash) ? { id: row.id, email: row.email, name: row.name } : null;
+    return (await verifyPassword(password, row.password_hash)) ? { id: row.id, email: row.email, name: row.name } : null;
   }
 
   createSession(userId: string): string {

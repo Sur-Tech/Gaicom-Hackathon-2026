@@ -60,7 +60,7 @@ Narrate: "It can't place anything until I clearly say yes, and the price comes f
 
 ## Honest disclosures (if judges ask)
 
-- **Phone:** a browser voice simulator rather than a real phone number. The agent is real Claude with real tool calls; the Twilio wiring is documented in the README but not built.
+- **Phone:** a browser voice simulator rather than a real phone number. The agent is a real AI model (via Groq) with real tool calls; the Twilio wiring is documented in the README but not built.
 - **Menu:** sample data, not Turano's real menu or prices.
 - **SMS promotions:** opt-in consent is captured; sending is not built.
 - **Owner analytics:** the data is stored (two weeks of seeded history), but there is no screen.

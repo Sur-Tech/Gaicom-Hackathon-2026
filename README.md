@@ -63,13 +63,13 @@ Also see [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) (three-minute judging demo
         │  REST + SSE              │  REST                    │  REST + SSE
         ▼                          ▼                          ▼
  ┌────────────────────────── Fastify API (server/app.ts) ───────────────────────────┐
- │ validation (zod) · rate limits · security headers · kitchen session cookie       │
+ │ validation (zod) · rate limits · security headers · account session cookie       │
  │                                                                                  │
- │  PhoneAgent (server/phone/agent.ts)                                              │
+ │  CustomerAgent (server/ai/customerAgent.ts)                                      │
  │    AI tool loop   → update_order · get_wait_time · place_order · end_call      │
  │                    │                                                             │
  │                    ▼                                                             │
- │  OrderService (server/orders.ts)  ◄── one service for every order source         │
+ │  OrderService (server/restaurant/orders.ts)  ◄── one service for every source    │
  │    priceCart (shared/pricing.ts) — server-side prices only                       │
  │    quote / createOrder / transition / recompute / getBoard                       │
  │                    │                                                             │
@@ -111,6 +111,7 @@ All are documented in [`.env.example`](.env.example). Never commit `.env`.
 | `DATABASE_FILE` | No | SQLite file, default `data/stormdesk.db`. |
 | `UPLOADS_DIR` | No | Folder for uploaded documents, default `data/uploads`. |
 | `COOKIE_SECURE` | No | `true` when served over HTTPS (marks the sign-in cookie Secure). |
+| `DEMO_PASSWORD` | No | Password for the seeded demo accounts, default `demo-pass-2026`. |
 
 ## Database setup
 
@@ -121,6 +122,8 @@ There's nothing to install. On first start the server creates the SQLite file (d
 ```bash
 DATABASE_FILE=data/demo.db npm run seed:demo
 ```
+
+It creates two demo owner accounts, both with the password `demo-pass-2026` (or `DEMO_PASSWORD`): `owner@amicable.example` (the Amicable restaurant) and `owner@harborpoint.example` (Harbor Point Realty).
 
 ## Development commands
 
@@ -174,12 +177,12 @@ Safety rails:
 
 ## Configuring real Twilio integration
 
-**Not implemented in this build.** We used the browser simulator, as the spec allows. The phone agent is transport-independent: `PhoneAgent.startCall()` / `turn(callId, text)` / `hangup()` take text in and give text out. To connect a real phone number:
+**Not implemented in this build.** We used the browser simulator, as the spec allows. The phone agent is transport-independent: `CustomerAgent.start(businessId, "phone", callerNumber)` / `turn(sessionId, businessId, text)` / `end(sessionId, businessId)` take text in and give text out. To connect a real phone number:
 
 1. **Twilio account:** buy a voice-capable number (paid service).
 2. **Public HTTPS URL** for the server (a deployed host or a tunnel), with `COOKIE_SECURE=true`.
 3. **Voice webhook:** point the number's "A call comes in" webhook to a new route, e.g. `POST /api/twilio/voice`. That route should return TwiML using `<Connect><ConversationRelay url="wss://…/api/twilio/relay" welcomeGreeting="…"/></Connect>`. ConversationRelay handles speech-to-text and text-to-speech.
-4. **WebSocket route** `/api/twilio/relay`: on `setup`, call `phone.startCall(callerNumber)`; on each `prompt` message, call `phone.turn(callId, voicePrompt)` and send the reply back as a `text` message; on close, call `phone.hangup()`.
+4. **WebSocket route** `/api/twilio/relay`: on `setup`, call `agent.start(businessId, "phone", callerNumber)`; on each `prompt` message, call `agent.turn(sessionId, businessId, voicePrompt)` and send the reply back as a `text` message; on close, call `agent.end(sessionId, businessId)`.
 5. **Verify webhook signatures** with `X-Twilio-Signature` and your `TWILIO_AUTH_TOKEN`. Add `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` to `.env`, and never commit them.
 
 ## How scheduling works
@@ -240,7 +243,6 @@ npm test
 - **SMS promotions:** consent (opt-in time and source) and the `sms_messages` table exist, but no sending: no Twilio SMS, no campaign screen, no STOP handler yet.
 - **Owner analytics:** two weeks of seeded history and the query (`OrderService.ordersBetween`) exist, but no analytics screen.
 - **Single process and SQLite:** right for one restaurant, not multiple locations. Phone sessions are kept in memory, so a restart drops in-progress calls (placed orders are safe in the database).
-- **Kitchen auth** is one shared PIN, not per-employee accounts.
 - **Web Speech recognition** quality depends on the browser; it is best in Chrome or Edge.
 
 ## Completed vs. mocked
