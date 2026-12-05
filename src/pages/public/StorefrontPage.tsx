@@ -5,6 +5,8 @@ import { api } from "../../api";
 import { Icon, Spinner } from "../../components/ui";
 import { WEEKDAYS, type Hours } from "../../../shared/platform";
 import { localParts } from "../../../shared/time";
+import { useVoiceChat } from "../../voice";
+import { MicButton, SpeakerToggle, VoiceStatus } from "../../components/Voice";
 
 interface PublicBiz {
   name: string; slug: string; categories: string[]; description: string | null; services: string | null; address: string | null; city: string | null;
@@ -65,16 +67,16 @@ function ChatWidget({ biz }: { biz: PublicBiz }) {
       setSid(r.sessionId);
       setState(r.state);
       setMsgs([{ who: "ai", text: r.greeting }]);
+      voice.replied(r.greeting);
     } catch (e) {
       setMsgs([{ who: "sys", text: (e as Error).message }]);
     } finally {
       setBusy(false);
     }
   };
-  const send = async (e: FormEvent) => {
-    e.preventDefault();
-    const t = text.trim();
-    if (!t || !sid || busy) return;
+  const sendText = async (raw: string) => {
+    const t = raw.trim();
+    if (!t || !sid || busy || state?.ended) return;
     setText("");
     setMsgs((m) => [...m, { who: "me", text: t }]);
     setBusy(true);
@@ -82,11 +84,24 @@ function ChatWidget({ biz }: { biz: PublicBiz }) {
       const r = await api<{ reply: string; state: AgentState }>(`/api/public/${biz.slug}/agent/${sid}/turn`, { body: { text: t } });
       setMsgs((m) => [...m, { who: "ai", text: r.reply }]);
       setState(r.state);
+      voice.replied(r.reply);
     } catch (err) {
       setMsgs((m) => [...m, { who: "sys", text: (err as Error).message }]);
     } finally {
       setBusy(false);
     }
+  };
+  const sendRef = useRef(sendText);
+  sendRef.current = sendText;
+  const voice = useVoiceChat((said) => void sendRef.current(said));
+  const send = (e: FormEvent) => {
+    e.preventDefault();
+    void sendText(text);
+  };
+  const close = () => {
+    voice.stopListening();
+    voice.stopSpeaking();
+    setOpen(false);
   };
   return (
     <>
@@ -94,21 +109,29 @@ function ChatWidget({ biz }: { biz: PublicBiz }) {
         <div className="chat-panel" role="dialog" aria-label={`Chat with ${biz.name}`}>
           <div className="chat">
             <div className="chat-log" ref={logRef} aria-live="polite">
-              <div className="row between"><b>{biz.name}</b><button className="icon-btn" onClick={() => setOpen(false)} aria-label="Close chat"><Icon name="X" size={16} /></button></div>
+              <div className="row between">
+                <b>{biz.name}</b>
+                <span className="row" style={{ gap: 2 }}>
+                  <SpeakerToggle voice={voice} />
+                  <button className="icon-btn" onClick={close} aria-label="Close chat"><Icon name="X" size={16} /></button>
+                </span>
+              </div>
               <p className="tiny faint" style={{ marginTop: -6 }}>AI assistant · answers from this business's info · can make mistakes</p>
               {msgs.map((m, i) => <div key={i} className={`msg ${m.who === "me" ? "me" : m.who === "ai" ? "ai" : "sys"}`}>{m.text}</div>)}
               {state?.bookings.map((b) => <div key={b.id} className="note note-ok small"><Icon name="Check" size={14} /> Booked: {b.service} · {b.when}</div>)}
               {state?.messageTaken && <div className="note note-info small">Your message was passed to the team.</div>}
               {busy && <div className="msg ai muted">…</div>}
             </div>
+            <VoiceStatus voice={voice} />
             <form className="chat-form" onSubmit={send}>
-              <input className="in" placeholder={state?.ended ? "Chat ended" : "Type a message…"} value={text} onChange={(e) => setText(e.target.value)} maxLength={600} disabled={!sid || state?.ended} aria-label="Message" />
+              <input className="in" placeholder={state?.ended ? "Chat ended" : voice.canListen ? "Type or tap the mic…" : "Type a message…"} value={text} onChange={(e) => setText(e.target.value)} maxLength={600} disabled={!sid || state?.ended} aria-label="Message" />
+              <MicButton voice={voice} disabled={!sid || busy || state?.ended} />
               <button className="b b-primary" disabled={!sid || busy || !text.trim() || state?.ended} aria-label="Send"><Icon name="Send" size={16} /></button>
             </form>
           </div>
         </div>
       )}
-      <button className="b b-primary b-lg chat-bubble-btn" onClick={() => (open ? setOpen(false) : start())}><Icon name="MessageCircle" /> {open ? "Close chat" : "Chat with us"}</button>
+      <button className="b b-primary b-lg chat-bubble-btn" onClick={() => (open ? close() : start())}><Icon name="MessageCircle" /> {open ? "Close chat" : "Chat with us"}</button>
     </>
   );
 }

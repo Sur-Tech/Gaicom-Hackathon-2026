@@ -4,6 +4,8 @@ import { api } from "../../api";
 import { useBiz } from "../../session";
 import { Markdown } from "../../components/Markdown";
 import { AiOffNote, Icon, PageHeader } from "../../components/ui";
+import { MicButton, SpeakerToggle, VoiceStatus } from "../../components/Voice";
+import { useVoiceChat } from "../../voice";
 
 interface Action { kind: string; label: string; link: string }
 interface Turn { role: "me" | "ai" | "error"; text: string; actions?: Action[] }
@@ -43,12 +45,16 @@ export default function AssistantPage() {
       const r = await api<{ sessionId: string; reply: string; actions: Action[] }>(b("/assistant"), { body: { sessionId, text: msg } });
       setSessionId(r.sessionId);
       setTurns((t) => [...t, { role: "ai", text: r.reply, actions: r.actions }]);
+      voice.replied(r.reply);
     } catch (e) {
       setTurns((t) => [...t, { role: "error", text: (e as Error).message }]);
     } finally {
       setBusy(false);
     }
   };
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const voice = useVoiceChat((said) => void sendRef.current(said));
   const submit = (e: FormEvent) => {
     e.preventDefault();
     send(text);
@@ -60,7 +66,12 @@ export default function AssistantPage() {
         title="AI Assistant"
         icon="Bot"
         subtitle={`Knows ${business.name}'s profile and works with the tools you've turned on. It only reports what it actually did.`}
-        actions={turns.length ? <button className="b" onClick={() => { setTurns([]); setSessionId(null); }}>New conversation</button> : undefined}
+        actions={
+          <>
+            <SpeakerToggle voice={voice} />
+            {!!turns.length && <button className="b" onClick={() => { voice.stopSpeaking(); setTurns([]); setSessionId(null); }}>New conversation</button>}
+          </>
+        }
       />
       <AiOffNote available={aiAvailable} />
       <div className="chat">
@@ -91,12 +102,14 @@ export default function AssistantPage() {
           )}
           {busy && <div className="msg ai muted">Working on it…</div>}
         </div>
+        <VoiceStatus voice={voice} />
         <form className="chat-form" onSubmit={submit}>
           <label className="sr-only" htmlFor="ask">Message</label>
           <textarea
-            id="ask" className="in" rows={1} placeholder={aiAvailable ? "Ask anything about your business…" : "AI isn't connected on this server"} value={text} disabled={!aiAvailable}
+            id="ask" className="in" rows={1} placeholder={aiAvailable ? (voice.canListen ? "Ask anything, or tap the mic and say it…" : "Ask anything about your business…") : "AI isn't connected on this server"} value={text} disabled={!aiAvailable}
             onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(text); } }}
           />
+          <MicButton voice={voice} disabled={busy || !aiAvailable} />
           <button className="b b-primary" disabled={busy || !text.trim() || !aiAvailable} aria-label="Send"><Icon name="Send" size={16} /></button>
         </form>
       </div>

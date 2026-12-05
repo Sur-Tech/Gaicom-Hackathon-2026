@@ -2,29 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { money } from "../format";
-
-// Minimal typings for the Web Speech API (Chrome/Edge/Safari expose it with a webkit prefix).
-interface SpeechRecognitionResultLike { isFinal: boolean; 0: { transcript: string } }
-interface SpeechRecognitionEventLike { resultIndex: number; results: ArrayLike<SpeechRecognitionResultLike> }
-interface SpeechRecognitionLike {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  maxAlternatives: number;
-  onresult: ((e: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((e: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start(): void;
-  stop(): void;
-  abort(): void;
-}
-type SRCtor = new () => SpeechRecognitionLike;
-const SpeechRecognitionImpl: SRCtor | undefined =
-  typeof window !== "undefined"
-    ? ((window as unknown as { SpeechRecognition?: SRCtor; webkitSpeechRecognition?: SRCtor }).SpeechRecognition ??
-      (window as unknown as { webkitSpeechRecognition?: SRCtor }).webkitSpeechRecognition)
-    : undefined;
-const ttsAvailable = typeof window !== "undefined" && "speechSynthesis" in window;
+import { pickVoice, SpeechRecognitionImpl, ttsAvailable, type SpeechRecognitionLike } from "../voice";
 
 interface CallState {
   sessionId: string;
@@ -41,17 +19,6 @@ interface CallState {
 interface PublicBiz { name: string; aiAvailable: boolean; features: { phone: boolean; ordering: boolean; booking: boolean } }
 interface Bubble { who: "agent" | "caller" | "system"; text: string }
 type Mic = "idle" | "listening" | "thinking" | "speaking";
-
-function pickVoice(): SpeechSynthesisVoice | null {
-  if (!ttsAvailable) return null;
-  const voices = window.speechSynthesis.getVoices().filter((v) => v.lang.startsWith("en"));
-  const prefs = ["Samantha", "Google US English", "Microsoft Aria", "Microsoft Jenny", "Ava", "Allison", "Karen"];
-  for (const name of prefs) {
-    const v = voices.find((x) => x.name.includes(name));
-    if (v) return v;
-  }
-  return voices.find((v) => v.lang === "en-US") ?? voices[0] ?? null;
-}
 
 export default function PhonePage() {
   const { slug = "" } = useParams();

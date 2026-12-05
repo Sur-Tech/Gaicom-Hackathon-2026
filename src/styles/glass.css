@@ -255,3 +255,29 @@
 @media (prefers-reduced-motion: reduce) {
   .orb, .gl-rise, .gl-rise-2, .gl-msg, .gl-typing, .gl-typing i { animation: none !important; }
 }
+
+/* ================================================================== */
+/* voice in the chat boxes (mic, live transcript, read-aloud toggle)  */
+/* ================================================================== */
+.chat { grid-template-rows: 1fr auto auto; }
+.chat-form .in { min-width: 0; }
+.mic-btn { flex: none; width: 44px; min-height: 44px; padding: 0; border-radius: 50%; }
+.mic-btn.is-listening {
+  background: var(--c-olive); border-color: var(--c-olive); color: #fff;
+  animation: mic-pulse 1.4s ease-out infinite;
+}
+@keyframes mic-pulse { 0% { box-shadow: 0 0 0 0 rgba(212, 32, 47, 0.5); } 100% { box-shadow: 0 0 0 12px rgba(212, 32, 47, 0); } }
+.speaker-btn { border: 1px solid var(--c-line-2); border-radius: 50%; }
+.speaker-btn.is-on { background: var(--c-brand-soft); border-color: #f6c4c8; color: var(--c-brand); }
+.voice-status {
+  display: flex; align-items: center; gap: 10px; padding: 8px 14px; font-size: 0.88rem; color: var(--c-ink-2);
+  border-top: 1px solid var(--c-line); background: var(--c-brand-soft);
+}
+.voice-status.is-error { background: var(--c-red-soft); color: var(--c-red); }
+.voice-wave { display: inline-flex; align-items: center; gap: 3px; height: 16px; flex: none; }
+.voice-wave i { width: 3px; height: 6px; border-radius: 2px; background: var(--c-brand); animation: voice-wave 0.9s ease-in-out infinite; }
+.voice-wave i:nth-child(2) { animation-delay: 0.15s; }
+.voice-wave i:nth-child(3) { animation-delay: 0.3s; }
+.voice-wave i:nth-child(4) { animation-delay: 0.45s; }
+@keyframes voice-wave { 50% { height: 16px; } }
+@media (prefers-reduced-motion: reduce) { .mic-btn.is-listening, .voice-wave i { animation: none !important; } }
