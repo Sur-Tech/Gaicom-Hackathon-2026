@@ -163,8 +163,13 @@ button.list-item { width: 100%; border: 0; background: none; text-align: left; c
   display: flex; flex-direction: column; padding: 16px 12px; gap: 6px;
 }
 .sb-brand { display: flex; align-items: center; padding: 6px 10px 14px; text-decoration: none !important; }
-.brand-logo { display: block; height: 30px; width: auto; }
-.brand-logo.on-dark { filter: brightness(0) invert(0.96) sepia(0.1); }
+/* Brand lockup (components/BrandLogo.tsx). font-size sets the overall size; the parts scale in em.
+   The mark sits on the wordmark's baseline and matches its full height (spade to baseline). */
+.brand-logo { display: inline-flex; align-items: flex-end; gap: 0.24em; font-size: 30px; line-height: 0; --brand-ink: #111; }
+.brand-logo .brand-mark { display: block; flex: none; width: 0.84em; height: 0.84em; }
+.brand-logo .brand-word { display: block; height: 0.72em; width: auto; }
+.brand-logo.on-dark { --brand-ink: #f4f1ea; }
+.brand-logo.on-dark .brand-word { filter: brightness(0) invert(0.96) sepia(0.1); }
 .biz-switch { margin: 0 4px 8px; }
 .biz-switch select { width: 100%; background: var(--c-navy-2); color: #f0efe7; border: 1px solid var(--c-navy-3); border-radius: 12px; padding: 9px 12px; font-weight: 600; }
 .sb-nav { display: grid; gap: 2px; }
@@ -216,7 +221,7 @@ button.list-item { width: 100%; border: 0; background: none; text-align: left; c
   .shell.nav-open::after { content: ""; position: fixed; inset: 0; background: rgba(33, 37, 56, 0.45); z-index: 50; }
   .topline { display: flex; align-items: center; gap: 10px; position: sticky; top: 0; z-index: 40; background: var(--c-navy); color: #f0efe7; padding: 10px 12px; }
   .topline .icon-btn { color: #f0efe7; }
-  .topline .brand-logo { height: 22px; }
+  .topline .brand-logo { font-size: 22px; }
   .topline b { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .content { padding-top: 16px; }
 }
@@ -256,7 +261,7 @@ button.list-item { width: 100%; border: 0; background: none; text-align: left; c
   background: radial-gradient(700px 520px at 0% 100%, rgba(129, 127, 36, 0.32), transparent 70%), var(--c-navy); color: #f0efe7;
 }
 .auth-side .logo-pill { display: inline-flex; align-self: flex-start; padding: 16px 22px; border-radius: 20px; background: var(--c-olive); }
-.auth-side .logo-pill .brand-logo { height: 34px; }
+.auth-side .logo-pill .brand-logo { font-size: 34px; }
 .auth-side blockquote { margin: 0; font-family: var(--font-display); font-weight: 600; font-size: clamp(1.6rem, 2.6vw, 2.3rem); line-height: 1.3; max-width: 560px; }
 .auth-side p { margin-top: 16px; color: #b9bac6; }
 .auth-main { display: flex; justify-content: center; padding: clamp(32px, 6vw, 72px) clamp(20px, 5vw, 64px); }
@@ -279,7 +284,7 @@ button.list-item { width: 100%; border: 0; background: none; text-align: left; c
 .lp-wrap { max-width: 1120px; margin: 0 auto; padding: 0 clamp(16px, 4vw, 24px); }
 .lp-nav { position: sticky; top: 0; z-index: 20; background: rgba(248, 247, 238, 0.85); backdrop-filter: blur(10px); border-bottom: 1px solid var(--c-line); }
 .lp-nav .lp-wrap { display: flex; align-items: center; gap: 16px; height: 64px; }
-.lp-nav .brand-logo { height: 32px; }
+.lp-nav .brand-logo { font-size: 32px; }
 .lp-links { display: flex; gap: 28px; margin: 0 auto; }
 .lp-links a { color: var(--c-ink-2) !important; text-decoration: none; font-weight: 500; font-size: 0.95rem; }
 .lp-links a:hover { color: var(--c-ink) !important; }
@@ -355,7 +360,7 @@ button.list-item { width: 100%; border: 0; background: none; text-align: left; c
 .lp-band p { color: #34371a; margin-top: 8px; }
 .lp-foot { border-top: 1px solid var(--c-line); padding: 28px 0; color: var(--c-ink-2); font-size: 0.88rem; }
 .lp-foot .lp-wrap { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-.lp-foot .brand-logo { height: 26px; }
+.lp-foot .brand-logo { font-size: 26px; }
 
 /* ---------- onboarding ---------- */
 .progress { height: 6px; background: var(--c-line); border-radius: 999px; overflow: hidden; }

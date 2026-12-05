@@ -6,6 +6,7 @@ import { Menu as MenuIcon } from "lucide-react";
 import { api } from "../api";
 import { BizProvider, rememberBusiness, useBiz, useSession } from "../session";
 import { Icon, Spinner } from "./ui";
+import { BrandLogo } from "./BrandLogo";
 import "../styles/workspace.css";
 
 const Dashboard = lazy(() => import("../pages/app/DashboardPage"));
@@ -26,13 +27,14 @@ const Receptionist = lazy(() => import("../pages/app/ReceptionistPage"));
 const Finance = lazy(() => import("../pages/app/FinancePage"));
 const InvoiceDetail = lazy(() => import("../pages/app/InvoiceDetailPage"));
 const Insights = lazy(() => import("../pages/app/InsightsPage"));
+const Overview = lazy(() => import("../pages/app/overview/OverviewPage"));
 const MenuManager = lazy(() => import("../pages/app/MenuPage"));
 const Kitchen = lazy(() => import("../pages/KitchenPage"));
 const Settings = lazy(() => import("../pages/app/SettingsPage"));
 
 // Browser-tab titles for each workspace section (the first path segment after /app).
 const PAGE_TITLES: Record<string, string> = {
-  "": "Dashboard", assistant: "AI Assistant", tools: "AI Tools", inbox: "Inbox", receptionist: "AI Receptionist", leads: "Lead Pipeline",
+  "": "Dashboard", overview: "Overview", assistant: "AI Assistant", tools: "AI Tools", inbox: "Inbox", receptionist: "AI Receptionist", leads: "Lead Pipeline",
   customers: "Customers", appointments: "Appointments", kitchen: "Kitchen Display", menu: "Menu", listings: "Listings", tasks: "Tasks & Reminders",
   documents: "Documents", write: "AI Writer", finance: "Finance", insights: "Analytics", settings: "My Business",
 };
@@ -50,6 +52,7 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
       title: null,
       items: [
         { to: "/app", label: "Dashboard", icon: "LayoutDashboard", show: true, end: true },
+        { to: "/app/overview", label: "Overview", icon: "TrendingUp", show: true },
         { to: "/app/assistant", label: "AI Assistant", icon: "Bot", show: true },
         { to: "/app/tools", label: "AI Tools", icon: "Grid3x3", show: true },
       ],
@@ -99,7 +102,7 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
 
   return (
     <aside className="sidebar" aria-label="Workspace navigation">
-      <a className="sb-brand" href="/app"><img className="brand-logo on-dark" src="/amicable-logo.png" alt="Amicable" /></a>
+      <a className="sb-brand" href="/app"><BrandLogo className="on-dark" /></a>
       <div className="biz-switch">
         <label className="sr-only" htmlFor="biz-switch">Business</label>
         <select id="biz-switch" value={business.id} onChange={(e) => switchTo(e.target.value)}>
@@ -170,6 +173,7 @@ function Shell() {
           <Suspense fallback={<Spinner />}>
             <Routes>
               <Route index element={<Dashboard />} />
+              <Route path="overview" element={<Overview />} />
               <Route path="assistant" element={<Assistant />} />
               <Route path="tools" element={<Tools />} />
               <Route path="documents" element={gate(["documents", "doc_generator", "form_assistant"], <Documents />)} />

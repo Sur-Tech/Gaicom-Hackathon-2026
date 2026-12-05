@@ -92,7 +92,8 @@
 /* landing                                                            */
 /* ================================================================== */
 .landing.glass { position: relative; background: var(--gl-bg); color: var(--gl-ink); overflow-x: clip; }
-.glass .brand-logo { filter: brightness(0) invert(0.96) sepia(0.15); }
+.glass .brand-logo { --brand-ink: #f4f1ea; }
+.glass .brand-logo .brand-word { filter: brightness(0) invert(0.96) sepia(0.15); }
 
 /* fixed backdrop: soft red-to-amber light, like a lamp in a dark room, plus a whisper of grain */
 .gl-bg { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
@@ -248,7 +249,8 @@
   background: radial-gradient(620px 460px at 0% 100%, rgba(229, 48, 47, 0.5), transparent 70%), radial-gradient(420px 320px at 100% 0%, rgba(138, 31, 20, 0.45), transparent 70%), #120d0c;
 }
 .auth-side .logo-pill { background: rgba(255, 236, 226, 0.08); border: 1px solid var(--gl-edge); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
-.auth-side .logo-pill .brand-logo { filter: brightness(0) invert(1); }
+.auth-side .logo-pill .brand-logo { --brand-ink: #fff; }
+.auth-side .logo-pill .brand-logo .brand-word { filter: brightness(0) invert(1); }
 .auth-quote {
   padding: 28px; border-radius: 24px; background: rgba(255, 236, 226, 0.05); border: 1px solid var(--gl-edge); box-shadow: var(--gl-shadow);
   backdrop-filter: blur(18px) saturate(150%); -webkit-backdrop-filter: blur(18px) saturate(150%);

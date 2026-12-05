@@ -5,9 +5,10 @@ import { rememberBusiness, useSession } from "../session";
 import { ErrorNote, Field, useAction, useDocumentTitle } from "../components/ui";
 import { BUSINESS_SIZES, TIMEZONES } from "../../shared/platform";
 import type { MeResponse } from "../../shared/platformTypes";
+import { BrandLogo } from "../components/BrandLogo";
 
 export function BrandRow({ height = 30 }: { height?: number }) {
-  return <Link to="/" className="brand-row"><img className="brand-logo" src="/amicable-logo.png" alt="Amicable" style={{ height }} /></Link>;
+  return <Link to="/" className="brand-row"><BrandLogo size={height} /></Link>;
 }
 
 // Split layout: a black glass panel with a red glow on the left, the form on the right.
@@ -15,7 +16,7 @@ function AuthLayout({ children }: { children: ReactNode }) {
   return (
     <div className="auth-split">
       <aside className="auth-side" aria-hidden="true">
-        <Link to="/" className="logo-pill" tabIndex={-1}><img className="brand-logo" src="/amicable-logo.png" alt="" /></Link>
+        <Link to="/" className="logo-pill" tabIndex={-1}><BrandLogo alt="" /></Link>
         <div className="auth-quote">
           <blockquote>“Paperwork, customers and the day's schedule — finally in one place.”</blockquote>
           <p>Your AI front office, built for small businesses.</p>
