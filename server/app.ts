@@ -19,6 +19,7 @@ import { workspaceRoutes } from "./routes/workspace";
 import { restaurantRoutes } from "./routes/restaurant";
 import { publicRoutes } from "./routes/public";
 import { GoogleSignIn, type GoogleConfig } from "./googleAuth";
+import type { CloudHooks } from "./cloudSync";
 
 export interface AppDeps {
   services: Services;
@@ -38,6 +39,8 @@ export interface AppDeps {
    * visitor looks like the proxy, so all per-address rate limits are shared by everyone.
    */
   trustProxy?: number | string[] | false;
+  /** Serverless hosting: load businesses from durable storage before a request, save them after a change. */
+  cloud?: CloudHooks | null;
 }
 
 /** Parse TRUST_PROXY: "1" (hops), "10.0.0.0/8,127.0.0.1" (proxy addresses), or empty for none. */
@@ -91,11 +94,20 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
         if (originHost !== req.headers.host) throw new HttpError(403, "Cross-site request blocked.");
       }
     }
+    if (deps.cloud) await deps.cloud.beforeRequest(req);
     if (req.url.startsWith("/api/")) await loadUser(req);
   });
   app.addHook("preHandler", async (req) => {
+    if (deps.cloud) await deps.cloud.beforeHandler(req);
     if (req.routeOptions.url?.startsWith("/api/b/:bid")) await loadBusiness(req);
   });
+  if (deps.cloud) {
+    const cloud = deps.cloud;
+    app.addHook("onSend", async (req, reply, payload) => {
+      await cloud.afterChange(req, reply, payload);
+      return payload;
+    });
+  }
 
   app.addHook("onSend", async (req, reply, payload) => {
     reply.header("X-Content-Type-Options", "nosniff");

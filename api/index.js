@@ -1,6 +1,6 @@
 // server/vercel.ts
 import fs5 from "node:fs";
-import crypto11 from "node:crypto";
+import crypto12 from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 
 // server/db.ts
@@ -4800,6 +4800,10 @@ var Services = class {
     }
     return s;
   }
+  /** Drop cached per-business state after the business's rows were replaced (cloud sync). */
+  forgetBusiness(businessId) {
+    this.orderServices.delete(businessId);
+  }
   /** Re-plan every restaurant with an active kitchen (time passing changes the plan). */
   tickKitchens() {
     const rows = this.db.prepare("SELECT DISTINCT business_id FROM orders WHERE status IN ('confirmed','scheduled','preparing','baking')").all();
@@ -8080,11 +8084,20 @@ async function buildApp(deps) {
         if (originHost !== req.headers.host) throw new HttpError(403, "Cross-site request blocked.");
       }
     }
+    if (deps.cloud) await deps.cloud.beforeRequest(req);
     if (req.url.startsWith("/api/")) await loadUser(req);
   });
   app.addHook("preHandler", async (req) => {
+    if (deps.cloud) await deps.cloud.beforeHandler(req);
     if (req.routeOptions.url?.startsWith("/api/b/:bid")) await loadBusiness(req);
   });
+  if (deps.cloud) {
+    const cloud = deps.cloud;
+    app.addHook("onSend", async (req, reply, payload) => {
+      await cloud.afterChange(req, reply, payload);
+      return payload;
+    });
+  }
   app.addHook("onSend", async (req, reply, payload) => {
     reply.header("X-Content-Type-Options", "nosniff");
     reply.header("Referrer-Policy", "same-origin");
@@ -8132,15 +8145,258 @@ async function buildApp(deps) {
   return { app, agent, assistant };
 }
 
+// server/cloudSync.ts
+import crypto11 from "node:crypto";
+var BUCKET = "amicable";
+var FRESH_MS = 3e3;
+function cloudFromEnv(db, onReplaced) {
+  const url = process.env.SUPABASE_URL?.trim().replace(/\/+$/, "");
+  const key2 = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (!url || !key2) return null;
+  console.info("[cloud] Supabase storage on: registered businesses persist across instances");
+  return new CloudSync(db, url, key2, onReplaced);
+}
+var sha = (s) => crypto11.createHash("sha256").update(s).digest("hex").slice(0, 32);
+var CloudSync = class {
+  constructor(db, url, key2, onReplaced) {
+    this.db = db;
+    this.url = url;
+    this.key = key2;
+    this.onReplaced = onReplaced;
+    const names = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY rowid").all().map((r) => r.name);
+    this.tables = names.map((name) => {
+      const info = db.prepare(`PRAGMA table_info(${name})`).all();
+      const cols = info.map((c) => c.name);
+      return { name, cols, intId: info.some((c) => c.name === "id" && c.pk === 1 && /^integer$/i.test(c.type)), byBusiness: cols.includes("business_id") };
+    });
+  }
+  db;
+  url;
+  key;
+  onReplaced;
+  /** Version of each business this instance loaded or saved. */
+  have = /* @__PURE__ */ new Map();
+  checked = /* @__PURE__ */ new Map();
+  bucketReady = null;
+  tables;
+  // ---------- storage ----------
+  headers(extra = {}) {
+    return { Authorization: `Bearer ${this.key}`, apikey: this.key, ...extra };
+  }
+  async get(path4) {
+    try {
+      const res = await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path4}`, { headers: this.headers(), signal: AbortSignal.timeout(6e3) });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch (err) {
+      console.warn(`[cloud] read ${path4} failed:`, err instanceof Error ? err.message : err);
+      return null;
+    }
+  }
+  async put(path4, value) {
+    this.bucketReady ??= fetch(`${this.url}/storage/v1/bucket`, {
+      method: "POST",
+      headers: this.headers({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ id: BUCKET, name: BUCKET, public: false })
+    }).then(() => void 0, () => void 0);
+    await this.bucketReady;
+    const res = await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path4}`, {
+      method: "POST",
+      headers: this.headers({ "Content-Type": "application/json", "x-upsert": "true", "cache-control": "no-store" }),
+      body: JSON.stringify(value),
+      signal: AbortSignal.timeout(8e3)
+    });
+    if (!res.ok) throw new Error(`save ${path4}: HTTP ${res.status}`);
+  }
+  // ---------- local database ----------
+  isDemo(bid) {
+    const r = this.db.prepare("SELECT is_demo FROM businesses WHERE id = ?").get(bid);
+    return !r || r.is_demo === 1;
+  }
+  snapshot(bid, ver) {
+    const tables = {};
+    const members = "SELECT user_id FROM memberships WHERE business_id = ?";
+    for (const t of this.tables) {
+      let rows;
+      if (t.name === "sessions") continue;
+      else if (t.name === "businesses") rows = this.db.prepare("SELECT * FROM businesses WHERE id = ?").all(bid);
+      else if (t.name === "users") rows = this.db.prepare(`SELECT * FROM users WHERE id IN (${members})`).all(bid);
+      else if (t.name === "oauth_accounts") rows = this.db.prepare(`SELECT * FROM oauth_accounts WHERE user_id IN (${members})`).all(bid);
+      else if (t.byBusiness) rows = this.db.prepare(`SELECT * FROM ${t.name} WHERE business_id = ?`).all(bid);
+      else if (t.cols.includes("order_id")) rows = this.db.prepare(`SELECT * FROM ${t.name} WHERE order_id IN (SELECT id FROM orders WHERE business_id = ?)`).all(bid);
+      else continue;
+      tables[t.name] = rows;
+    }
+    return { v: 1, bid, ver, tables };
+  }
+  upsertUser(u) {
+    const cols = Object.keys(u);
+    try {
+      this.db.prepare(`INSERT INTO users (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")}) ON CONFLICT(id) DO UPDATE SET ${cols.filter((c) => c !== "id").map((c) => `${c} = excluded.${c}`).join(", ")}`).run(...cols.map((c) => u[c]));
+    } catch (err) {
+      console.warn("[cloud] user not loaded:", err instanceof Error ? err.message : err);
+    }
+  }
+  restore(s) {
+    tx(this.db, () => {
+      for (const u of s.tables.users ?? []) this.upsertUser(u);
+      for (const o of s.tables.oauth_accounts ?? []) {
+        const cols = Object.keys(o);
+        this.db.prepare(`INSERT OR IGNORE INTO oauth_accounts (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...cols.map((c) => o[c]));
+      }
+      this.db.prepare("DELETE FROM businesses WHERE id = ?").run(s.bid);
+      for (const t of this.tables) {
+        if (["users", "oauth_accounts", "sessions"].includes(t.name)) continue;
+        const rows = s.tables[t.name];
+        if (!rows?.length) continue;
+        const cols = Object.keys(rows[0]).filter((c) => t.cols.includes(c) && !(t.intId && c === "id"));
+        const ins = this.db.prepare(`INSERT OR IGNORE INTO ${t.name} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`);
+        for (const r of rows) ins.run(...cols.map((c) => r[c] ?? null));
+      }
+    });
+    this.have.set(s.bid, s.ver);
+    this.onReplaced(s.bid);
+    console.info(`[cloud] loaded business ${s.bid.slice(0, 8)} (version ${s.ver})`);
+  }
+  /** Load a business if this instance lacks it or has an older version. */
+  async ensureBusiness(bid, force = false) {
+    if (!/^[0-9a-f-]{36}$/i.test(bid)) return;
+    const local2 = this.db.prepare("SELECT is_demo FROM businesses WHERE id = ?").get(bid);
+    if (local2?.is_demo === 1) return;
+    const now = Date.now();
+    if (local2 && !force && now - (this.checked.get(bid) ?? 0) < FRESH_MS) return;
+    this.checked.set(bid, now);
+    const remote = await this.get(`ver/${bid}.json`);
+    if (!remote || local2 && remote.ver <= (this.have.get(bid) ?? 0)) return;
+    const snap = await this.get(`biz/${bid}.json`);
+    if (snap && snap.v === 1 && snap.bid === bid) this.restore(snap);
+  }
+  async ensureUser(uid) {
+    if (!/^[0-9a-f-]{36}$/i.test(uid)) return;
+    const local2 = this.db.prepare("SELECT 1 FROM users WHERE id = ?").get(uid);
+    const idx = local2 ? null : await this.get(`user/${uid}.json`);
+    if (idx?.user) this.upsertUser(idx.user);
+    const bids = idx?.businesses ?? this.db.prepare("SELECT business_id FROM memberships WHERE user_id = ?").all(uid).map((r) => r.business_id);
+    if (local2) {
+      const remoteIdx = await this.cachedIndex(uid);
+      for (const b of remoteIdx?.businesses ?? []) if (!bids.includes(b)) bids.push(b);
+    }
+    await Promise.all(bids.map((b) => this.ensureBusiness(b)));
+  }
+  indexChecked = /* @__PURE__ */ new Map();
+  async cachedIndex(uid) {
+    const c = this.indexChecked.get(uid);
+    if (c && Date.now() - c.at < 15e3) return c.idx;
+    const idx = await this.get(`user/${uid}.json`);
+    this.indexChecked.set(uid, { at: Date.now(), idx });
+    return idx;
+  }
+  /** Save a business, its version stamp, and the indexes that find it (email, user, slug). */
+  async save(bid) {
+    if (this.isDemo(bid)) return;
+    const ver = Math.max(Date.now(), (this.have.get(bid) ?? 0) + 1);
+    const snap = this.snapshot(bid, ver);
+    const biz = snap.tables.businesses?.[0];
+    if (!biz) return;
+    await this.put(`biz/${bid}.json`, snap);
+    await this.put(`ver/${bid}.json`, { ver });
+    this.have.set(bid, ver);
+    this.checked.set(bid, Date.now());
+    await Promise.all([
+      this.put(`slug/${String(biz.slug)}.json`, { bid }),
+      ...(snap.tables.users ?? []).map((u) => this.saveUser(String(u.id)))
+    ]);
+  }
+  async saveUser(uid) {
+    const user = this.db.prepare("SELECT * FROM users WHERE id = ?").get(uid);
+    if (!user) return;
+    const businesses = this.db.prepare("SELECT m.business_id FROM memberships m JOIN businesses b ON b.id = m.business_id WHERE m.user_id = ? AND b.is_demo = 0").all(uid).map((r) => r.business_id);
+    const demoOnly = this.db.prepare("SELECT 1 FROM memberships m JOIN businesses b ON b.id = m.business_id WHERE m.user_id = ? AND b.is_demo = 1").get(uid);
+    if (demoOnly && !businesses.length) return;
+    const oauth = this.db.prepare("SELECT * FROM oauth_accounts WHERE user_id = ?").all(uid);
+    const idx = { user, oauth, businesses };
+    await this.put(`user/${uid}.json`, idx);
+    await this.put(`email/${sha(String(user.email).toLowerCase())}.json`, { uid });
+    this.indexChecked.set(uid, { at: Date.now(), idx });
+  }
+  // ---------- request hooks ----------
+  cookieUser(req) {
+    const raw = /(?:^|;\s*)sd_session=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
+    if (!raw?.startsWith("v1.")) return null;
+    try {
+      const claims = JSON.parse(Buffer.from(decodeURIComponent(raw).split(".")[1] ?? "", "base64url").toString("utf8"));
+      return typeof claims.u === "string" ? claims.u : null;
+    } catch {
+      return null;
+    }
+  }
+  async beforeRequest(req) {
+    if (!req.url.startsWith("/api/")) return;
+    try {
+      const uid = this.cookieUser(req);
+      if (uid) await this.ensureUser(uid);
+      const b = /^\/api\/b\/([0-9a-f-]{36})\//i.exec(req.url)?.[1];
+      if (b) await this.ensureBusiness(b);
+      const slug = /^\/api\/public\/([a-z0-9-]{1,60})(?:[/?]|$)/i.exec(req.url)?.[1];
+      if (slug) {
+        const local2 = this.db.prepare("SELECT id FROM businesses WHERE slug = ?").get(slug);
+        const bid = local2?.id ?? (await this.get(`slug/${slug}.json`))?.bid;
+        if (bid) await this.ensureBusiness(bid);
+      }
+    } catch (err) {
+      console.warn("[cloud] couldn't load before the request:", err instanceof Error ? err.message : err);
+    }
+  }
+  async beforeHandler(req) {
+    if (req.method !== "POST" || !["/api/auth/login", "/api/auth/register"].includes(req.url.split("?")[0])) return;
+    const email = req.body?.email;
+    if (typeof email !== "string" || !email.includes("@")) return;
+    try {
+      if (this.db.prepare("SELECT 1 FROM users WHERE email = ?").get(email.trim())) return;
+      const hit = await this.get(`email/${sha(email.trim().toLowerCase())}.json`);
+      if (hit?.uid) await this.ensureUser(hit.uid);
+    } catch (err) {
+      console.warn("[cloud] couldn't look up the account:", err instanceof Error ? err.message : err);
+    }
+  }
+  async afterChange(req, reply, payload) {
+    if (["GET", "HEAD", "OPTIONS"].includes(req.method) || reply.statusCode >= 400 || !req.url.startsWith("/api/")) return;
+    try {
+      const bids = /* @__PURE__ */ new Set();
+      const b = /^\/api\/b\/([0-9a-f-]{36})\//i.exec(req.url)?.[1];
+      if (b) bids.add(b);
+      const slug = /^\/api\/public\/([a-z0-9-]{1,60})\//i.exec(req.url)?.[1];
+      if (slug) {
+        const r = this.db.prepare("SELECT id FROM businesses WHERE slug = ?").get(slug);
+        if (r) bids.add(r.id);
+      }
+      let uid = req.user?.id ?? null;
+      if (!uid && typeof payload === "string" && payload.startsWith("{")) {
+        try {
+          uid = JSON.parse(payload).user?.id ?? null;
+        } catch {
+        }
+      }
+      if (!b && !slug && uid && !/^\/api\/auth\/(login|logout)/.test(req.url)) {
+        for (const r of this.db.prepare("SELECT business_id FROM memberships WHERE user_id = ?").all(uid)) bids.add(r.business_id);
+        await this.saveUser(uid);
+      }
+      await Promise.all([...bids].map((id2) => this.save(id2)));
+    } catch (err) {
+      console.error("[cloud] save failed:", err instanceof Error ? err.message : err);
+    }
+  }
+};
+
 // server/vercel.ts
 var DB_FILE = process.env.DATABASE_FILE ?? "/tmp/amicable-demo.db";
 var UPLOADS_DIR = process.env.UPLOADS_DIR ?? "/tmp/amicable-uploads";
 var ready = null;
 var lastTick = 0;
-var INSTANCE = crypto11.randomBytes(4).toString("hex");
+var INSTANCE = crypto12.randomBytes(4).toString("hex");
 var SEED_WINDOW_MS = 15 * 6e4;
 async function seedSameEverywhere() {
-  const realUUID = crypto11.randomUUID;
+  const realUUID = crypto12.randomUUID;
   const realNow = Date.now;
   const now = Math.floor(realNow() / SEED_WINDOW_MS) * SEED_WINDOW_MS;
   let a = 795548988;
@@ -8158,13 +8414,13 @@ async function seedSameEverywhere() {
     const h = b.toString("hex");
     return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
   };
-  crypto11.randomUUID = uuid2;
+  crypto12.randomUUID = uuid2;
   Date.now = () => now;
   syncBuiltinESMExports();
   try {
     await import("./_seed.js");
   } finally {
-    crypto11.randomUUID = realUUID;
+    crypto12.randomUUID = realUUID;
     Date.now = realNow;
     syncBuiltinESMExports();
   }
@@ -8183,7 +8439,8 @@ async function boot() {
     // Vercel serves dist/ itself
     secureCookies: true,
     google: googleConfigFromEnv(),
-    trustProxy: parseTrustProxy(process.env.TRUST_PROXY ?? "1")
+    trustProxy: parseTrustProxy(process.env.TRUST_PROXY ?? "1"),
+    cloud: cloudFromEnv(db, (bid) => services.forgetBusiness(bid))
   });
   await app.ready();
   return { app, services };

@@ -11,6 +11,7 @@ import { AI, providerName } from "./ai/client";
 import { Services } from "./services";
 import { buildApp, parseTrustProxy } from "./app";
 import { googleConfigFromEnv } from "./googleAuth";
+import { cloudFromEnv } from "./cloudSync";
 
 const DB_FILE = process.env.DATABASE_FILE ?? "/tmp/amicable-demo.db";
 const UPLOADS_DIR = process.env.UPLOADS_DIR ?? "/tmp/amicable-uploads";
@@ -76,6 +77,7 @@ async function boot() {
     secureCookies: true,
     google: googleConfigFromEnv(),
     trustProxy: parseTrustProxy(process.env.TRUST_PROXY ?? "1"),
+    cloud: cloudFromEnv(db, (bid) => services.forgetBusiness(bid)),
   });
   await app.ready();
   return { app, services };

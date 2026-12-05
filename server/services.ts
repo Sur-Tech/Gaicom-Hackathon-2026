@@ -107,6 +107,11 @@ export class Services {
     return s;
   }
 
+  /** Drop cached per-business state after the business's rows were replaced (cloud sync). */
+  forgetBusiness(businessId: string): void {
+    this.orderServices.delete(businessId);
+  }
+
   /** Re-plan every restaurant with an active kitchen (time passing changes the plan). */
   tickKitchens(): void {
     const rows = this.db

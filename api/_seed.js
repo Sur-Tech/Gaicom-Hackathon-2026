@@ -4624,6 +4624,10 @@ var Services = class {
     }
     return s2;
   }
+  /** Drop cached per-business state after the business's rows were replaced (cloud sync). */
+  forgetBusiness(businessId) {
+    this.orderServices.delete(businessId);
+  }
   /** Re-plan every restaurant with an active kitchen (time passing changes the plan). */
   tickKitchens() {
     const rows = this.db.prepare("SELECT DISTINCT business_id FROM orders WHERE status IN ('confirmed','scheduled','preparing','baking')").all();
