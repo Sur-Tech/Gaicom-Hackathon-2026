@@ -803,7 +803,23 @@ var Auth = class {
       return { ...user, created: !existing2 };
     });
   }
+  /**
+   * With SESSION_SECRET set (serverless hosting, where each instance has its own database),
+   * the session is a signed cookie any instance can check without a database row.
+   */
+  secret() {
+    const s2 = process.env.SESSION_SECRET?.trim();
+    return s2 && s2.length >= 16 ? s2 : null;
+  }
+  sign(payload, secret) {
+    return crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  }
   createSession(userId) {
+    const secret = this.secret();
+    if (secret) {
+      const payload = Buffer.from(JSON.stringify({ u: userId, e: this.clock() + SESSION_TTL_MS })).toString("base64url");
+      return `v1.${payload}.${this.sign(payload, secret)}`;
+    }
     const token = crypto.randomBytes(32).toString("base64url");
     const now = this.clock();
     this.db.prepare("DELETE FROM sessions WHERE user_id = ? AND expires_at < ?").run(userId, now);
@@ -811,7 +827,24 @@ var Auth = class {
     return token;
   }
   userForToken(token) {
-    if (!token || token.length > 100) return null;
+    if (!token || token.length > 400) return null;
+    const secret = this.secret();
+    if (token.startsWith("v1.")) {
+      const [, payload, sig] = token.split(".");
+      if (!secret || !payload || !sig) return null;
+      const want = Buffer.from(this.sign(payload, secret));
+      const got = Buffer.from(sig);
+      if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) return null;
+      let claims;
+      try {
+        claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+      } catch {
+        return null;
+      }
+      if (!claims.u || !claims.e || claims.e < this.clock()) return null;
+      return this.db.prepare("SELECT id, email, name FROM users WHERE id = ?").get(claims.u) ?? null;
+    }
+    if (token.length > 100) return null;
     const row = this.db.prepare("SELECT u.id, u.email, u.name, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?").get(tokenHash(token));
     if (!row || row.expires_at < this.clock()) return null;
     return { id: row.id, email: row.email, name: row.name };

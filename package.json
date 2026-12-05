@@ -10,7 +10,7 @@
     "seed:demo": "tsx --env-file-if-exists=.env server/seedDemo.ts",
     "test": "node -e \"for (const d of ['node_modules/.vitest-cache', 'node_modules/.vite/vitest']) require('fs').rmSync(d,{recursive:true,force:true})\" && vitest run --experimental.fsModuleCache=false",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit -p .",
+    "typecheck": "tsc --noEmit -p . && node scripts/bundle-vercel.mjs",
     "vercel:bundle": "node scripts/bundle-vercel.mjs",
     "render:start": "rm -f \"${DATABASE_FILE:-data/demo.db}\"* && npm run seed:demo && npm start",
     "demo:reset":"rm -f data/demo.db data/demo.db-wal data/demo.db-shm"

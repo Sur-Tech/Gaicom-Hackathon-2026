@@ -6,7 +6,7 @@ services:
     name: amicable
     runtime: node
     plan: free
-    branch: feat/amicable-polish
+    branch: main
     buildCommand: npm ci && npm run build
     startCommand: npm run render:start
     healthCheckPath: /api/health

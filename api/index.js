@@ -1,5 +1,7 @@
 // server/vercel.ts
 import fs5 from "node:fs";
+import crypto11 from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 
 // server/db.ts
 import { DatabaseSync } from "node:sqlite";
@@ -812,7 +814,23 @@ var Auth = class {
       return { ...user, created: !existing };
     });
   }
+  /**
+   * With SESSION_SECRET set (serverless hosting, where each instance has its own database),
+   * the session is a signed cookie any instance can check without a database row.
+   */
+  secret() {
+    const s = process.env.SESSION_SECRET?.trim();
+    return s && s.length >= 16 ? s : null;
+  }
+  sign(payload, secret) {
+    return crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  }
   createSession(userId) {
+    const secret = this.secret();
+    if (secret) {
+      const payload = Buffer.from(JSON.stringify({ u: userId, e: this.clock() + SESSION_TTL_MS })).toString("base64url");
+      return `v1.${payload}.${this.sign(payload, secret)}`;
+    }
     const token = crypto.randomBytes(32).toString("base64url");
     const now = this.clock();
     this.db.prepare("DELETE FROM sessions WHERE user_id = ? AND expires_at < ?").run(userId, now);
@@ -820,7 +838,24 @@ var Auth = class {
     return token;
   }
   userForToken(token) {
-    if (!token || token.length > 100) return null;
+    if (!token || token.length > 400) return null;
+    const secret = this.secret();
+    if (token.startsWith("v1.")) {
+      const [, payload, sig] = token.split(".");
+      if (!secret || !payload || !sig) return null;
+      const want = Buffer.from(this.sign(payload, secret));
+      const got = Buffer.from(sig);
+      if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) return null;
+      let claims;
+      try {
+        claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+      } catch {
+        return null;
+      }
+      if (!claims.u || !claims.e || claims.e < this.clock()) return null;
+      return this.db.prepare("SELECT id, email, name FROM users WHERE id = ?").get(claims.u) ?? null;
+    }
+    if (token.length > 100) return null;
     const row = this.db.prepare("SELECT u.id, u.email, u.name, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?").get(tokenHash(token));
     if (!row || row.expires_at < this.clock()) return null;
     return { id: row.id, email: row.email, name: row.name };
@@ -7905,12 +7940,42 @@ var DB_FILE = process.env.DATABASE_FILE ?? "/tmp/amicable-demo.db";
 var UPLOADS_DIR = process.env.UPLOADS_DIR ?? "/tmp/amicable-uploads";
 var ready = null;
 var lastTick = 0;
+var INSTANCE = crypto11.randomBytes(4).toString("hex");
+var SEED_WINDOW_MS = 15 * 6e4;
+async function seedSameEverywhere() {
+  const realUUID = crypto11.randomUUID;
+  const realNow = Date.now;
+  const now = Math.floor(realNow() / SEED_WINDOW_MS) * SEED_WINDOW_MS;
+  let a = 795548988;
+  const next = () => {
+    a = a + 1831565813 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return (t ^ t >>> 14) >>> 0;
+  };
+  const uuid2 = () => {
+    const b = Buffer.alloc(16);
+    for (let i = 0; i < 16; i += 4) b.writeUInt32BE(next(), i);
+    b[6] = b[6] & 15 | 64;
+    b[8] = b[8] & 63 | 128;
+    const h = b.toString("hex");
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  };
+  crypto11.randomUUID = uuid2;
+  Date.now = () => now;
+  syncBuiltinESMExports();
+  try {
+    await import("./_seed.js");
+  } finally {
+    crypto11.randomUUID = realUUID;
+    Date.now = realNow;
+    syncBuiltinESMExports();
+  }
+}
 async function boot() {
   process.env.DATABASE_FILE = DB_FILE;
   process.env.UPLOADS_DIR = UPLOADS_DIR;
-  if (!fs5.existsSync(DB_FILE)) {
-    await import("./_seed.js");
-  }
+  if (!fs5.existsSync(DB_FILE)) await seedSameEverywhere();
   const db = openDb(DB_FILE);
   const ai = new AI({ db });
   console.info(ai.available ? `[config] AI: ${providerName(ai.client)}` : "[config] No GEMINI_API_KEY or GROQ_API_KEY \u2014 AI features are off.");
@@ -7941,6 +8006,7 @@ async function handler(req, res) {
       console.warn("[kitchen] tick failed:", err);
     }
   }
+  res.setHeader("x-amicable-instance", INSTANCE);
   app.server.emit("request", req, res);
 }
 export {
