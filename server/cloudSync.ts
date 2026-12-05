@@ -60,7 +60,9 @@ export class CloudSync implements CloudHooks {
 
   private async get<T>(path: string): Promise<T | null> {
     try {
-      const res = await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path}`, { headers: this.headers(), signal: AbortSignal.timeout(6000) });
+      // Storage serves a cached copy for a few seconds after an overwrite; a unique query skips it.
+      const bust = `cb=${Date.now().toString(36)}${crypto.randomBytes(4).toString("hex")}`;
+      const res = await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path}?${bust}`, { headers: this.headers(), signal: AbortSignal.timeout(6000) });
       if (!res.ok) return null;
       return (await res.json()) as T;
     } catch (err) {
@@ -78,6 +80,10 @@ export class CloudSync implements CloudHooks {
       method: "POST", headers: this.headers({ "Content-Type": "application/json", "x-upsert": "true", "cache-control": "no-store" }), body: JSON.stringify(value), signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) throw new Error(`save ${path}: HTTP ${res.status}`);
+  }
+
+  private async remove(path: string): Promise<void> {
+    await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path}`, { method: "DELETE", headers: this.headers(), signal: AbortSignal.timeout(6000) }).catch(() => undefined);
   }
 
   // ---------- local database ----------
@@ -147,8 +153,9 @@ export class CloudSync implements CloudHooks {
     this.checked.set(bid, now);
     const remote = await this.get<{ ver: number }>(`ver/${bid}.json`);
     if (!remote || (local && remote.ver <= (this.have.get(bid) ?? 0))) return;
-    const snap = await this.get<Snapshot>(`biz/${bid}.json`);
-    if (snap && snap.v === 1 && snap.bid === bid) this.restore(snap);
+    // Each version has its own file that is never overwritten, so it can't be read stale.
+    const snap = await this.get<Snapshot>(`biz/${bid}/${remote.ver}.json`);
+    if (snap && snap.v === 1 && snap.bid === bid && snap.ver === remote.ver) this.restore(snap);
   }
 
   private async ensureUser(uid: string): Promise<void> {
@@ -181,9 +188,12 @@ export class CloudSync implements CloudHooks {
     const snap = this.snapshot(bid, ver);
     const biz = snap.tables.businesses?.[0];
     if (!biz) return;
-    await this.put(`biz/${bid}.json`, snap);
+    await this.put(`biz/${bid}/${ver}.json`, snap);
     await this.put(`ver/${bid}.json`, { ver });
+    const previous = this.have.get(bid);
     this.have.set(bid, ver);
+    // Tidy up the version before last (a moment later, so an instance reading it right now still can).
+    if (previous) setTimeout(() => void this.remove(`biz/${bid}/${previous}.json`), 30_000).unref?.();
     this.checked.set(bid, Date.now());
     await Promise.all([
       this.put(`slug/${String(biz.slug)}.json`, { bid }),

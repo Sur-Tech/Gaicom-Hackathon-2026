@@ -8185,7 +8185,8 @@ var CloudSync = class {
   }
   async get(path4) {
     try {
-      const res = await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path4}`, { headers: this.headers(), signal: AbortSignal.timeout(6e3) });
+      const bust = `cb=${Date.now().toString(36)}${crypto11.randomBytes(4).toString("hex")}`;
+      const res = await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path4}?${bust}`, { headers: this.headers(), signal: AbortSignal.timeout(6e3) });
       if (!res.ok) return null;
       return await res.json();
     } catch (err) {
@@ -8207,6 +8208,9 @@ var CloudSync = class {
       signal: AbortSignal.timeout(8e3)
     });
     if (!res.ok) throw new Error(`save ${path4}: HTTP ${res.status}`);
+  }
+  async remove(path4) {
+    await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path4}`, { method: "DELETE", headers: this.headers(), signal: AbortSignal.timeout(6e3) }).catch(() => void 0);
   }
   // ---------- local database ----------
   isDemo(bid) {
@@ -8268,8 +8272,8 @@ var CloudSync = class {
     this.checked.set(bid, now);
     const remote = await this.get(`ver/${bid}.json`);
     if (!remote || local2 && remote.ver <= (this.have.get(bid) ?? 0)) return;
-    const snap = await this.get(`biz/${bid}.json`);
-    if (snap && snap.v === 1 && snap.bid === bid) this.restore(snap);
+    const snap = await this.get(`biz/${bid}/${remote.ver}.json`);
+    if (snap && snap.v === 1 && snap.bid === bid && snap.ver === remote.ver) this.restore(snap);
   }
   async ensureUser(uid) {
     if (!/^[0-9a-f-]{36}$/i.test(uid)) return;
@@ -8298,9 +8302,11 @@ var CloudSync = class {
     const snap = this.snapshot(bid, ver);
     const biz = snap.tables.businesses?.[0];
     if (!biz) return;
-    await this.put(`biz/${bid}.json`, snap);
+    await this.put(`biz/${bid}/${ver}.json`, snap);
     await this.put(`ver/${bid}.json`, { ver });
+    const previous = this.have.get(bid);
     this.have.set(bid, ver);
+    if (previous) setTimeout(() => void this.remove(`biz/${bid}/${previous}.json`), 3e4).unref?.();
     this.checked.set(bid, Date.now());
     await Promise.all([
       this.put(`slug/${String(biz.slug)}.json`, { bid }),

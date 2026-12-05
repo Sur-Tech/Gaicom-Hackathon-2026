@@ -23,7 +23,11 @@ function fakeStorage() {
   const fetchFn = async (url: string | URL, init?: RequestInit) => {
     const u = String(url);
     if (u.endsWith("/storage/v1/bucket")) return new Response("{}", { status: 200 });
-    const key = u.split("/storage/v1/object/amicable/")[1];
+    const key = u.split("/storage/v1/object/amicable/")[1].split("?")[0];
+    if (init?.method === "DELETE") {
+      files.delete(key);
+      return new Response("{}", { status: 200 });
+    }
     if ((init?.method ?? "GET") === "POST") {
       files.set(key, String(init?.body));
       return new Response("{}", { status: 200 });
@@ -58,7 +62,8 @@ describe("registered businesses on serverless hosting (cloud sync)", () => {
     expect(reg.statusCode).toBe(201);
     const bid = reg.json().createdBusinessId as string;
     const cookie = { sd_session: reg.cookies.find((c) => c.name === "sd_session")!.value };
-    expect([...store.files.keys()].sort()).toEqual(expect.arrayContaining([`biz/${bid}.json`, `ver/${bid}.json`, "slug/lahmacun-and-skewers.json"]));
+    expect([...store.files.keys()].sort()).toEqual(expect.arrayContaining([`ver/${bid}.json`, "slug/lahmacun-and-skewers.json"]));
+    expect([...store.files.keys()].some((k) => k.startsWith(`biz/${bid}/`))).toBe(true);
 
     // The other instance never saw this account: the cookie still works, and so does signing in.
     const me = await b.app.inject({ method: "GET", url: "/api/auth/me", cookies: cookie });
