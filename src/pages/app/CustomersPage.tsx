@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useState, type FormEvent } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../api";
 import { useBiz } from "../../session";
 import { Badge, Card, Empty, ErrorNote, Field, Icon, Modal, PageHeader, Spinner, ago, useAction, useLoad } from "../../components/ui";
@@ -56,7 +56,10 @@ export function CustomerForm({ initial, leads, onDone, onCancel }: { initial?: C
 export default function CustomersPage() {
   const { b, on } = useBiz();
   const navigate = useNavigate();
-  const [q, setQ] = useState("");
+  // Amicable can open this page already filtered (?q=...), also while it's open.
+  const [params] = useSearchParams();
+  const [q, setQ] = useState(params.get("q") ?? "");
+  useEffect(() => { if (params.has("q")) setQ(params.get("q") ?? ""); }, [params]);
   const [adding, setAdding] = useState(false);
   const { data, error } = useLoad<Customer[]>(b(`/customers${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`));
   const leads = on("re_leads");

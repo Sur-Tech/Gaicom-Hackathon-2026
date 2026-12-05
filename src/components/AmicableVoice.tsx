@@ -42,6 +42,28 @@ function setWake(on: boolean) {
   window.dispatchEvent(new Event(PREFS_EVENT));
 }
 
+/**
+ * The sidebar's wake-word switch: shows whether Amicable is listening for "Hey Amicable" (a
+ * pulsing dot) and turns it on or off. Same setting as the voice panel and Settings.
+ */
+export function WakeToggle() {
+  const [on, setOn] = useState(wakeOn);
+  useEffect(() => {
+    const sync = () => setOn(wakeOn());
+    window.addEventListener(PREFS_EVENT, sync);
+    return () => window.removeEventListener(PREFS_EVENT, sync);
+  }, []);
+  if (!SpeechRecognitionImpl) return null;
+  return (
+    <button type="button" className={`sb-link sb-wake${on ? " on" : ""}`} aria-pressed={on} onClick={() => setWake(!on)}
+      title={on ? "Listening for “Hey Amicable”. Click to turn the wake word off." : "Turn on the wake word, then just say “Hey Amicable”."}>
+      {on ? <Mic size={17} /> : <EarOff size={17} />}
+      <span className="grow">{on ? "Listening for “Hey Amicable”" : "Wake word off"}</span>
+      {on && <span className="sb-wake-dot" aria-hidden="true" />}
+    </button>
+  );
+}
+
 /** Natural-voice audio for one piece of text from the server, or null for the browser voice. */
 /** The draft (email, call message) in a reply: shown on screen, never read aloud. */
 function draftOf(reply: string): string | null {

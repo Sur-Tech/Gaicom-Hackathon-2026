@@ -10,6 +10,7 @@ import { VoiceSettings } from "../../components/AmicableVoice";
 import { AmicablePrefsForm } from "../../components/AmicablePrefs";
 import { LearnedList } from "../../components/LearnedList";
 import { NotificationSettings } from "../../components/NotificationSettings";
+import { ContactsCard, OutboundCard } from "../../components/ContactsCard";
 
 const DAY: Record<string, string> = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday" };
 
@@ -142,6 +143,8 @@ export default function SettingsPage() {
         <ProfileForm />
         <div className="stack">
           <Team />
+          <ContactsCard />
+          <OutboundCard />
           <Card title="Amicable">
             <AmicablePrefsForm />
           </Card>

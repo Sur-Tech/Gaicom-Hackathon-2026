@@ -1,6 +1,6 @@
 // server/vercel.ts
 import fs5 from "node:fs";
-import crypto12 from "node:crypto";
+import crypto14 from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 
 // server/db.ts
@@ -317,6 +317,43 @@ CREATE TABLE IF NOT EXISTS ai_memory_settings (
   learning      INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY (business_id, user_id)
 );
+
+-- ---------- team & suppliers ----------
+-- People the business works with who aren't customers: employees and vendors. Amicable uses
+-- them to email/call by name ("call our cheese supplier", "email the schedule to Sarah").
+CREATE TABLE IF NOT EXISTS contacts (
+  id            TEXT PRIMARY KEY,
+  business_id   TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  kind          TEXT NOT NULL CHECK (kind IN ('staff','supplier','other')),
+  name          TEXT NOT NULL,
+  role          TEXT,                   -- "line cook", "cheese supplier", "accountant"
+  phone         TEXT,
+  email         TEXT,
+  notes         TEXT,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_contacts_business ON contacts(business_id, kind, name);
+
+-- Every email Amicable sent and every call it placed, with the full text (so it can be repeated
+-- later) and the provider's id and latest status (Twilio reports call progress to a webhook).
+CREATE TABLE IF NOT EXISTS outbound_log (
+  id            TEXT PRIMARY KEY,
+  business_id   TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  channel       TEXT NOT NULL CHECK (channel IN ('email','call')),
+  to_address    TEXT NOT NULL,          -- email address or E.164 phone number
+  to_name       TEXT,
+  subject       TEXT,                   -- email only
+  body          TEXT NOT NULL,          -- the email text, or exactly what the call said
+  status        TEXT NOT NULL,          -- sent | failed | queued | ringing | in-progress | completed | busy | no-answer | canceled
+  provider_id   TEXT,                   -- SMTP message id or Twilio call SID
+  detail        TEXT,                   -- error text, or call duration
+  actor         TEXT,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_outbound_business ON outbound_log(business_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_outbound_provider ON outbound_log(provider_id);
 
 -- ---------- restaurant pack ----------
 CREATE TABLE IF NOT EXISTS orders (
@@ -1115,17 +1152,17 @@ var TOOLS = [
   },
   {
     id: "email_assistant",
-    name: "Email & Message Writer",
+    name: "Reply Writer",
     icon: "Mail",
     category: "paperwork",
     industries: "all",
-    summary: "Draft professional emails, customer replies and follow-ups, or rewrite your text in a professional tone.",
+    summary: "Drafts replies to customer messages in your Inbox, in your tone. (Emails and calls go through Amicable: just ask.)",
     problem: "Replying to customers well takes time you don't have.",
-    example: "Paste an unhappy review \u2192 a calm, professional reply that offers a fix.",
+    example: "An unhappy message in the Inbox \u2192 a calm, professional reply that offers a fix.",
     availability: "built",
     requires: ["ai"],
     hardRequires: ["ai"],
-    route: "/app/write/email",
+    route: "/app/inbox",
     setup: [{ key: "tone", label: "Default tone", type: "select", default: "friendly", options: [
       { value: "friendly", label: "Friendly" },
       { value: "formal", label: "Formal" },
@@ -1184,19 +1221,6 @@ var TOOLS = [
     availability: "built",
     requires: [],
     route: "/app/inbox",
-    setup: []
-  },
-  {
-    id: "email_inbox",
-    name: "Email Inbox Connection",
-    icon: "Mail",
-    category: "customer_service",
-    industries: "all",
-    summary: "Connect Gmail or Outlook to sort incoming email and draft replies.",
-    problem: "Inquiries arrive by email too.",
-    example: 'New email \u2192 tagged "quote request" with a reply drafted.',
-    availability: "integration",
-    requires: ["email_provider"],
     setup: []
   },
   // ---------- operations ----------
@@ -1260,45 +1284,6 @@ var TOOLS = [
     route: "/app",
     setup: []
   },
-  {
-    id: "staff_schedule",
-    name: "Staff Schedules",
-    icon: "Clock",
-    category: "operations",
-    industries: "all",
-    summary: "Shift planning and staff availability.",
-    problem: "Scheduling staff by text message.",
-    example: "A weekly shift grid staff can see.",
-    availability: "coming_soon",
-    requires: [],
-    setup: []
-  },
-  {
-    id: "inventory",
-    name: "Inventory Tracking",
-    icon: "Package",
-    category: "operations",
-    industries: ["restaurant", "retail", "automotive"],
-    summary: "Stock levels with low-stock alerts.",
-    problem: "Running out of best sellers.",
-    example: "Alert when mozzarella drops below 2 cases.",
-    availability: "coming_soon",
-    requires: [],
-    setup: []
-  },
-  {
-    id: "automations",
-    name: "Workflow Automation",
-    icon: "Workflow",
-    category: "operations",
-    industries: "all",
-    summary: '"When this happens, do that" rules across your tools.',
-    problem: "Repeating the same steps by hand.",
-    example: "New lead \u2192 follow-up task for tomorrow.",
-    availability: "coming_soon",
-    requires: [],
-    setup: []
-  },
   // ---------- growth ----------
   {
     id: "marketing",
@@ -1344,19 +1329,6 @@ var TOOLS = [
     route: "/app/insights",
     setup: []
   },
-  {
-    id: "campaigns",
-    name: "Promotional Messaging",
-    icon: "Send",
-    category: "growth",
-    industries: "all",
-    summary: "Send approved promotions to customers who opted in, with automatic opt-out handling.",
-    problem: "Reaching past customers without spamming them.",
-    example: "Text 84 opted-in customers; STOP replies are honored automatically.",
-    availability: "integration",
-    requires: ["sms_provider", "email_provider"],
-    setup: []
-  },
   // ---------- finance ----------
   {
     id: "invoices",
@@ -1388,19 +1360,6 @@ var TOOLS = [
     availability: "built",
     requires: [],
     route: "/app/finance",
-    setup: []
-  },
-  {
-    id: "payments",
-    name: "Online Payments",
-    icon: "CreditCard",
-    category: "finance",
-    industries: "all",
-    summary: "Let customers pay invoices and orders online.",
-    problem: "Waiting for checks.",
-    example: "A pay-now link on every invoice.",
-    availability: "integration",
-    requires: ["payments"],
     setup: []
   },
   // ---------- industry: restaurant ----------
@@ -1479,21 +1438,8 @@ var TOOLS = [
     requires: ["ai"],
     route: "/app/listings",
     setup: []
-  },
-  // ---------- industry: construction / field services ----------
-  {
-    id: "job_tracker",
-    name: "Job & Project Tracker",
-    icon: "Hammer",
-    category: "industry",
-    industries: ["construction", "cleaning", "automotive"],
-    summary: "Track jobs from estimate to completion with customer updates.",
-    problem: "Jobs tracked on a whiteboard.",
-    example: "Kitchen remodel: demo done, cabinets Thursday, customer notified.",
-    availability: "coming_soon",
-    requires: [],
-    setup: []
   }
+  // ---------- industry: construction / field services ----------
 ];
 var TOOL_BY_ID = new Map(TOOLS.map((t) => [t.id, t]));
 function toolsForCategories(categories) {
@@ -2595,7 +2541,6 @@ function businessContext(b, extra = []) {
 var GROUNDING = `Rules:
 - Use only facts given here about the business. Never invent prices, credentials, awards, reviews, statistics, guarantees, policies or customer names. If something needed is missing, use a clear [placeholder in brackets].
 - Write in plain, natural American English unless asked otherwise.`;
-var EMAIL_PURPOSES = ["reply to a customer", "follow-up", "new customer welcome", "payment reminder", "apology / service recovery", "rewrite my text professionally", "other"];
 var MARKETING_FORMATS = ["social media posts", "promotion idea", "advertisement", "marketing email", "product or service descriptions"];
 async function writeEmail(ai, b, input) {
   return ai.write(
@@ -3266,10 +3211,10 @@ var VoiceService = class _VoiceService {
    * whole reply (intonation carries across pieces instead of every piece sounding like a fresh start).
    */
   async speak(bid, text, around = {}) {
-    const clean3 = (x) => String(x ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_TTS_CHARS);
-    const t = clean3(text);
-    const prev = clean3(around.prev);
-    const next = clean3(around.next);
+    const clean4 = (x) => String(x ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_TTS_CHARS);
+    const t = clean4(text);
+    const prev = clean4(around.prev);
+    const next = clean4(around.next);
     if (!t) return null;
     const provider = this.provider(bid);
     if (provider === "browser") return null;
@@ -4566,6 +4511,157 @@ function crowdTip(hours, weather) {
   return first + extra;
 }
 
+// server/contacts.ts
+import crypto8 from "node:crypto";
+var CONTACT_KINDS = ["staff", "supplier", "other"];
+var toContact = (r) => ({ id: r.id, kind: r.kind, name: r.name, role: r.role, phone: r.phone, email: r.email, notes: r.notes, createdAt: r.created_at, updatedAt: r.updated_at });
+var clean3 = (v, max) => {
+  const t = String(v ?? "").trim().slice(0, max);
+  return t || null;
+};
+var EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+var words = (s) => s.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length > 1);
+var FILLER = /* @__PURE__ */ new Set(["our", "my", "the", "a", "an", "to", "for", "from", "guy", "person", "people", "company", "vendor", "supplier", "suppliers", "employee", "staff"]);
+var Contacts = class {
+  constructor(db, clock = Date.now) {
+    this.db = db;
+    this.clock = clock;
+  }
+  db;
+  clock;
+  list(bid, opts = {}) {
+    const rows = this.db.prepare(`SELECT * FROM contacts WHERE business_id = ?${opts.kind ? " AND kind = ?" : ""} ORDER BY kind, name COLLATE NOCASE`).all(...opts.kind ? [bid, opts.kind] : [bid]);
+    const all = rows.map(toContact);
+    return opts.q?.trim() ? this.rank(all, opts.q) : all;
+  }
+  get(bid, id2) {
+    const r = this.db.prepare("SELECT * FROM contacts WHERE business_id = ? AND id = ?").get(bid, id2);
+    if (!r) throw new PlatformError(404, "Contact not found.");
+    return toContact(r);
+  }
+  /**
+   * Best matches for how a person refers to someone: a name ("Sarah"), a role ("cheese
+   * supplier", "our flour vendor") or words in the notes. Best first; no match → [].
+   */
+  find(bid, query, opts = {}) {
+    let list = this.list(bid, { kind: opts.kind });
+    if (opts.need) list = list.filter((c) => opts.need === "email" ? c.email : c.phone);
+    return this.rank(list, query);
+  }
+  rank(list, query) {
+    const q = query.toLowerCase().trim();
+    if (!q) return list;
+    const want = words(q).filter((w) => !FILLER.has(w));
+    const wantSupplier = /\b(supplier|vendor|distributor|wholesal)/.test(q);
+    const wantStaff = /\b(staff|employee|cook|server|manager|driver|crew)\b/.test(q);
+    const scored = list.map((c) => {
+      const name = c.name.toLowerCase();
+      let score = 0;
+      if (name === q) score += 100;
+      else if (q.includes(name) || name.includes(q)) score += 40;
+      const nameWords = words(c.name);
+      const roleWords = words(c.role ?? "");
+      const noteWords = words(c.notes ?? "");
+      for (const w of want) {
+        if (nameWords.includes(w)) score += 20;
+        else if (roleWords.some((r) => r === w || r.startsWith(w) || w.startsWith(r))) score += 15;
+        else if (noteWords.includes(w)) score += 5;
+      }
+      if (score > 0 && wantSupplier && c.kind === "supplier") score += 3;
+      if (score > 0 && wantStaff && c.kind === "staff") score += 3;
+      return { c, score };
+    });
+    return scored.filter((x) => x.score > 0).sort((a, b) => b.score - a.score).map((x) => x.c);
+  }
+  create(bid, input) {
+    const v = this.validate(input);
+    const id2 = crypto8.randomUUID();
+    const now = this.clock();
+    this.db.prepare("INSERT INTO contacts (id, business_id, kind, name, role, phone, email, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id2, bid, v.kind, v.name, v.role, v.phone, v.email, v.notes, now, now);
+    return this.get(bid, id2);
+  }
+  update(bid, id2, patch) {
+    const cur = this.get(bid, id2);
+    const v = this.validate({ ...cur, ...Object.fromEntries(Object.entries(patch).filter(([, x]) => x !== void 0)) });
+    this.db.prepare("UPDATE contacts SET kind = ?, name = ?, role = ?, phone = ?, email = ?, notes = ?, updated_at = ? WHERE business_id = ? AND id = ?").run(v.kind, v.name, v.role, v.phone, v.email, v.notes, this.clock(), bid, id2);
+    return this.get(bid, id2);
+  }
+  remove(bid, id2) {
+    this.get(bid, id2);
+    this.db.prepare("DELETE FROM contacts WHERE business_id = ? AND id = ?").run(bid, id2);
+  }
+  validate(input) {
+    if (!CONTACT_KINDS.includes(input.kind)) throw new PlatformError(400, "A contact is staff, a supplier or other.");
+    const name = clean3(input.name, 80);
+    if (!name) throw new PlatformError(400, "A contact needs a name.");
+    const email = clean3(input.email, 120)?.toLowerCase() ?? null;
+    if (email && !EMAIL.test(email)) throw new PlatformError(400, `"${email}" isn't an email address.`);
+    const phone = clean3(input.phone, 30);
+    if (phone && phone.replace(/\D/g, "").length < 7) throw new PlatformError(400, `"${phone}" isn't a phone number.`);
+    return { kind: input.kind, name, role: clean3(input.role, 80), phone, email, notes: clean3(input.notes, 1e3) };
+  }
+};
+
+// server/outbound.ts
+import crypto9 from "node:crypto";
+var toEntry = (r) => ({
+  id: r.id,
+  channel: r.channel,
+  to: r.to_address,
+  toName: r.to_name,
+  subject: r.subject,
+  body: r.body,
+  status: r.status,
+  providerId: r.provider_id,
+  detail: r.detail,
+  actor: r.actor,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at
+});
+var CALL_STATUSES = ["queued", "initiated", "ringing", "in-progress", "completed", "busy", "no-answer", "failed", "canceled"];
+var OutboundLog = class {
+  constructor(db, clock = Date.now) {
+    this.db = db;
+    this.clock = clock;
+  }
+  db;
+  clock;
+  add(bid, e) {
+    const id2 = crypto9.randomUUID();
+    const now = this.clock();
+    this.db.prepare(
+      "INSERT INTO outbound_log (id, business_id, channel, to_address, to_name, subject, body, status, provider_id, detail, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).run(id2, bid, e.channel, e.to, e.toName ?? null, e.subject ?? null, e.body.slice(0, 1e4), e.status, e.providerId ?? null, e.detail?.slice(0, 500) ?? null, e.actor ?? null, now, now);
+    return this.get(bid, id2);
+  }
+  get(bid, id2) {
+    const r = this.db.prepare("SELECT * FROM outbound_log WHERE business_id = ? AND id = ?").get(bid, id2);
+    return r ? toEntry(r) : null;
+  }
+  list(bid, opts = {}) {
+    const rows = this.db.prepare(`SELECT * FROM outbound_log WHERE business_id = ?${opts.channel ? " AND channel = ?" : ""} ORDER BY created_at DESC LIMIT ?`).all(...opts.channel ? [bid, opts.channel] : [bid], Math.min(Math.max(opts.limit ?? 50, 1), 500));
+    return rows.map(toEntry);
+  }
+  /** A status update from Twilio for one of this business's calls. Returns the entry, or null if it isn't ours. */
+  callStatus(bid, callSid, status, durationSec) {
+    const r = this.db.prepare("SELECT * FROM outbound_log WHERE business_id = ? AND channel = 'call' AND provider_id = ?").get(bid, callSid);
+    if (!r || !CALL_STATUSES.includes(status)) return null;
+    const detail = durationSec !== null && Number.isFinite(durationSec) ? `${durationSec} s` : r.detail;
+    this.db.prepare("UPDATE outbound_log SET status = ?, detail = ?, updated_at = ? WHERE id = ?").run(status, detail, this.clock(), r.id);
+    return this.get(bid, r.id);
+  }
+};
+function twilioSignature(authToken, url, params) {
+  const data = url + Object.keys(params).sort().map((k) => k + params[k]).join("");
+  return crypto9.createHmac("sha1", authToken).update(data, "utf8").digest("base64");
+}
+function validTwilioSignature(authToken, url, params, given) {
+  if (!given) return false;
+  const want = Buffer.from(twilioSignature(authToken, url, params));
+  const got = Buffer.from(given);
+  return want.length === got.length && crypto9.timingSafeEqual(want, got);
+}
+
 // server/mailer.ts
 import nodemailer from "nodemailer";
 var Mailer = class _Mailer {
@@ -4598,6 +4694,11 @@ var Mailer = class _Mailer {
   get configured() {
     return !!this.sendFn && !!this.from;
   }
+  /** Which SMTP settings are missing on the server (empty when email can be sent). */
+  static missingEnv() {
+    const e = process.env;
+    return ["SMTP_HOST", "SMTP_USER", "SMTP_PASS"].filter((k) => !e[k]?.trim());
+  }
   async send(mail) {
     if (!this.sendFn || !this.from) throw new Error("Email isn't connected.");
     return this.sendFn({ ...mail, from: this.from });
@@ -4606,18 +4707,35 @@ var Mailer = class _Mailer {
 
 // server/caller.ts
 var Caller = class _Caller {
-  constructor(cfg, fetchFn = fetch) {
+  constructor(cfg, fetchFn = fetch, publicUrl = null) {
     this.cfg = cfg;
     this.fetchFn = fetchFn;
+    this.publicUrl = publicUrl;
   }
   cfg;
   fetchFn;
+  publicUrl;
   static fromEnv(fetchFn = fetch) {
     const e = process.env;
     const sid = e.TWILIO_ACCOUNT_SID?.trim();
     const token = e.TWILIO_AUTH_TOKEN?.trim();
-    const from = e.TWILIO_FROM_NUMBER?.trim();
-    return new _Caller(sid && token && from ? { sid, token, from } : null, fetchFn);
+    const from = (e.TWILIO_FROM_NUMBER || e.TWILIO_PHONE_NUMBER)?.trim();
+    const vercel = e.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+    const publicUrl = (e.PUBLIC_URL?.trim() || (vercel ? `https://${vercel}` : "")).replace(/\/+$/, "") || null;
+    return new _Caller(sid && token && from ? { sid, token, from } : null, fetchFn, publicUrl && /^https:\/\//.test(publicUrl) ? publicUrl : null);
+  }
+  /** What's missing to place calls, for a clear message (empty when calling works). */
+  static missingEnv() {
+    const e = process.env;
+    return [
+      !e.TWILIO_ACCOUNT_SID?.trim() && "TWILIO_ACCOUNT_SID",
+      !e.TWILIO_AUTH_TOKEN?.trim() && "TWILIO_AUTH_TOKEN",
+      !(e.TWILIO_FROM_NUMBER || e.TWILIO_PHONE_NUMBER)?.trim() && "TWILIO_FROM_NUMBER (or TWILIO_PHONE_NUMBER)"
+    ].filter((x) => !!x);
+  }
+  /** Did this webhook request really come from our Twilio account? */
+  verify(url, params, signature) {
+    return !!this.cfg && validTwilioSignature(this.cfg.token, url, params, signature);
   }
   get configured() {
     return !!this.cfg;
@@ -4635,9 +4753,14 @@ var Caller = class _Caller {
     const esc = message.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     return `<Response><Say voice="Polly.Joanna">${esc}</Say><Pause length="1"/><Say voice="Polly.Joanna">${esc}</Say></Response>`;
   }
-  async call(to, message) {
+  async call(to, message, statusCallback = null) {
     if (!this.cfg) throw new Error("Calling isn't connected.");
     const body = new URLSearchParams({ To: to, From: this.cfg.from, Twiml: _Caller.twiml(message) });
+    if (statusCallback) {
+      body.set("StatusCallback", statusCallback);
+      body.set("StatusCallbackMethod", "POST");
+      for (const ev of ["initiated", "ringing", "answered", "completed"]) body.append("StatusCallbackEvent", ev);
+    }
     const res = await this.fetchFn(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(this.cfg.sid)}/Calls.json`, {
       method: "POST",
       headers: { Authorization: `Basic ${Buffer.from(`${this.cfg.sid}:${this.cfg.token}`).toString("base64")}`, "Content-Type": "application/x-www-form-urlencoded" },
@@ -4864,6 +4987,10 @@ var Services = class {
   /** Weather and the expected-crowd forecast (Open-Meteo, no key needed). */
   weather;
   mailer;
+  /** Team & suppliers (not customers): who Amicable can email or call by name or role. */
+  contacts;
+  /** Every email Amicable sent and call it placed (full text and latest status). */
+  outbound;
   /** What Amicable learns from the owner's habits and the business data. */
   learning;
   caller;
@@ -4883,6 +5010,8 @@ var Services = class {
     this.learning = new Learning(this.db, this.memory, this.clock);
     this.voice = opts.voice ?? VoiceService.fromEnv(this.db, fetch, this.clock);
     this.mailer = opts.mailer ?? Mailer.fromEnv();
+    this.contacts = new Contacts(this.db, this.clock);
+    this.outbound = new OutboundLog(this.db, this.clock);
     this.caller = opts.caller ?? Caller.fromEnv();
     this.weather = new WeatherService(this.db, this.platform, opts.weatherFetch ?? fetch, this.clock);
     this.platform.hooks = {
@@ -4948,7 +5077,7 @@ import cookie from "@fastify/cookie";
 import multipart from "@fastify/multipart";
 
 // server/ai/customerAgent.ts
-import crypto8 from "node:crypto";
+import crypto10 from "node:crypto";
 
 // server/security.ts
 var RateLimiter = class {
@@ -5240,7 +5369,7 @@ ${caps.faq.trim()}`);
     const ws = this.s.workspace(bid);
     const conversationId = ws.startConversation(channel === "phone" ? "phone" : "chat", { contact: callerNumber });
     ws.addMessage(conversationId, "assistant", caps.greeting);
-    const id2 = crypto8.randomUUID();
+    const id2 = crypto10.randomUUID();
     const s = {
       id: id2,
       bid,
@@ -5627,7 +5756,7 @@ Via ${actor.toLowerCase()}.`,
   }
   /** Test helper: a session without the model. */
   _testSession(bid, channel, callerNumber = null) {
-    const id2 = crypto8.randomUUID();
+    const id2 = crypto10.randomUUID();
     const conversationId = this.s.workspace(bid).startConversation(channel === "phone" ? "phone" : "chat", { contact: callerNumber });
     const s = {
       id: id2,
@@ -5658,7 +5787,7 @@ Via ${actor.toLowerCase()}.`,
 };
 
 // server/ai/assistant.ts
-import crypto9 from "node:crypto";
+import crypto11 from "node:crypto";
 
 // server/insights.ts
 var DAY2 = 864e5;
@@ -5840,13 +5969,13 @@ function hasPrefs(db, bid) {
   return getSetting(db, bid, KEY2) != null;
 }
 function setPrefs(db, bid, patch) {
-  const clean3 = (x, max) => String(x ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+  const clean4 = (x, max) => String(x ?? "").replace(/\s+/g, " ").trim().slice(0, max);
   const cur = getPrefs(db, bid);
   const next = {
-    callMe: patch.callMe !== void 0 ? clean3(patch.callMe, 40) : cur.callMe,
+    callMe: patch.callMe !== void 0 ? clean4(patch.callMe, 40) : cur.callMe,
     tone: patch.tone && ["friendly", "professional", "playful"].includes(patch.tone) ? patch.tone : cur.tone,
     chattiness: patch.chattiness && ["brief", "normal", "detailed"].includes(patch.chattiness) ? patch.chattiness : cur.chattiness,
-    priorities: patch.priorities !== void 0 ? clean3(patch.priorities, 500) : cur.priorities,
+    priorities: patch.priorities !== void 0 ? clean4(patch.priorities, 500) : cur.priorities,
     signOff: patch.signOff !== void 0 ? String(patch.signOff ?? "").trim().slice(0, 200) : cur.signOff
   };
   setSetting(db, bid, KEY2, next);
@@ -5871,11 +6000,117 @@ function prefsPrompt(p) {
   ].filter(Boolean).join("\n");
 }
 
+// server/ai/setup.ts
+function setupGaps(s, bid) {
+  const b = s.platform.getBusiness(bid);
+  const gaps = [];
+  const contacts = s.contacts.list(bid);
+  const staff = contacts.filter((c) => c.kind === "staff");
+  const suppliers = contacts.filter((c) => c.kind === "supplier");
+  if (!staff.length) gaps.push({ key: "staff", ask: 'Who works here? Names, roles, and a phone or email for each, so I can reach them ("email the schedule to Sarah").' });
+  if (!suppliers.length) gaps.push({ key: "suppliers", ask: "Who are your main suppliers or vendors? Name, what they supply, and their email or phone." });
+  const unreachable = contacts.filter((c) => !c.phone && !c.email).map((c) => c.name);
+  if (unreachable.length) gaps.push({ key: "contact_details", ask: `There's no phone or email saved for ${unreachable.slice(0, 4).join(", ")}${unreachable.length > 4 ? " and others" : ""}.` });
+  const missing = [!b.phone && "phone number", !b.email && "email", !b.address && "street address"].filter(Boolean);
+  if (missing.length) gaps.push({ key: "business_details", ask: `The business's ${missing.join(", ")} ${missing.length > 1 ? "aren't" : "isn't"} saved (customers and emails use them).` });
+  return gaps;
+}
+var PAST_KINDS = ["email", "call", "order", "invoice", "appointment", "task", "expense"];
+function pastActions(s, bid, opts) {
+  const b = s.platform.getBusiness(bid);
+  const tz = b.timezone;
+  const ws = s.workspace(bid);
+  const when = (t) => t ? formatDateTime(t, tz) : null;
+  const day = resolveDay(s.clock(), tz, opts.onDate ?? null, opts.weekday ?? null);
+  const inDay = (t) => !day || !!t && t >= day.from && t < day.to;
+  const words2 = String(opts.match ?? "").toLowerCase().split(/\s+/).filter((w) => w.length > 2 && !["the", "our", "for", "and", "last", "that", "same"].includes(w));
+  const matches = (...fields) => {
+    if (!words2.length) return true;
+    const hay = fields.filter(Boolean).join(" ").toLowerCase();
+    return words2.some((w) => hay.includes(w));
+  };
+  const limit = Math.min(Math.max(opts.limit ?? 5, 1), 20);
+  const out = [];
+  const push = (r) => out.length < limit && out.push(r);
+  switch (opts.kind) {
+    case "email":
+    case "call":
+      for (const e of s.outbound.list(bid, { channel: opts.kind, limit: 200 })) {
+        if (inDay(e.createdAt) && matches(e.toName, e.to, e.subject, e.body)) {
+          push({ when: when(e.createdAt), to: e.to, to_name: e.toName, ...e.subject ? { subject: e.subject } : {}, [opts.kind === "email" ? "body" : "message"]: e.body, status: e.status });
+        }
+      }
+      break;
+    case "order": {
+      const rows = s.db.prepare("SELECT id, number, customer_name, phone, notes, created_at, total_cents, status FROM orders WHERE business_id = ? ORDER BY created_at DESC LIMIT 300").all(bid);
+      for (const o of rows) {
+        if (!inDay(o.created_at)) continue;
+        const items = s.db.prepare("SELECT name, size, quantity FROM order_items WHERE order_id = ?").all(o.id);
+        if (!matches(o.customer_name, o.notes, ...items.map((i) => i.name))) continue;
+        push({ when: when(o.created_at), order_number: o.number, customer: o.customer_name, phone: o.phone, status: o.status, total: formatCents(o.total_cents), items: items.map((i) => ({ item: i.name, size: i.size, quantity: i.quantity })), notes: o.notes });
+      }
+      break;
+    }
+    case "invoice":
+      for (const inv of ws.listInvoices()) {
+        if (inDay(inv.issuedAt) && matches(inv.customerName, inv.number, ...inv.items.map((i) => i.description))) {
+          push({ when: when(inv.issuedAt), kind: inv.kind, number: inv.number, customer: inv.customerName, contact: inv.customerContact, items: inv.items.map((i) => ({ description: i.description, quantity: i.quantity, unit_price_dollars: i.unitCents / 100 })), tax_rate_pct: inv.taxRatePct, total: formatCents(inv.totalCents), notes: inv.notes });
+        }
+      }
+      break;
+    case "appointment": {
+      const now = s.clock();
+      for (const a of ws.listAppointments(now - 180 * 864e5, now + 60 * 864e5).reverse()) {
+        if (inDay(a.startsAt) && matches(a.customerName, a.service, a.notes)) {
+          push({ when: when(a.startsAt), date: localDate(a.startsAt, tz), customer: a.customerName, contact: a.contact, service: a.service, duration_min: Math.round((a.endsAt - a.startsAt) / 6e4), status: a.status, notes: a.notes });
+        }
+      }
+      break;
+    }
+    case "task":
+      for (const t of ws.listTasks({ includeDone: true, limit: 200 })) {
+        if (inDay(t.createdAt) && matches(t.title, t.notes)) push({ when: when(t.createdAt), title: t.title, notes: t.notes, priority: t.priority, due: when(t.dueAt), status: t.status });
+      }
+      break;
+    case "expense": {
+      const now = s.clock();
+      for (const e of ws.listExpenses(now - 365 * 864e5, now + 864e5)) {
+        if (inDay(e.spentAt) && matches(e.vendor, e.description, e.category)) push({ when: when(e.spentAt), amount: formatCents(e.amountCents), amount_dollars: e.amountCents / 100, vendor: e.vendor, description: e.description, category: e.category });
+      }
+      break;
+    }
+  }
+  return out;
+}
+var WEEKDAYS2 = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+function resolveDay(now, tz, onDate, weekday) {
+  let date = null;
+  if (onDate && /^\d{4}-\d{2}-\d{2}$/.test(onDate)) date = onDate;
+  else if (weekday) {
+    const want = WEEKDAYS2.indexOf(weekday.toLowerCase().trim());
+    if (want < 0) return null;
+    for (let back = 1; back <= 7; back++) {
+      const d = localDate(now - back * 864e5, tz);
+      const dow = (/* @__PURE__ */ new Date(`${d}T12:00:00Z`)).getUTCDay();
+      if (dow === want) {
+        date = d;
+        break;
+      }
+    }
+  }
+  if (!date) return null;
+  const from = zonedToEpoch(date, "00:00", tz);
+  const next = new Date(Date.parse(`${date}T12:00:00Z`) + 864e5).toISOString().slice(0, 10);
+  return { from, to: zonedToEpoch(next, "00:00", tz) };
+}
+
 // server/ai/assistant.ts
 var MAX_ROUNDS = 8;
 var YES = /\b(yes|yeah|yep|yup|sure|ok(ay)?|go ahead|do it|confirm(ed)?|please do|sounds good|absolutely|correct|that'?s right|affirmative)\b/i;
 var NO = /\b(no|nope|don'?t|do not|cancel that|stop|wait|hold on|never ?mind)\b/i;
 var saysYes = (text) => YES.test(text) && !NO.test(text);
+var LEGAL_DOC_TYPES = /* @__PURE__ */ new Set(["agreement", "policy"]);
+var LEGAL_CATEGORIES = /* @__PURE__ */ new Set(["Contracts", "Licenses & Permits", "Insurance", "Tax"]);
 function recent(messages, max = 12) {
   if (messages.length <= max) return messages;
   for (let i = messages.length - max; i < messages.length; i++) {
@@ -5922,16 +6157,16 @@ var PAGES = {
   listings: { path: "/app/listings", label: "Listings", needs: ["re_listings"] },
   tasks: { path: "/app/tasks", label: "Tasks & Reminders", needs: ["tasks"] },
   documents: { path: "/app/documents", label: "Documents", needs: ["documents", "doc_generator", "form_assistant"] },
-  writer: { path: "/app/write", label: "AI Writer", needs: ["email_assistant", "marketing", "upsell"] },
+  writer: { path: "/app/write", label: "AI Writer", needs: ["marketing", "upsell"] },
   finance: { path: "/app/finance", label: "Finance", needs: ["invoices", "expenses"] },
   insights: { path: "/app/insights", label: "Analytics", needs: ["insights"] }
 };
 var TTL = 2 * 60 * 60 * 1e3;
 var obj = (properties) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
-var PROCESS_SECRET = crypto9.randomBytes(32).toString("hex");
+var PROCESS_SECRET = crypto11.randomBytes(32).toString("hex");
 var carrySign = (payload) => {
   const env = process.env.SESSION_SECRET?.trim();
-  return crypto9.createHmac("sha256", env && env.length >= 16 ? `amicable-carry|${env}` : PROCESS_SECRET).update(payload).digest("base64url");
+  return crypto11.createHmac("sha256", env && env.length >= 16 ? `amicable-carry|${env}` : PROCESS_SECRET).update(payload).digest("base64url");
 };
 var Assistant = class {
   constructor(s) {
@@ -5947,7 +6182,7 @@ var Assistant = class {
       if (found && found.userId === userId && found.bid === bid) return found;
     }
     const c = carry ? this.readCarry(carry, userId, bid) : null;
-    const sid = c && id2 && /^[0-9a-f-]{36}$/i.test(id2) && !this.sessions.has(id2) ? id2 : crypto9.randomUUID();
+    const sid = c && id2 && /^[0-9a-f-]{36}$/i.test(id2) && !this.sessions.has(id2) ? id2 : crypto11.randomUUID();
     const messages = c ? c.h.map((t) => ({ role: t.r === "u" ? "user" : "assistant", content: t.c })) : [];
     const prevReply = c ? [...c.h].reverse().find((t) => t.r === "a")?.c ?? "" : "";
     const s = { id: sid, userId, bid, messages, turns: [], pending: c?.p ? { ...c.p, turn: 0 } : null, turn: 0, lastUserText: "", prevReply, offer: c?.o ?? null, busy: false, lastActivity: now };
@@ -5998,7 +6233,7 @@ ${c}`.slice(-1200);
     if (!payload || !sig) return null;
     const want = Buffer.from(carrySign(payload));
     const got = Buffer.from(sig);
-    if (want.length !== got.length || !crypto9.timingSafeEqual(want, got)) return null;
+    if (want.length !== got.length || !crypto11.timingSafeEqual(want, got)) return null;
     try {
       const c = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
       return c.u === userId && c.b === bid && c.e > this.s.clock() && Array.isArray(c.h) ? c : null;
@@ -6016,15 +6251,52 @@ ${c}`.slice(-1200);
       {
         name: "remember",
         strict: true,
-        description: "Save a note about the user for future chats, when they ask you to remember something or state a lasting preference. Never save passwords, card or bank numbers, or ID numbers.",
+        description: 'Save a note about the user for future chats: when they ask you to remember something, state a lasting preference, or correct you (save the correction, e.g. "Deliveries from Jersey Dairy come Tuesdays, not Mondays."). Never save passwords, card or bank numbers, or ID numbers.',
         input_schema: obj({ note: { type: "string", description: 'One short third-person sentence, e.g. "Prefers replies under 5 bullet points."' }, kind: { type: "string", enum: ["preference", "fact", "style"] } })
       },
       { name: "forget", strict: true, description: "Delete saved notes about the user that mention these words, when they ask you to forget something.", input_schema: obj({ about: { type: "string" } }) },
       {
+        name: "list_contacts",
+        strict: true,
+        description: `The business's team (staff) and suppliers/vendors with role, phone and email. query matches a name, role ("cheese supplier") or notes; empty lists everyone.`,
+        input_schema: obj({ kind: { type: ["string", "null"], enum: [...CONTACT_KINDS, null] }, query: { type: "string" } })
+      },
+      {
+        name: "save_contact",
+        strict: true,
+        description: "Add an employee, supplier or other contact, or update the one with this name (only the fields you pass non-null change). Use it when the owner tells you about their team or vendors.",
+        input_schema: obj({
+          name: { type: "string" },
+          kind: { type: "string", enum: CONTACT_KINDS },
+          role: { type: ["string", "null"], description: "e.g. line cook, manager, cheese supplier" },
+          phone: { type: ["string", "null"] },
+          email: { type: ["string", "null"] },
+          notes: { type: ["string", "null"], description: "e.g. delivery days, order minimums, shift preferences" }
+        })
+      },
+      { name: "remove_contact", strict: true, description: "Delete a saved staff/supplier contact by name. Needs the owner's yes first.", input_schema: obj({ name: { type: "string" } }) },
+      {
+        name: "update_business_profile",
+        strict: true,
+        description: "Save the business's own details the owner gives you. Pass null for anything that isn't changing.",
+        input_schema: obj({ phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, address: { type: ["string", "null"] }, city: { type: ["string", "null"] }, website: { type: ["string", "null"] }, description: { type: ["string", "null"] } })
+      },
+      {
+        name: "find_past_actions",
+        strict: true,
+        description: `Look up earlier emails, calls, orders, invoices, appointments, tasks or expenses with their full details, newest first, to repeat or adapt one ("replicate last Friday's order", "do that same supplier follow-up for the flour vendor"). Then do it again with the normal tool (send_email, make_call, take_order, create_invoice, create_appointment, create_task, add_expense), changing only what the owner asked; those tools still ask for a yes.`,
+        input_schema: obj({
+          kind: { type: "string", enum: PAST_KINDS },
+          match: { type: ["string", "null"], description: "Words to match: recipient, customer, subject, items" },
+          on_date: { type: ["string", "null"], description: "YYYY-MM-DD" },
+          weekday: { type: ["string", "null"], description: "e.g. friday = the most recent Friday" }
+        })
+      },
+      {
         name: "navigate",
         strict: true,
-        description: "Open a page of the app on the owner's screen right away (it moves while you talk). Use whenever they ask to see, show, open or go to a page.",
-        input_schema: obj({ page: { type: "string", enum: this.pages(bid) } })
+        description: `Open a page of the app on the owner's screen right away (it moves while you talk). Use whenever they ask to see, show, open or go to a page. filter narrows the list shown: search words for customers, leads or documents (or a document category like "Contracts"), or "done" to include finished tasks; null shows everything.`,
+        input_schema: obj({ page: { type: "string", enum: this.pages(bid) }, filter: { type: ["string", "null"] } })
       },
       {
         name: "open_record",
@@ -6038,7 +6310,7 @@ ${c}`.slice(-1200);
       strict: true,
       description: "Write and send an email for the owner (supplier reorder, customer follow-up, catering thank-you, staff schedule note). Call it straight away with the full email: it shows the draft and asks the owner; it sends only after they say yes. Write it in the owner's own voice: clear subject, their usual greeting and wording (see what you've learned about how they write emails), a short body. Their saved sign-off is added automatically if you leave it out.",
       input_schema: obj({
-        to: { type: "string", description: "An email address, or a customer/supplier name saved in Customers" },
+        to: { type: "string", description: 'An email address, or a saved staff member, supplier (by name or role, e.g. "cheese supplier") or customer' },
         subject: { type: "string" },
         body: { type: "string", description: "The full email text: greeting, body and sign-off" }
       })
@@ -6048,7 +6320,7 @@ ${c}`.slice(-1200);
       strict: true,
       description: "Place a short outbound phone call that speaks one message. One-way only: it can't hold a conversation. For an order, pass template + order_number (and late_minutes for running_late): the number and message are filled in from the real order. Otherwise pass the number or saved customer name and the exact message. It reads both back and dials only after the owner says yes.",
       input_schema: obj({
-        to: { type: ["string", "null"], description: "A phone number or a customer name saved in Customers; null when using an order template" },
+        to: { type: ["string", "null"], description: "A phone number, or a saved staff member, supplier (by name or role) or customer; null when using an order template" },
         message: { type: ["string", "null"], description: "Exactly what the call says, 1-3 short sentences, starting with who is calling; null when using an order template" },
         template: { type: ["string", "null"], enum: ["order_ready", "running_late", "catering_confirmation", null], description: "Order call template" },
         order_number: { type: ["integer", "null"] },
@@ -6112,6 +6384,12 @@ ${c}`.slice(-1200);
           strict: true,
           description: "Add a customer record (or a lead, with a pipeline stage, if the business uses the lead pipeline).",
           input_schema: obj({ name: { type: "string" }, phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, notes: { type: ["string", "null"] }, lead_stage: { type: ["string", "null"], enum: ["new", "contacted", "showing", "offer", "closed", "lost", null] } })
+        },
+        {
+          name: "update_customer",
+          strict: true,
+          description: "Change a saved customer's details (found by name). Pass null for anything that isn't changing.",
+          input_schema: obj({ customer: { type: "string" }, new_name: { type: ["string", "null"] }, phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, notes: { type: ["string", "null"] }, lead_stage: { type: ["string", "null"], enum: ["new", "contacted", "showing", "offer", "closed", "lost", null] } })
         }
       );
     }
@@ -6123,13 +6401,26 @@ ${c}`.slice(-1200);
           strict: true,
           description: "Book an appointment the owner asked you to add.",
           input_schema: obj({ customer_name: { type: "string" }, contact: { type: ["string", "null"] }, service: { type: "string" }, date: { type: "string", description: "YYYY-MM-DD" }, time: { type: "string", description: "HH:MM 24h" }, duration_min: { type: "integer" }, notes: { type: ["string", "null"] } })
+        },
+        {
+          name: "update_appointment",
+          strict: true,
+          description: "Move (new_date/new_time) or cancel an upcoming appointment, found by customer name (and its current date if they have several). Cancelling needs the owner's yes first.",
+          input_schema: obj({ customer_name: { type: "string" }, date: { type: ["string", "null"], description: "Current date YYYY-MM-DD, or null" }, new_date: { type: ["string", "null"] }, new_time: { type: ["string", "null"], description: "HH:MM 24h" }, cancel: { type: "boolean" } })
         }
       );
     }
     if (this.on(bid, "documents") || this.on(bid, "doc_generator") || this.on(bid, "form_assistant")) {
       t.push(
         { name: "search_documents", strict: true, description: "Search stored documents by words in their title, summary or text.", input_schema: obj({ query: { type: "string" } }) },
-        { name: "read_document", strict: true, description: "Read a stored document's summary, key details and (truncated) text by id.", input_schema: obj({ document_id: { type: "string" } }) }
+        { name: "read_document", strict: true, description: "Read a stored document's summary, key details and (truncated) text by id.", input_schema: obj({ document_id: { type: "string" } }) },
+        {
+          name: "update_document",
+          strict: true,
+          description: "Rename a stored document, move it to another category, or set its expiration date (found by title words). Legal/compliance documents (contracts, licenses, permits, insurance, tax) need the owner's explicit yes to this exact change.",
+          input_schema: obj({ query: { type: "string" }, new_title: { type: ["string", "null"] }, category: { type: ["string", "null"], enum: [...DOC_CATEGORIES, null] }, expires_on: { type: ["string", "null"], description: "YYYY-MM-DD" } })
+        },
+        { name: "delete_document", strict: true, description: "Delete a stored document (found by title words). Always needs the owner's yes first.", input_schema: obj({ query: { type: "string" } }) }
       );
     }
     if (this.on(bid, "doc_generator")) {
@@ -6208,8 +6499,13 @@ Rules
 - Ingredient stock levels aren't tracked in this app. If asked what's low or running out, check sold-out menu items (list_menu) and the kitchen, and say stock counts aren't tracked yet.
 - To email someone, call send_email right away with the complete email (it shows the draft and asks for a yes). Never say an email was sent unless send_email returned ok. For posts and texts, write the draft in your reply. This platform can't send texts.
 - Generated contracts and paperwork are drafts, not legal advice. Bookkeeping help is not tax or accounting advice.
+- LEGAL GUARDRAIL: legal and compliance paperwork (contracts and service agreements, policies, licenses, permits, insurance, tax documents) is never created, changed or deleted on your own judgment. You may read and summarize it. For any change, call the tool: it asks the owner for explicit permission for that exact action, every time. An earlier yes, a standing preference or "just handle it" never counts as permission.
+- You run the whole dashboard: orders, menu, tasks, customers, bookings, documents, invoices, expenses, contacts and business details, plus opening any page (navigate, with a filter when they ask for a narrowed list).
+- Emails and calls only happen through you (send_email, make_call). For staff and suppliers, use the saved contacts (list_contacts); "our cheese supplier" means the supplier whose role or notes say cheese.
+- To repeat something ("replicate last Friday's order", "same follow-up for the flour vendor"), call find_past_actions first, then redo it with the normal tool, changing only what they asked.
+- When the owner tells you about their team, suppliers or business details, save them (save_contact, update_business_profile). When they correct you, save the correction with remember.
 - If they ask for something a turned-off tool would do, say which tool to turn on in the AI Tools library (use recommend_tools).
-- Today is ${formatDateTime(this.s.clock(), b.timezone)} (${b.timezone}).
+- Today is ${formatDateTime(this.s.clock(), b.timezone)} (${b.timezone}).${setupPrompt(setupGaps(this.s, b.id))}
 ${mode === "voice" ? `
 VOICE MODE: this reply will be spoken aloud in a live conversation.
 - Sound like a person talking, not reading: 1 to 3 short, relaxed sentences with everyday words and contractions ("yeah", "looks like", "you've got").
@@ -6430,22 +6726,39 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     } else return { error: `Unknown call template "${template}".` };
     return { message, phone: o.phone, customer: o.customerName };
   }
-  needsYes(sess, tool, input, key2, summary, mention) {
+  needsYes(sess, tool, input, key2, summary, mention, opts = {}) {
     const p = sess.pending;
     if (p && p.tool === tool && p.key === key2 && p.turn < sess.turn && saysYes(sess.lastUserText)) {
       sess.pending = null;
       return null;
     }
-    if (!p && saysYes(sess.lastUserText) && /\?\s*$/.test(sess.prevReply) && mention.some((w) => w && sess.prevReply.toLowerCase().includes(w.toLowerCase()))) {
+    if (!opts.legal && !p && saysYes(sess.lastUserText) && /\?\s*$/.test(sess.prevReply) && mention.some((w) => w && sess.prevReply.toLowerCase().includes(w.toLowerCase()))) {
       return null;
     }
     sess.pending = { tool, key: key2, turn: sess.turn, summary, input };
+    if (opts.legal) {
+      return {
+        ok: false,
+        needs_confirmation: true,
+        legal_permission_required: true,
+        ask: `That's legal or compliance paperwork, so I need your OK for this exact change: ${summary} Should I go ahead?`,
+        note: "Nothing has changed yet. This is legal/compliance paperwork: ask the owner this exact question and call this tool again only after they clearly say yes to it."
+      };
+    }
     return {
       ok: false,
       needs_confirmation: true,
       ask: `${summary} Want me to go ahead?`,
       note: "Nothing has changed yet. Ask the owner this question, and call this tool again only after they clearly say yes."
     };
+  }
+  /** A staff member, supplier or customer with an email address / phone number, by name, role or the address itself. */
+  recipient(bid, want, need) {
+    const ws = this.s.workspace(bid);
+    const contact = this.s.contacts.find(bid, want, { need })[0];
+    if (contact) return { address: need === "email" ? contact.email : contact.phone, name: contact.name };
+    const c = ws.listCustomers({ q: want, limit: 5 }).find((x) => need === "email" ? x.email : x.phone && Caller.e164(x.phone));
+    return c ? { address: need === "email" ? c.email : c.phone, name: c.name } : null;
   }
   async run(b, sess, userName, name, input, actions) {
     const bid = b.id;
@@ -6456,7 +6769,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     const actor = `${userName} (via Amicable)`;
     switch (name) {
       case "business_overview":
-        return { ok: true, facts: briefingFacts(this.s, bid) };
+        return { ok: true, facts: briefingFacts(this.s, bid), setup_missing: setupGaps(this.s, bid).map((g) => g.ask) };
       case "recommend_tools": {
         const statuses = new Map(this.s.platform.toolStatuses(bid).map((t) => [t.id, t]));
         return {
@@ -6466,11 +6779,18 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         };
       }
       case "navigate": {
-        const page = input.page;
+        const { page, filter } = input;
         const p = PAGES[page];
         if (!p || !this.pages(bid).includes(page)) return { ok: false, error: `There's no "${page}" page turned on for this business.` };
-        actions.push({ kind: "navigate", label: `Opened ${p.label}`, link: p.path });
-        return { ok: true, opened: p.label };
+        const f = String(filter ?? "").trim().slice(0, 80);
+        let link = p.path;
+        if (f && ["customers", "leads"].includes(page)) link += `?q=${encodeURIComponent(f)}`;
+        else if (f && page === "documents") {
+          const cat = DOC_CATEGORIES.find((c) => c.toLowerCase() === f.toLowerCase());
+          link += cat ? `?category=${encodeURIComponent(cat)}` : `?q=${encodeURIComponent(f)}`;
+        } else if (f && page === "tasks" && /\b(done|completed|finished|all)\b/i.test(f)) link += "?done=1";
+        actions.push({ kind: "navigate", label: `Opened ${p.label}${link !== p.path ? ` (${f})` : ""}`, link });
+        return { ok: true, opened: p.label, ...link !== p.path ? { filtered_by: f } : {} };
       }
       case "open_record": {
         const i = input;
@@ -6532,7 +6852,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         if (!priced.ok) return { ok: false, problems: priced.errors };
         const who = String(i.customer_name ?? "").trim() || "a walk-in";
         const summary = priced.lines.map((l) => `${l.quantity} ${l.label}`).join(", ");
-        const key2 = crypto9.createHash("sha256").update(`${who}|${summary}`).digest("hex").slice(0, 16);
+        const key2 = crypto11.createHash("sha256").update(`${who}|${summary}`).digest("hex").slice(0, 16);
         const gate = this.needsYes(sess, name, input, key2, `Order for ${who}: ${summary}, ${formatCents(priced.totalCents)} with tax.`, [who, ...priced.lines.map((l) => l.label)]);
         if (gate) return { ...gate, ask: `That's ${summary} for ${who}, ${formatCents(priced.totalCents)} with tax. Should I send it to the kitchen?` };
         const res = orders.createOrder({ source: "phone", customerName: who, phone: i.phone, notes: i.notes, lines, idempotencyKey: `amicable-${sess.id}-${key2}` });
@@ -6667,6 +6987,11 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       }
       case "draft_document": {
         const i = input;
+        if (LEGAL_DOC_TYPES.has(i.doc_type)) {
+          const key2 = crypto11.createHash("sha256").update(`${i.doc_type}|${i.instructions}`).digest("hex").slice(0, 16);
+          const gate = this.needsYes(sess, name, input, key2, `Draft a ${DOC_TYPES[i.doc_type].label.toLowerCase()} (${String(i.instructions).slice(0, 140)}).`, [], { legal: true });
+          if (gate) return gate;
+        }
         const sig = this.s.platform.toolConfig(bid, "doc_generator").signature;
         const gen = await generateDocument(this.s.ai, b, { docType: i.doc_type, instructions: i.instructions, signature: sig ?? null });
         const doc = this.s.docs.createGenerated(bid, { title: gen.title, content: gen.content, category: DOC_TYPES[i.doc_type].category, docType: i.doc_type, aiDraft: true });
@@ -6697,15 +7022,15 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         let toName = null;
         if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(want)) {
           toEmail = want;
-          toName = ws.listCustomers({ q: want, limit: 5 }).find((x) => x.email?.toLowerCase() === want.toLowerCase())?.name ?? null;
+          toName = this.s.contacts.list(bid).find((x) => x.email === want.toLowerCase())?.name ?? ws.listCustomers({ q: want, limit: 5 }).find((x) => x.email?.toLowerCase() === want.toLowerCase())?.name ?? null;
         } else {
-          const c = ws.listCustomers({ q: want, limit: 5 }).find((x) => x.email);
-          if (c) {
-            toEmail = c.email;
-            toName = c.name;
+          const r = this.recipient(bid, want, "email");
+          if (r) {
+            toEmail = r.address;
+            toName = r.name;
           }
         }
-        if (!toEmail) return { ok: false, error: `I don't have an email address for "${want}". Ask the owner for it (or save it on their customer record).` };
+        if (!toEmail) return { ok: false, error: `I don't have an email address for "${want}". Ask the owner for it, then save it with save_contact (staff/suppliers) or on their customer record.` };
         const prefs = getPrefs(this.s.db, bid);
         let body = String(i.body ?? "").trim().slice(0, 6e3);
         if (prefs.signOff && !body.includes(prefs.signOff.split("\n")[0].trim())) body = `${body}
@@ -6718,18 +7043,21 @@ Subject: ${subject}
 
 ${body}`;
         if (!this.s.mailer.configured) {
-          return { ok: false, not_connected: true, draft, say: `Here's the email to ${who}. Email isn't connected yet, so I can't send it. Add the SMTP settings to connect it, or copy the draft for now.`, error: "Email sending isn't connected (SMTP settings missing). The draft is shown to the owner." };
+          return { ok: false, not_connected: true, draft, say: `Here's the email to ${who}. Email isn't connected yet, so I can't send it. Add the SMTP settings to connect it, or copy the draft for now.`, error: `Email sending isn't connected (missing on the server: ${Mailer.missingEnv().join(", ") || "SMTP settings"}). The draft is shown to the owner.` };
         }
-        const key2 = crypto9.createHash("sha256").update(`${toEmail}|${subject}|${body}`).digest("hex").slice(0, 16);
+        const key2 = crypto11.createHash("sha256").update(`${toEmail}|${subject}|${body}`).digest("hex").slice(0, 16);
         const gate = this.needsYes(sess, name, { ...i, body }, key2, `Email to ${who}: "${subject}".`, [who, subject]);
         if (gate) return { ...gate, draft, ask: `Here's the email to ${who}, about "${subject}". Want me to send it?` };
+        let messageId = null;
         try {
-          await this.s.mailer.send({ to: toEmail, toName, subject, text: body, fromName: b.name, replyTo: b.email });
+          messageId = (await this.s.mailer.send({ to: toEmail, toName, subject, text: body, fromName: b.name, replyTo: b.email })).messageId ?? null;
         } catch (err) {
           console.warn("[email] send failed:", err instanceof Error ? err.message : err);
           this.s.platform.logActivity(bid, actor, "email", `Email to ${who} failed: ${subject}`, "/app");
+          this.s.outbound.add(bid, { channel: "email", to: toEmail, toName, subject, body, status: "failed", detail: err instanceof Error ? err.message : "refused", actor });
           return { ok: false, error: "The email server refused it. Check the SMTP settings and try again." };
         }
+        this.s.outbound.add(bid, { channel: "email", to: toEmail, toName, subject, body, status: "sent", providerId: messageId, actor });
         this.s.platform.logActivity(bid, actor, "email", `Emailed ${who}: ${subject}`, "/app");
         actions.push({ kind: "email", label: `Emailed ${who}`, link: "/app" });
         this.s.learning.emailSent(bid, userId, tz, { toName, to: toEmail, subject, body });
@@ -6749,34 +7077,157 @@ ${body}`;
         }
         if (!message) return { ok: false, error: "There's no message to say on the call." };
         if (!this.s.caller.configured) {
-          return { ok: false, not_connected: true, say: `Calling isn't connected yet, so I can't dial. The call would say: "${message}" Want me to send an email instead?`, error: "Phone calls aren't connected (Twilio keys missing). Offer to email instead." };
+          return { ok: false, not_connected: true, say: `Calling isn't connected yet, so I can't dial. The call would say: "${message}" Want me to send an email instead?`, error: `Phone calls aren't connected (missing on the server: ${Caller.missingEnv().join(", ") || "Twilio settings"}). Offer to email instead.` };
         }
         let number = Caller.e164(want);
         let who = orderWho;
         if (!number) {
-          const c = ws.listCustomers({ q: want, limit: 5 }).find((x) => x.phone && Caller.e164(x.phone));
-          if (c) {
-            number = Caller.e164(c.phone);
-            who = c.name;
+          const r = this.recipient(bid, want, "phone");
+          if (r && Caller.e164(r.address)) {
+            number = Caller.e164(r.address);
+            who = r.name;
           }
         }
-        if (!number) return { ok: false, error: `I don't have a phone number for "${want}". Ask the owner for it.` };
+        if (!number) return { ok: false, error: `I don't have a phone number for "${want}". Ask the owner for it, then save it with save_contact (staff/suppliers) or on their customer record.` };
+        if (!who) {
+          who = this.s.contacts.list(bid).find((x) => x.phone && Caller.e164(x.phone) === number)?.name ?? ws.listCustomers({ q: number.replace(/^\+1/, "").slice(-4), limit: 20 }).find((x) => x.phone && Caller.e164(x.phone) === number)?.name ?? null;
+        }
         const digits = number.replace(/^\+1/, "").replace(/\D/g, "");
         const spoken = digits.length === 10 ? `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}` : number;
-        const key2 = crypto9.createHash("sha256").update(`${number}|${message}`).digest("hex").slice(0, 16);
+        const key2 = crypto11.createHash("sha256").update(`${number}|${message}`).digest("hex").slice(0, 16);
         const gate = this.needsYes(sess, name, { to: number, message }, key2, `Call ${who ?? spoken}?`, [who ?? "", spoken, digits.slice(-4)]);
         if (gate) return { ...gate, ask: `I'll call ${who ? `${who} at ` : ""}${spoken} and say: "${message}" Should I dial?` };
         let call;
+        const statusUrl = this.s.caller.publicUrl ? `${this.s.caller.publicUrl}/api/b/${bid}/hooks/twilio/call-status` : null;
         try {
-          call = await this.s.caller.call(number, message);
+          call = await this.s.caller.call(number, message, statusUrl);
         } catch (err) {
           console.warn("[call] failed:", err instanceof Error ? err.message : err);
           this.s.platform.logActivity(bid, actor, "call", `Call to ${who ?? spoken} failed`, "/app");
+          this.s.outbound.add(bid, { channel: "call", to: number, toName: who, body: message, status: "failed", detail: err instanceof Error ? err.message : "failed", actor });
           return { ok: false, error: `The call didn't go through: ${err instanceof Error ? err.message : "unknown error"}` };
         }
+        this.s.outbound.add(bid, { channel: "call", to: number, toName: who, body: message, status: call.status, providerId: call.sid, actor });
         this.s.platform.logActivity(bid, actor, "call", `Called ${who ?? spoken} (${call.status}): "${message.slice(0, 120)}"`, "/app");
         actions.push({ kind: "call", label: `Calling ${who ?? spoken}`, link: "/app" });
         return { ok: true, to: spoken, to_name: who, status: call.status };
+      }
+      case "list_contacts": {
+        const i = input;
+        const list = this.s.contacts.list(bid, { kind: i.kind ?? void 0, q: i.query });
+        return { ok: true, contacts: list.map((c) => ({ name: c.name, kind: c.kind, role: c.role, phone: c.phone, email: c.email, notes: c.notes })), ...list.length ? {} : { note: "Nobody saved yet. Offer to add them." } };
+      }
+      case "save_contact": {
+        const i = input;
+        const existing = this.s.contacts.list(bid).find((c2) => c2.name.toLowerCase() === String(i.name ?? "").trim().toLowerCase());
+        const patch = Object.fromEntries(Object.entries({ kind: i.kind, role: i.role, phone: i.phone, email: i.email, notes: i.notes }).filter(([, v]) => v !== null && v !== void 0));
+        const c = existing ? this.s.contacts.update(bid, existing.id, patch) : this.s.contacts.create(bid, { ...patch, kind: i.kind, name: i.name });
+        const what = `${existing ? "Updated" : "Saved"} ${c.kind === "staff" ? "team member" : c.kind} ${c.name}`;
+        this.s.platform.logActivity(bid, actor, "contact", what, "/app/settings#contacts");
+        actions.push({ kind: "contact", label: what, link: "/app/settings#contacts" });
+        return { ok: true, saved: { name: c.name, kind: c.kind, role: c.role, phone: c.phone, email: c.email }, updated: !!existing };
+      }
+      case "remove_contact": {
+        const want = String(input.name ?? "").trim();
+        const c = this.s.contacts.find(bid, want)[0];
+        if (!c) return { ok: false, error: `No saved contact matches "${want}".` };
+        const gate = this.needsYes(sess, name, input, c.id, `Delete ${c.name} from your ${c.kind === "staff" ? "team" : "suppliers"} list?`, [c.name]);
+        if (gate) return gate;
+        this.s.contacts.remove(bid, c.id);
+        this.s.platform.logActivity(bid, actor, "contact", `Removed ${c.name} from contacts`, "/app/settings#contacts");
+        return { ok: true, removed: c.name };
+      }
+      case "update_business_profile": {
+        const i = input;
+        const patch = Object.fromEntries(Object.entries(i).filter(([, v]) => typeof v === "string" && v.trim()).map(([k, v]) => [k, String(v).trim()]));
+        if (!Object.keys(patch).length) return { ok: false, error: "Nothing to change." };
+        if (patch.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(patch.email)) return { ok: false, error: `"${patch.email}" isn't an email address.` };
+        this.s.platform.updateBusiness(bid, patch);
+        const fields = Object.keys(patch).join(", ");
+        this.s.platform.logActivity(bid, actor, "business", `Updated the business ${fields}`, "/app/settings");
+        actions.push({ kind: "business", label: `Saved business ${fields}`, link: "/app/settings" });
+        return { ok: true, saved: patch };
+      }
+      case "find_past_actions": {
+        const i = input;
+        const found = pastActions(this.s, bid, { kind: i.kind, match: i.match, onDate: i.on_date, weekday: i.weekday });
+        return found.length ? { ok: true, found, note: "To repeat one, call the matching tool with these details (changing only what the owner asked). It will ask for a yes." } : { ok: false, error: `No earlier ${i.kind}${i.match ? ` matching "${i.match}"` : ""}${i.on_date || i.weekday ? ` on ${i.on_date ?? i.weekday}` : ""} found.` };
+      }
+      case "update_customer": {
+        const i = input;
+        const c = ws.listCustomers({ q: String(i.customer ?? "").trim(), limit: 5 })[0];
+        if (!c) return { ok: false, error: `No customer matches "${i.customer}".` };
+        const patch = {};
+        if (i.new_name) patch.name = i.new_name;
+        if (i.phone) patch.phone = i.phone;
+        if (i.email) patch.email = i.email;
+        if (i.notes) patch.notes = i.notes;
+        if (i.lead_stage && this.on(bid, "re_leads")) patch.stage = i.lead_stage;
+        if (!Object.keys(patch).length) return { ok: false, error: "Nothing to change." };
+        const done = ws.updateCustomer(c.id, patch);
+        this.s.platform.logActivity(bid, actor, "customer", `Updated ${done.name}`, `/app/customers/${done.id}`);
+        actions.push({ kind: "customer", label: `Updated ${done.name}`, link: `/app/customers/${done.id}` });
+        return { ok: true, updated: done.name, changed: Object.keys(patch) };
+      }
+      case "update_appointment": {
+        const i = input;
+        const now = this.s.clock();
+        const who = String(i.customer_name ?? "").toLowerCase().trim();
+        const list = ws.listAppointments(now - 864e5, now + 120 * 864e5).filter((a2) => a2.status !== "cancelled" && a2.customerName.toLowerCase().includes(who) && (!i.date || localDate(a2.startsAt, tz) === i.date));
+        if (!list.length) return { ok: false, error: `No upcoming appointment for "${i.customer_name}"${i.date ? ` on ${i.date}` : ""}.` };
+        if (list.length > 1 && !i.date) return { ok: false, error: `${i.customer_name} has ${list.length} appointments: ${list.map((a2) => when(a2.startsAt)).join("; ")}. Which one?` };
+        const a = list[0];
+        if (i.cancel) {
+          const gate = this.needsYes(sess, name, input, `${a.id}:cancel`, `Cancel ${a.customerName}'s ${a.service} on ${when(a.startsAt)}?`, [a.customerName]);
+          if (gate) return gate;
+          ws.updateAppointment(a.id, { status: "cancelled" });
+          this.s.platform.logActivity(bid, actor, "booking", `Cancelled ${a.service} for ${a.customerName}`, "/app/appointments");
+          actions.push({ kind: "appointment", label: `Cancelled ${a.customerName}'s ${a.service}`, link: "/app/appointments" });
+          return { ok: true, cancelled: `${a.service} for ${a.customerName}, ${when(a.startsAt)}` };
+        }
+        if (!i.new_date && !i.new_time) return { ok: false, error: "When should it move to?" };
+        const date = i.new_date ?? localDate(a.startsAt, tz);
+        const time = i.new_time ?? new Date(a.startsAt).toLocaleTimeString("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit" });
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) return { ok: false, error: "Use date YYYY-MM-DD and time HH:MM." };
+        const moved = ws.updateAppointment(a.id, { startsAt: zonedToEpoch(date, time, tz) });
+        this.s.platform.logActivity(bid, actor, "booking", `Moved ${a.customerName}'s ${a.service} to ${when(moved.startsAt)}`, "/app/appointments");
+        actions.push({ kind: "appointment", label: `Moved ${a.customerName} to ${when(moved.startsAt)}`, link: "/app/appointments" });
+        return { ok: true, moved: { customer: a.customerName, service: a.service, now: when(moved.startsAt) } };
+      }
+      case "update_document": {
+        const i = input;
+        const d = this.s.docs.list(bid, { q: String(i.query ?? "").trim() })[0];
+        if (!d) return { ok: false, error: `No document matches "${i.query}".` };
+        const patch = {};
+        if (i.new_title?.trim()) patch.title = i.new_title.trim();
+        if (i.category && DOC_CATEGORIES.includes(i.category)) patch.category = i.category;
+        if (i.expires_on) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(i.expires_on)) return { ok: false, error: "expires_on must be YYYY-MM-DD" };
+          patch.expiresAt = zonedToEpoch(i.expires_on, "23:59", tz);
+        }
+        if (!Object.keys(patch).length) return { ok: false, error: "Nothing to change." };
+        const legal = LEGAL_CATEGORIES.has(d.category) || !!patch.category && LEGAL_CATEGORIES.has(patch.category);
+        if (legal) {
+          const what = [patch.title && `rename it to "${patch.title}"`, patch.category && `move it to ${patch.category}`, i.expires_on && `set it to expire ${i.expires_on}`].filter(Boolean).join(", ");
+          const key2 = crypto11.createHash("sha256").update(`${d.id}|${JSON.stringify(patch)}`).digest("hex").slice(0, 16);
+          const gate = this.needsYes(sess, name, input, key2, `"${d.title}" (${d.category}): ${what}.`, [], { legal: true });
+          if (gate) return gate;
+        }
+        const done = this.s.docs.update(bid, d.id, patch);
+        this.s.platform.logActivity(bid, actor, "document", `Updated ${done.title}`, `/app/documents/${done.id}`);
+        actions.push({ kind: "document", label: `Updated ${done.title}`, link: `/app/documents/${done.id}` });
+        return { ok: true, updated: done.title, changed: Object.keys(patch) };
+      }
+      case "delete_document": {
+        const q = String(input.query ?? "").trim();
+        const d = this.s.docs.list(bid, { q })[0];
+        if (!d) return { ok: false, error: `No document matches "${q}".` };
+        const legal = LEGAL_CATEGORIES.has(d.category);
+        const gate = this.needsYes(sess, name, input, `${d.id}:delete`, `Delete "${d.title}" (${d.category}) for good?`, legal ? [] : [d.title], { legal });
+        if (gate) return gate;
+        this.s.docs.remove(bid, d.id);
+        this.s.platform.logActivity(bid, actor, "document", `Deleted ${d.title}`, "/app/documents");
+        return { ok: true, deleted: d.title };
       }
       case "today_outlook": {
         const w = await this.s.weather.weather(bid).catch(() => null);
@@ -6849,6 +7300,11 @@ ${body}`;
     return [...TOOL_BY_ID.keys()];
   }
 };
+function setupPrompt(gaps) {
+  if (!gaps.length) return "";
+  return `
+- Still to set up for this business: ${gaps.map((g) => g.ask).join(" ")} When it fits (a quiet moment, or right after you helped with something), offer to set up ONE of these with a short question, and save the answers with save_contact / update_business_profile. Don't push if they're busy or say not now, and don't ask again in the same conversation.`;
+}
 
 // server/http.ts
 import { z } from "zod";
@@ -6937,7 +7393,7 @@ var epoch = z.number().int().min(0).max(864e10);
 import { z as z2 } from "zod";
 
 // server/googleAuth.ts
-import crypto10 from "node:crypto";
+import crypto12 from "node:crypto";
 var GoogleAuthError = class extends Error {
 };
 var AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -6961,7 +7417,7 @@ function safeNext(next) {
   return typeof next === "string" && next.length <= 500 && /^\/(?![/\\])/.test(next) && !/[\\\r\n]/.test(next) ? next : "/app";
 }
 var b64url = (buf) => buf.toString("base64url");
-var random = (bytes = 32) => b64url(crypto10.randomBytes(bytes));
+var random = (bytes = 32) => b64url(crypto12.randomBytes(bytes));
 var GoogleSignIn = class {
   constructor(config, fetchFn = fetch, clock = Date.now) {
     this.config = config;
@@ -6972,12 +7428,12 @@ var GoogleSignIn = class {
   fetchFn;
   clock;
   /** Signs the pending-login cookie. New on each start-up: a restart only cancels logins in progress. */
-  cookieKey = crypto10.randomBytes(32);
+  cookieKey = crypto12.randomBytes(32);
   keys = null;
   /** Start a login: the Google URL to redirect to, and the cookie value that must come back with it. */
   begin(next) {
     const pending = { state: random(), nonce: random(), verifier: random(48), next: safeNext(next), expires: this.clock() + 10 * 6e4 };
-    const challenge = b64url(crypto10.createHash("sha256").update(pending.verifier).digest());
+    const challenge = b64url(crypto12.createHash("sha256").update(pending.verifier).digest());
     const url = new URL(AUTH_URL);
     url.search = new URLSearchParams({
       client_id: this.config.clientId,
@@ -7026,8 +7482,8 @@ var GoogleSignIn = class {
     const header = parseJson(h);
     if (header.alg !== "RS256" || typeof header.kid !== "string") throw new GoogleAuthError("unexpected ID token algorithm");
     const jwk = await this.keyFor(header.kid);
-    const key2 = crypto10.createPublicKey({ key: jwk, format: "jwk" });
-    if (!crypto10.verify("RSA-SHA256", Buffer.from(`${h}.${p}`), key2, Buffer.from(sig, "base64url"))) {
+    const key2 = crypto12.createPublicKey({ key: jwk, format: "jwk" });
+    if (!crypto12.verify("RSA-SHA256", Buffer.from(`${h}.${p}`), key2, Buffer.from(sig, "base64url"))) {
       throw new GoogleAuthError("bad ID token signature");
     }
     const c = parseJson(p);
@@ -7061,13 +7517,13 @@ var GoogleSignIn = class {
   }
   sealCookie(p) {
     const body = b64url(Buffer.from(JSON.stringify(p)));
-    return `${body}.${b64url(crypto10.createHmac("sha256", this.cookieKey).update(body).digest())}`;
+    return `${body}.${b64url(crypto12.createHmac("sha256", this.cookieKey).update(body).digest())}`;
   }
   openCookie(value) {
     if (!value || value.length > 2e3) return null;
     const [body, mac] = value.split(".");
     if (!body || !mac) return null;
-    const expected = b64url(crypto10.createHmac("sha256", this.cookieKey).update(body).digest());
+    const expected = b64url(crypto12.createHmac("sha256", this.cookieKey).update(body).digest());
     if (!safeEqual(mac, expected)) return null;
     try {
       const p = JSON.parse(Buffer.from(body, "base64url").toString());
@@ -7087,7 +7543,7 @@ function parseJson(part) {
 function safeEqual(a, b) {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
-  return x.length === y.length && crypto10.timingSafeEqual(x, y);
+  return x.length === y.length && crypto12.timingSafeEqual(x, y);
 }
 
 // server/alerts.ts
@@ -7821,12 +8277,57 @@ ${transcript}`
     reply.header("Content-Security-Policy", "default-src 'none'; sandbox");
     return reply.type(f.mime).send(fs3.createReadStream(f.path));
   });
-  app.post("/api/b/:bid/write/email", async (req) => {
-    requireTool(s, req, "email_assistant");
-    aiLimit(req, "write");
-    const body = parse(z3.object({ purpose: z3.enum(EMAIL_PURPOSES), context: z3.string().trim().min(3).max(8e3), recipient: optText(100), tone: optText(60) }), req.body);
-    const cfgTone = s.platform.toolConfig(ctx(req).business.id, "email_assistant").tone;
-    return { text: await writeEmail(s.ai, ctx(req).business, { ...body, tone: body.tone || String(cfgTone ?? "friendly and professional") }) };
+  const contactBody = z3.object({
+    kind: z3.enum(CONTACT_KINDS),
+    name: z3.string().trim().min(1).max(80),
+    role: optText(80),
+    phone: optText(30),
+    email: optText(120),
+    notes: optText(1e3)
+  });
+  app.get("/api/b/:bid/contacts", async (req) => {
+    const kind = CONTACT_KINDS.find((k) => k === req.query.kind);
+    return s.contacts.list(ctx(req).business.id, { kind, q: req.query.q });
+  });
+  app.post("/api/b/:bid/contacts", async (req, reply) => {
+    requireRole(req, "manager");
+    const body = parse(contactBody, req.body);
+    const c = s.contacts.create(ctx(req).business.id, body);
+    s.platform.logActivity(ctx(req).business.id, ctx(req).user.name, "contact", `Added ${c.name} (${c.kind})`, "/app/settings#contacts");
+    return reply.status(201).send(c);
+  });
+  app.put("/api/b/:bid/contacts/:id", async (req) => {
+    requireRole(req, "manager");
+    const body = parse(contactBody.partial(), req.body);
+    return s.contacts.update(ctx(req).business.id, req.params.id, body);
+  });
+  app.delete("/api/b/:bid/contacts/:id", async (req) => {
+    requireRole(req, "manager");
+    s.contacts.remove(ctx(req).business.id, req.params.id);
+    return { ok: true };
+  });
+  app.get("/api/b/:bid/outbound", async (req) => {
+    const channel = req.query.channel === "email" || req.query.channel === "call" ? req.query.channel : void 0;
+    return {
+      entries: s.outbound.list(ctx(req).business.id, { channel, limit: 100 }),
+      emailConnected: s.mailer.configured,
+      callsConnected: s.caller.configured,
+      callStatusUpdates: !!s.caller.publicUrl
+    };
+  });
+  app.post("/api/b/:bid/hooks/twilio/call-status", async (req, reply) => {
+    const params = req.body && typeof req.body === "object" ? req.body : {};
+    const url = `${s.caller.publicUrl ?? ""}${req.url}`;
+    if (!s.caller.publicUrl || !s.caller.verify(url, params, req.headers["x-twilio-signature"])) {
+      return reply.status(403).send({ error: "Bad signature." });
+    }
+    const bid = req.params.bid;
+    const dur = params.CallDuration !== void 0 ? Number(params.CallDuration) : null;
+    const e = s.outbound.callStatus(bid, String(params.CallSid ?? ""), String(params.CallStatus ?? ""), dur);
+    if (e && ["busy", "no-answer", "failed", "canceled"].includes(e.status)) {
+      s.platform.logActivity(bid, "Phone", "call", `Call to ${e.toName ?? e.to} ended: ${e.status}`, "/app/settings#calls");
+    }
+    return reply.status(204).send();
   });
   app.post("/api/b/:bid/write/marketing", async (req) => {
     requireTool(s, req, "marketing");
@@ -8250,6 +8751,9 @@ async function buildApp(deps) {
   const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 512 * 1024, trustProxy: trustProxyOption(deps.trustProxy) });
   await app.register(cookie);
   await app.register(multipart, { limits: { fileSize: MAX_UPLOAD_BYTES, files: 1, fields: 5, fieldSize: 1e3 } });
+  app.addContentTypeParser("application/x-www-form-urlencoded", { parseAs: "string", bodyLimit: 64 * 1024 }, (_req, body, done) => {
+    done(null, Object.fromEntries(new URLSearchParams(String(body))));
+  });
   app.decorateRequest("user", null);
   app.decorateRequest("biz", null);
   const { loadUser, loadBusiness } = makeAuthHooks(s);
@@ -8270,7 +8774,7 @@ async function buildApp(deps) {
   });
   app.addHook("preHandler", async (req) => {
     if (deps.cloud) await deps.cloud.beforeHandler(req);
-    if (req.routeOptions.url?.startsWith("/api/b/:bid")) await loadBusiness(req);
+    if (req.routeOptions.url?.startsWith("/api/b/:bid") && !req.routeOptions.url.startsWith("/api/b/:bid/hooks/")) await loadBusiness(req);
   });
   if (deps.cloud) {
     const cloud = deps.cloud;
@@ -8327,7 +8831,7 @@ async function buildApp(deps) {
 }
 
 // server/cloudSync.ts
-import crypto11 from "node:crypto";
+import crypto13 from "node:crypto";
 var BUCKET = "amicable";
 var FRESH_MS = 3e3;
 function cloudFromEnv(db, onReplaced) {
@@ -8337,8 +8841,8 @@ function cloudFromEnv(db, onReplaced) {
   console.info("[cloud] Supabase storage on: registered businesses persist across instances");
   return new CloudSync(db, url, key2, onReplaced);
 }
-var sha = (s) => crypto11.createHash("sha256").update(s).digest("hex").slice(0, 32);
-var sha256 = (s) => crypto11.createHash("sha256").update(s).digest("hex");
+var sha = (s) => crypto13.createHash("sha256").update(s).digest("hex").slice(0, 32);
+var sha256 = (s) => crypto13.createHash("sha256").update(s).digest("hex");
 var CloudSync = class {
   constructor(db, url, key2, onReplaced) {
     this.db = db;
@@ -8370,7 +8874,7 @@ var CloudSync = class {
   }
   async get(path4) {
     try {
-      const bust = `cb=${Date.now().toString(36)}${crypto11.randomBytes(4).toString("hex")}`;
+      const bust = `cb=${Date.now().toString(36)}${crypto13.randomBytes(4).toString("hex")}`;
       const res = await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path4}?${bust}`, { headers: this.headers(), signal: AbortSignal.timeout(6e3) });
       if (!res.ok) return null;
       return await res.json();
@@ -8646,10 +9150,10 @@ var DB_FILE = process.env.DATABASE_FILE ?? "/tmp/amicable-demo.db";
 var UPLOADS_DIR = process.env.UPLOADS_DIR ?? "/tmp/amicable-uploads";
 var ready = null;
 var lastTick = 0;
-var INSTANCE = crypto12.randomBytes(4).toString("hex");
+var INSTANCE = crypto14.randomBytes(4).toString("hex");
 var SEED_WINDOW_MS = 15 * 6e4;
 async function seedSameEverywhere() {
-  const realUUID = crypto12.randomUUID;
+  const realUUID = crypto14.randomUUID;
   const realNow = Date.now;
   const now = Math.floor(realNow() / SEED_WINDOW_MS) * SEED_WINDOW_MS;
   let a = 795548988;
@@ -8667,13 +9171,13 @@ async function seedSameEverywhere() {
     const h = b.toString("hex");
     return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
   };
-  crypto12.randomUUID = uuid2;
+  crypto14.randomUUID = uuid2;
   Date.now = () => now;
   syncBuiltinESMExports();
   try {
     await import("./_seed.js");
   } finally {
-    crypto12.randomUUID = realUUID;
+    crypto14.randomUUID = realUUID;
     Date.now = realNow;
     syncBuiltinESMExports();
   }

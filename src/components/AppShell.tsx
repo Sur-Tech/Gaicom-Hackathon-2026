@@ -6,6 +6,7 @@ import { Menu as MenuIcon } from "lucide-react";
 import { api } from "../api";
 import { BizProvider, rememberBusiness, useBiz, useSession } from "../session";
 import { Icon, Spinner } from "./ui";
+import { WakeToggle } from "./AmicableVoice";
 import { BrandLogo } from "./BrandLogo";
 import { AmicableVoice } from "./AmicableVoice";
 import { Notifier } from "./Notifier";
@@ -137,6 +138,7 @@ function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsRepl
         <a className="sb-link" href={`/b/${business.slug}`} target="_blank" rel="noreferrer"><Icon name="Store" size={17} /> Public page ↗</a>
       </nav>
       <div className="sb-foot">
+        <WakeToggle />
         <div className="sb-user">
           <span className="avatar">{(me?.user?.name ?? "?").split(" ").map((p) => p[0]).join("").slice(0, 2)}</span>
           <div className="grow"><b>{me?.user?.name}</b><span>{role}</span></div>
@@ -186,8 +188,8 @@ function Shell() {
               <Route path="documents" element={gate(["documents", "doc_generator", "form_assistant"], <Documents />)} />
               <Route path="documents/new" element={gate("doc_generator", <DocumentNew />)} />
               <Route path="documents/:id" element={gate(["documents", "doc_generator", "form_assistant"], <DocumentDetail />)} />
-              <Route path="write" element={gate(["email_assistant", "marketing", "upsell"], <Write />)} />
-              <Route path="write/:kind" element={gate(["email_assistant", "marketing", "upsell"], <Write />)} />
+              <Route path="write" element={gate(["marketing", "upsell"], <Write />)} />
+              <Route path="write/:kind" element={gate(["marketing", "upsell"], <Write />)} />
               <Route path="customers" element={gate(["customers", "re_leads"], <Customers />)} />
               <Route path="customers/:id" element={gate(["customers", "re_leads"], <CustomerDetail />)} />
               <Route path="leads" element={gate("re_leads", <Leads />)} />
