@@ -753,8 +753,10 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         const want = String(i.to ?? "").trim();
         let toEmail: string | null = null;
         let toName: string | null = null;
-        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(want)) toEmail = want;
-        else {
+        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(want)) {
+          toEmail = want;
+          toName = ws.listCustomers({ q: want, limit: 5 }).find((x) => x.email?.toLowerCase() === want.toLowerCase())?.name ?? null;
+        } else {
           const c = ws.listCustomers({ q: want, limit: 5 }).find((x) => x.email);
           if (c) { toEmail = c.email; toName = c.name; }
         }

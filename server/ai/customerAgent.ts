@@ -459,6 +459,18 @@ ${menuForPrompt(caps.ordering)}`);
     }
   }
 
+  /** Some models (Gemini) occasionally answer a tool result with no words: say what actually happened. */
+  private emptyReplyFallback(s: AgentSession, round: number): string {
+    const last = round > 0 ? s.messages[s.messages.length - 2] : null;
+    const results = Array.isArray(last?.content) ? (last!.content as { type: string; content?: unknown }[]).filter((c) => c.type === "tool_result").map((c) => { try { return JSON.parse(String(c.content)) as Record<string, unknown>; } catch { return {}; } }) : [];
+    const placed = results.find((r) => r.ok && r.order_number);
+    if (placed && s.placed) return `You're all set${s.customerName ? `, ${s.customerName}` : ""}. Your order number is ${s.placed.number} and it'll be ready around ${s.placed.readyClock}. Thanks!`;
+    const booked = results.find((r) => r.ok && r.booked) as { booked?: { service: string; when: string } } | undefined;
+    if (booked?.booked) return `You're booked for ${booked.booked.service}, ${booked.booked.when}. See you then!`;
+    if (results.some((r) => r.ok) && s.messageTaken) return "Got it. I've passed that to the team and they'll get back to you.";
+    return "Sorry, could you repeat that?";
+  }
+
   private async runModel(s: AgentSession, b: BusinessProfile, caps: Capabilities): Promise<string> {
     const system = this.systemPrompt(b, s.channel, caps);
     const tools = this.tools(s.channel, caps);
@@ -467,7 +479,7 @@ ${menuForPrompt(caps.ordering)}`);
       s.messages.push({ role: "assistant", content: response.content as ContentBlock[] });
       if (response.stop_reason === "refusal") return "Sorry, I can't help with that. Is there anything else I can do for you?";
       const uses = response.content.filter((c): c is ToolUseBlock => c.type === "tool_use");
-      if (response.stop_reason !== "tool_use" || !uses.length) return textOf(response.content as ContentBlock[]) || "Sorry, could you repeat that?";
+      if (response.stop_reason !== "tool_use" || !uses.length) return textOf(response.content as ContentBlock[]) || this.emptyReplyFallback(s, round);
       const results: ToolResultBlockParam[] = uses.map((tu) => {
         let out: unknown;
         let isError = false;
