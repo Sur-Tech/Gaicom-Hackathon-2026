@@ -1,0 +1,136 @@
+// A business's public page: profile, hours, ordering/call links, and the website chat assistant.
+import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
+import { Link, useParams } from "react-router-dom";
+import { api } from "../../api";
+import { Icon, Spinner } from "../../components/ui";
+import { WEEKDAYS, type Hours } from "../../../shared/platform";
+
+interface PublicBiz {
+  name: string; slug: string; categories: string[]; description: string | null; services: string | null; address: string | null; city: string | null;
+  phone: string | null; email: string | null; website: string | null; hours: Hours; timezone: string; isDemo: boolean;
+  features: { chat: boolean; phone: boolean; ordering: boolean; booking: boolean };
+  chatWelcome: string | null; aiAvailable: boolean;
+}
+interface AgentState { ended: boolean; bookings: { id: string; service: string; when: string }[]; messageTaken: boolean }
+const DAY: Record<string, string> = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
+const fmt = (hm: string) => {
+  const [h, m] = hm.split(":").map(Number);
+  return `${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "AM" : "PM"}`;
+};
+
+function ChatWidget({ biz }: { biz: PublicBiz }) {
+  const [open, setOpen] = useState(false);
+  const [sid, setSid] = useState<string | null>(null);
+  const [msgs, setMsgs] = useState<{ who: "me" | "ai" | "sys"; text: string }[]>([]);
+  const [state, setState] = useState<AgentState | null>(null);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const logRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { logRef.current?.scrollTo({ top: logRef.current.scrollHeight }); }, [msgs, busy]);
+
+  const start = async () => {
+    setOpen(true);
+    if (sid) return;
+    setBusy(true);
+    try {
+      const r = await api<{ sessionId: string; greeting: string; state: AgentState }>(`/api/public/${biz.slug}/agent`, { body: { channel: "chat" } });
+      setSid(r.sessionId);
+      setState(r.state);
+      setMsgs([{ who: "ai", text: r.greeting }]);
+    } catch (e) {
+      setMsgs([{ who: "sys", text: (e as Error).message }]);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const send = async (e: FormEvent) => {
+    e.preventDefault();
+    const t = text.trim();
+    if (!t || !sid || busy) return;
+    setText("");
+    setMsgs((m) => [...m, { who: "me", text: t }]);
+    setBusy(true);
+    try {
+      const r = await api<{ reply: string; state: AgentState }>(`/api/public/${biz.slug}/agent/${sid}/turn`, { body: { text: t } });
+      setMsgs((m) => [...m, { who: "ai", text: r.reply }]);
+      setState(r.state);
+    } catch (err) {
+      setMsgs((m) => [...m, { who: "sys", text: (err as Error).message }]);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      {open && (
+        <div className="chat-panel" role="dialog" aria-label={`Chat with ${biz.name}`}>
+          <div className="chat">
+            <div className="chat-log" ref={logRef} aria-live="polite">
+              <div className="row between"><b>{biz.name}</b><button className="icon-btn" onClick={() => setOpen(false)} aria-label="Close chat"><Icon name="X" size={16} /></button></div>
+              <p className="tiny faint" style={{ marginTop: -6 }}>AI assistant · answers from this business's info · can make mistakes</p>
+              {msgs.map((m, i) => <div key={i} className={`msg ${m.who === "me" ? "me" : m.who === "ai" ? "ai" : "sys"}`}>{m.text}</div>)}
+              {state?.bookings.map((b) => <div key={b.id} className="note note-ok small"><Icon name="Check" size={14} /> Booked: {b.service} · {b.when}</div>)}
+              {state?.messageTaken && <div className="note note-info small">Your message was passed to the team.</div>}
+              {busy && <div className="msg ai muted">…</div>}
+            </div>
+            <form className="chat-form" onSubmit={send}>
+              <input className="in" placeholder={state?.ended ? "Chat ended" : "Type a message…"} value={text} onChange={(e) => setText(e.target.value)} maxLength={600} disabled={!sid || state?.ended} aria-label="Message" />
+              <button className="b b-primary" disabled={!sid || busy || !text.trim() || state?.ended} aria-label="Send"><Icon name="Send" size={16} /></button>
+            </form>
+          </div>
+        </div>
+      )}
+      <button className="b b-primary b-lg chat-bubble-btn" onClick={() => (open ? setOpen(false) : start())}><Icon name="MessageCircle" /> {open ? "Close chat" : "Chat with us"}</button>
+    </>
+  );
+}
+
+export default function StorefrontPage() {
+  const { slug = "" } = useParams();
+  const [biz, setBiz] = useState<PublicBiz | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api<PublicBiz>(`/api/public/${slug}`).then((b) => { setBiz(b); document.title = b.name; }).catch((e) => setError((e as Error).message));
+  }, [slug]);
+  if (error) return <div className="center-screen"><div className="stack" style={{ textAlign: "center" }}><h1>Not found</h1><p className="muted">{error}</p><Link to="/">StormDesk home</Link></div></div>;
+  if (!biz) return <Spinner />;
+  return (
+    <div className="store">
+      {biz.isDemo && <div className="demo-strip">Demo business with fictional information · built on StormDesk</div>}
+      <header className="store-hero">
+        <h1>{biz.name}</h1>
+        {biz.description && <p>{biz.description}</p>}
+        <div className="row" style={{ marginTop: 18 }}>
+          {biz.features.ordering && <Link className="b b-lg" to={`/b/${slug}/order`}><Icon name="ShoppingBag" /> Order for pickup</Link>}
+          {biz.features.phone && <Link className="b b-lg" to={`/b/${slug}/call`} style={{ background: "transparent", color: "#fff", borderColor: "rgba(255,255,255,.5)" }}><Icon name="PhoneCall" /> Call our AI receptionist (demo)</Link>}
+        </div>
+      </header>
+      <div className="store-body">
+        <div className="grid-2" style={{ alignItems: "start" }}>
+          <section className="ui-card ui-card-body stack-sm">
+            <h2 style={{ fontSize: "1.05rem" }}>Visit & contact</h2>
+            {(biz.address || biz.city) && <div className="small"><Icon name="MapPin" size={14} /> {[biz.address, biz.city].filter(Boolean).join(", ")}</div>}
+            {biz.phone && <div className="small"><Icon name="Phone" size={14} /> {biz.phone}</div>}
+            {biz.email && <div className="small"><Icon name="Mail" size={14} /> <a href={`mailto:${biz.email}`}>{biz.email}</a></div>}
+            <h3 className="small" style={{ marginTop: 8 }}>Hours <span className="faint">({biz.timezone})</span></h3>
+            <div className="hours">
+              {WEEKDAYS.map((d) => {
+                const h = biz.hours[d];
+                return <Fragment key={d}><span>{DAY[d]}</span><span className={h ? "" : "faint"}>{h ? `${fmt(h.open)} – ${fmt(h.close)}` : "Closed"}</span></Fragment>;
+              })}
+            </div>
+          </section>
+          {biz.services && (
+            <section className="ui-card ui-card-body stack-sm">
+              <h2 style={{ fontSize: "1.05rem" }}>Services</h2>
+              <p className="small" style={{ whiteSpace: "pre-wrap" }}>{biz.services}</p>
+              {biz.features.booking && biz.features.chat && <p className="small muted">Want to book? Use the chat — it can check open times for you.</p>}
+            </section>
+          )}
+        </div>
+        <p className="tiny faint">Powered by StormDesk.</p>
+      </div>
+      {biz.features.chat && <ChatWidget biz={biz} />}
+    </div>
+  );
+}

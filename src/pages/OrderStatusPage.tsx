@@ -12,12 +12,12 @@ const STEPS = [
 ];
 
 export default function OrderStatusPage() {
-  const { id } = useParams();
+  const { id, slug = "" } = useParams();
   const [params] = useSearchParams();
   const token = params.get("t") ?? "";
   const [order, setOrder] = useState<PublicOrder | null>(null);
   const now = useNow(10_000);
-  const status = useStream<PublicOrder>(id && token ? `/api/orders/${id}/stream?token=${encodeURIComponent(token)}` : null, "order", setOrder);
+  const status = useStream<PublicOrder>(id && token ? `/api/public/${slug}/orders/${id}/stream?token=${encodeURIComponent(token)}` : null, "order", setOrder);
 
   if (!id || !token) return <main className="page"><div className="alert alert-error">This order link is incomplete.</div></main>;
   if (!order) {
@@ -46,7 +46,7 @@ export default function OrderStatusPage() {
           ) : done ? (
             <>
               <div className="big" style={{ color: "var(--green)" }}>{order.status === "ready" ? "Ready for pickup!" : "Picked up — enjoy!"}</div>
-              <p className="muted">{order.status === "ready" ? `Ready since ${clock(order.readyAt)}. Pay at the counter.` : "Thanks for ordering from Turano's."}</p>
+              <p className="muted">{order.status === "ready" ? `Ready since ${clock(order.readyAt)}. Pay at the counter.` : "Thanks for your order!"}</p>
             </>
           ) : (
             <>
@@ -91,7 +91,7 @@ export default function OrderStatusPage() {
           </div>
         </section>
         <p className="small muted" style={{ textAlign: "center" }}>
-          Bookmark this page to check on your order. <Link to="/order">Start another order</Link>
+          Bookmark this page to check on your order. <Link to={`/b/${slug}/order`}>Start another order</Link>
         </p>
       </div>
     </main>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { money } from "../format";
 
@@ -27,15 +27,18 @@ const SpeechRecognitionImpl: SRCtor | undefined =
 const ttsAvailable = typeof window !== "undefined" && "speechSynthesis" in window;
 
 interface CallState {
-  callId: string;
+  sessionId: string;
   ended: boolean;
   customerName: string | null;
   lines: { label: string; quantity: number; lineTotalCents: number; notes: string | null }[];
   totalCents: number | null;
   problems: string[];
-  lastQuote: { waitMin: number; readyClock: string; confidence: string } | null;
+  lastQuote: { waitMin: number; readyClock: string } | null;
   placedOrder: { id: string; number: number; token: string; readyClock: string; waitMin: number } | null;
+  bookings: { id: string; service: string; when: string }[];
+  messageTaken: boolean;
 }
+interface PublicBiz { name: string; aiAvailable: boolean; features: { phone: boolean; ordering: boolean; booking: boolean } }
 interface Bubble { who: "agent" | "caller" | "system"; text: string }
 type Mic = "idle" | "listening" | "thinking" | "speaking";
 
@@ -51,6 +54,12 @@ function pickVoice(): SpeechSynthesisVoice | null {
 }
 
 export default function PhonePage() {
+  const { slug = "" } = useParams();
+  const [biz, setBiz] = useState<PublicBiz | null>(null);
+  const [bizError, setBizError] = useState<string | null>(null);
+  useEffect(() => {
+    api<PublicBiz>(`/api/public/${slug}`).then((b) => { setBiz(b); document.title = `Call ${b.name} · AI receptionist`; }).catch((e) => setBizError((e as Error).message));
+  }, [slug]);
   const [callerNumber, setCallerNumber] = useState("(555) 014-2277");
   const [call, setCall] = useState<CallState | null>(null);
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
@@ -179,7 +188,7 @@ export default function PhonePage() {
       setMic("thinking");
       setError(null);
       try {
-        const res = await api<{ reply: string; state: CallState }>(`/api/phone/calls/${c.callId}/turn`, { body: { text: said } });
+        const res = await api<{ reply: string; state: CallState }>(`/api/public/${slug}/agent/${c.sessionId}/turn`, { body: { text: said } });
         setCall(res.state);
         callRef.current = res.state;
         setBubbles((b) => [...b, { who: "agent", text: res.reply }]);
@@ -190,7 +199,7 @@ export default function PhonePage() {
         setError((e as ApiError).message);
       }
     },
-    [speak, endUi],
+    [speak, endUi, slug],
   );
   const sendRef = useRef(send);
   sendRef.current = send;
@@ -199,7 +208,7 @@ export default function PhonePage() {
     setError(null);
     setBubbles([]);
     try {
-      const res = await api<{ callId: string; greeting: string; state: CallState }>("/api/phone/calls", { body: { callerNumber } });
+      const res = await api<{ sessionId: string; greeting: string; state: CallState }>(`/api/public/${slug}/agent`, { body: { channel: "phone", callerNumber } });
       setCall(res.state);
       callRef.current = res.state;
       setStartedAt(Date.now());
@@ -216,7 +225,7 @@ export default function PhonePage() {
     if (ttsAvailable) window.speechSynthesis.cancel();
     if (!c) return;
     try {
-      const state = await api<CallState>(`/api/phone/calls/${c.callId}/hangup`, { method: "POST" });
+      const state = await api<CallState>(`/api/public/${slug}/agent/${c.sessionId}/end`, { method: "POST" });
       setCall(state);
     } catch {
       setCall({ ...c, ended: true });
@@ -238,13 +247,16 @@ export default function PhonePage() {
   const ss = String(elapsed % 60).padStart(2, "0");
   const micLabel = mic === "listening" ? "Listening… tap to send" : mic === "speaking" ? "Tap to interrupt" : mic === "thinking" ? "…" : "Tap to talk";
 
+  if (bizError) return <main className="page"><div className="alert alert-error">{bizError}</div></main>;
+  if (biz && !biz.features.phone) return <main className="page"><div className="alert alert-info">This business hasn't turned on the AI phone receptionist.</div></main>;
   return (
     <main className="page wide">
+      <p className="hint" style={{ marginBottom: 12 }}>Simulated phone call in your browser — no real phone line is connected.{biz && !biz.aiAvailable && " AI isn't connected on this server, so the receptionist can only take a message."}</p>
       <div className="phone-layout">
         <section className="card handset" aria-label="Phone">
           <div className="who">
             <small>{live ? `On call · ${mm}:${ss}` : call?.ended ? "Call ended" : "Ready to call"}</small>
-            <b>Turano's Pizza Kitchen</b>
+            <b>{biz?.name ?? "…"}</b>
             <small>AI receptionist · browser phone simulator</small>
           </div>
 
@@ -280,7 +292,7 @@ export default function PhonePage() {
 
         <section className="card" style={{ display: "grid" }}>
           <div className="transcript" ref={transcriptRef} aria-live="polite" aria-label="Call transcript">
-            {bubbles.length === 0 && <p className="faint" style={{ margin: "auto", textAlign: "center" }}>Press <b>Call</b> and order like you would on the phone.<br />Try: “Hi, can I get a large pepperoni and a Caesar salad?”</p>}
+            {bubbles.length === 0 && <p className="faint" style={{ margin: "auto", textAlign: "center" }}>Press <b>Call</b> and talk like you would on the phone.<br />{biz?.features.ordering ? "Try: “Hi, can I get a large pepperoni and a Caesar salad?”" : biz?.features.booking ? "Try: “Do you have anything open Saturday morning?”" : "Try asking about hours or leaving a message."}</p>}
             {bubbles.map((b, i) => (
               <div key={i} className={`bubble ${b.who}`}>{b.text}</div>
             ))}
@@ -319,21 +331,25 @@ export default function PhonePage() {
             </>
           )}
           {call?.lastQuote && !call.placedOrder && (
-            <div className="small"><span className="faint">Quoted:</span> ready ~{call.lastQuote.readyClock} ({call.lastQuote.waitMin} min){call.lastQuote.confidence !== "normal" ? " · busy" : ""}</div>
+            <div className="small"><span className="faint">Quoted:</span> ready ~{call.lastQuote.readyClock} ({call.lastQuote.waitMin} min)</div>
           )}
           {call?.placedOrder ? (
             <div className="alert alert-info" style={{ display: "grid", gap: 6 }}>
               <b>Order #{call.placedOrder.number} placed</b>
               <span className="small">Ready around {call.placedOrder.readyClock}. It's now in the same kitchen queue as website orders.</span>
               <span className="small">
-                <Link to={`/order/${call.placedOrder.id}?t=${encodeURIComponent(call.placedOrder.token)}`} target="_blank">Customer tracking page</Link>
+                <Link to={`/b/${slug}/order/${call.placedOrder.id}?t=${encodeURIComponent(call.placedOrder.token)}`} target="_blank">Customer tracking page</Link>
                 {" · "}
-                <Link to="/kitchen" target="_blank">Kitchen display</Link>
+                <Link to="/app/kitchen" target="_blank">Kitchen display</Link>
               </span>
             </div>
           ) : (
-            call && <p className="tiny faint">Nothing is sent to the kitchen until the caller confirms the read-back.</p>
+            call && biz?.features.ordering && <p className="tiny faint">Nothing is sent to the kitchen until the caller confirms the read-back.</p>
           )}
+          {call?.bookings.map((bk) => (
+            <div key={bk.id} className="alert alert-info small"><b>Booked:</b> {bk.service} · {bk.when}</div>
+          ))}
+          {call?.messageTaken && <div className="alert alert-info small">Message passed to the team — it's in their Inbox.</div>}
         </aside>
       </div>
     </main>

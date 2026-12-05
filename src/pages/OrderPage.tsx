@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { clock, money, newKey } from "../format";
 import type { Crust, Menu, MenuItem, PizzaItem, Size } from "../../shared/menu";
@@ -10,11 +10,11 @@ interface CartLine extends CartLineInput {
   key: string;
 }
 
-const CART_KEY = "stormdesk.cart.v1";
+const cartKey = (slug: string) => `stormdesk.cart.v2.${slug}`;
 
-function loadCart(): CartLine[] {
+function loadCart(slug: string): CartLine[] {
   try {
-    const raw = localStorage.getItem(CART_KEY);
+    const raw = localStorage.getItem(cartKey(slug));
     return raw ? (JSON.parse(raw) as CartLine[]) : [];
   } catch {
     return [];
@@ -129,9 +129,10 @@ function PizzaBuilder({ menu, item, initial, onClose, onSave }: {
 
 export default function OrderPage() {
   const navigate = useNavigate();
+  const { slug = "" } = useParams();
   const [menu, setMenu] = useState<Menu | null>(null);
   const [menuError, setMenuError] = useState<string | null>(null);
-  const [cart, setCart] = useState<CartLine[]>(loadCart);
+  const [cart, setCart] = useState<CartLine[]>(() => loadCart(slug));
   const [editing, setEditing] = useState<{ item: PizzaItem; line?: CartLine } | null>(null);
   const [quote, setQuote] = useState<QuoteResponse | null>(null);
   const [quoteLoading, setQuoteLoading] = useState(false);
@@ -144,11 +145,11 @@ export default function OrderPage() {
   const submission = useRef<{ key: string; payload: string } | null>(null);
 
   useEffect(() => {
-    api<Menu>("/api/menu").then(setMenu).catch((e: Error) => setMenuError(e.message));
+    api<Menu>(`/api/public/${slug}/menu`).then(setMenu).catch((e: Error) => setMenuError(e.message));
   }, []);
 
   useEffect(() => {
-    localStorage.setItem(CART_KEY, JSON.stringify(cart));
+    localStorage.setItem(cartKey(slug), JSON.stringify(cart));
   }, [cart]);
 
   // Live server-side price + ready-time quote for the current cart.
@@ -163,7 +164,7 @@ export default function OrderPage() {
     let stop = false;
     const run = () => {
       setQuoteLoading(true);
-      api<QuoteResponse>("/api/quote", { body: { lines: cartLines }, signal: ctrl.signal })
+      api<QuoteResponse>(`/api/public/${slug}/quote`, { body: { lines: cartLines }, signal: ctrl.signal })
         .then((q) => !stop && setQuote(q))
         .catch((e) => {
           if ((e as Error).name !== "AbortError" && !stop) setQuote({ ok: false, errors: [(e as Error).message] });
@@ -206,13 +207,13 @@ export default function OrderPage() {
     if (!submission.current || submission.current.payload !== payload) submission.current = { key: newKey(), payload };
     setSubmitting(true);
     try {
-      const res = await api<{ order: PublicOrder; token: string; quote: QuoteInfo }>("/api/orders", {
+      const res = await api<{ order: PublicOrder; token: string; quote: QuoteInfo }>(`/api/public/${slug}/orders`, {
         body: { ...body, idempotencyKey: submission.current.key },
       });
       setCart([]);
-      localStorage.removeItem(CART_KEY);
+      localStorage.removeItem(cartKey(slug));
       submission.current = null;
-      navigate(`/order/${res.order.id}?t=${encodeURIComponent(res.token)}`);
+      navigate(`/b/${slug}/order/${res.order.id}?t=${encodeURIComponent(res.token)}`);
     } catch (e) {
       const err = e as ApiError;
       setSubmitError({ message: err.message, details: err.details });
@@ -240,6 +241,7 @@ export default function OrderPage() {
     <main className="page">
       <div className="order-layout">
         <div>
+          <Link to={`/b/${slug}`} className="small">← {menu?.restaurant ?? "Back"}</Link>
           <h1 style={{ fontSize: "1.9rem", marginBottom: 6 }}>Order for pickup</h1>
           <p className="muted" style={{ marginBottom: 24 }}>Ready times come straight from the kitchen's live schedule.</p>
           {sections.map((sec) => (
@@ -354,7 +356,7 @@ export default function OrderPage() {
               </div>
               <label className="check">
                 <input type="checkbox" checked={smsOptIn} disabled={!phone.trim()} onChange={(e) => setSmsOptIn(e.target.checked)} />
-                <span>Text me occasional deals from Turano's. Up to 4 msgs/month. Reply STOP to opt out. Not required to order.</span>
+                <span>Text me occasional deals from {menu?.restaurant ?? "this restaurant"}. Up to 4 msgs/month. Reply STOP to opt out. Not required to order.</span>
               </label>
               <div className="field">
                 <label htmlFor="notes">Order notes <span className="faint small">(optional)</span></label>

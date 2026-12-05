@@ -1,46 +1,50 @@
-import { NavLink, Route, Routes, useLocation, Link } from "react-router-dom";
-import HomePage from "./pages/HomePage";
-import OrderPage from "./pages/OrderPage";
-import OrderStatusPage from "./pages/OrderStatusPage";
-import KitchenPage from "./pages/KitchenPage";
-import PhonePage from "./pages/PhonePage";
+import { lazy, Suspense, type ReactNode } from "react";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { useSession, chooseBusinessId } from "./session";
+import { Spinner } from "./components/ui";
+import LandingPage from "./pages/HomePage";
+import { LoginPage, SignupPage } from "./pages/AuthPages";
 
-function TopBar() {
-  return (
-    <header className="topbar">
-      <Link to="/" className="brand">
-        <img src="/favicon.svg" alt="" />
-        <span>
-          Turano's Pizza Kitchen
-          <small>StormDesk front desk</small>
-        </span>
-      </Link>
-      <nav className="nav" aria-label="Main">
-        <NavLink to="/order">Order online</NavLink>
-        <NavLink to="/phone">Call (simulator)</NavLink>
-        <NavLink to="/kitchen">Kitchen</NavLink>
-      </nav>
-    </header>
-  );
+const OnboardingPage = lazy(() => import("./pages/OnboardingPage"));
+const AppShell = lazy(() => import("./components/AppShell"));
+const StorefrontPage = lazy(() => import("./pages/public/StorefrontPage"));
+const OrderPage = lazy(() => import("./pages/OrderPage"));
+const OrderStatusPage = lazy(() => import("./pages/OrderStatusPage"));
+const PhonePage = lazy(() => import("./pages/PhonePage"));
+
+function RequireUser({ children }: { children: ReactNode }) {
+  const { me, loading } = useSession();
+  const loc = useLocation();
+  if (loading) return <Spinner />;
+  if (!me?.user) return <Navigate to={`/login?next=${encodeURIComponent(loc.pathname + loc.search)}`} replace />;
+  return <>{children}</>;
+}
+
+/** /app without a business yet → create one; otherwise the workspace. */
+function AppEntry() {
+  const { me } = useSession();
+  const bid = me ? chooseBusinessId(me) : null;
+  if (!bid) return <Navigate to="/onboarding/new" replace />;
+  const biz = me!.businesses.find((b) => b.id === bid)!;
+  if (biz.onboarding !== "done") return <Navigate to={`/onboarding/${bid}`} replace />;
+  return <AppShell bid={bid} />;
 }
 
 export default function App() {
-  const { pathname } = useLocation();
-  const kitchen = pathname.startsWith("/kitchen");
   return (
-    <>
-      <div className="demo-banner">
-        <b>Hackathon demo</b> · Sample menu and prices, not Turano's real menu · Pickup only, pay at the counter
-      </div>
-      {!kitchen && <TopBar />}
+    <Suspense fallback={<Spinner />}>
       <Routes>
-        <Route path="/" element={<HomePage />} />
-        <Route path="/order" element={<OrderPage />} />
-        <Route path="/order/:id" element={<OrderStatusPage />} />
-        <Route path="/phone" element={<PhonePage />} />
-        <Route path="/kitchen" element={<KitchenPage />} />
-        <Route path="*" element={<div className="page"><h1>Page not found</h1><p className="muted" style={{ marginTop: 10 }}><Link to="/">Back to home</Link></p></div>} />
+        <Route path="/" element={<LandingPage />} />
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/signup" element={<SignupPage />} />
+        <Route path="/onboarding/:bid" element={<RequireUser><OnboardingPage /></RequireUser>} />
+        <Route path="/app/*" element={<RequireUser><AppEntry /></RequireUser>} />
+        <Route path="/b/:slug" element={<StorefrontPage />} />
+        <Route path="/b/:slug/order" element={<OrderPage />} />
+        <Route path="/b/:slug/order/:id" element={<OrderStatusPage />} />
+        <Route path="/b/:slug/call" element={<PhonePage />} />
+        <Route path="*" element={<div className="center-screen"><div className="stack" style={{ textAlign: "center" }}><h1>Page not found</h1><a href="/">Go to the home page</a></div></div>} />
       </Routes>
-    </>
+    </Suspense>
   );
 }

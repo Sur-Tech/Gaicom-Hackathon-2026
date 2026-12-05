@@ -1,66 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { useBiz } from "../session";
 import { api, ApiError, useNow, useStream } from "../api";
 import { clock, relative, STATUS_LABEL } from "../format";
 import type { KitchenBoard, KitchenConfigDTO, KitchenOrder, OrderStatus } from "../../shared/types";
 import type { Menu } from "../../shared/menu";
-
-function PinPad({ onSignedIn }: { onSignedIn: () => void }) {
-  const [pin, setPin] = useState("");
-  const pinRef = useRef("");
-  pinRef.current = pin;
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const submit = useCallback(
-    async (value: string) => {
-      setBusy(true);
-      setError(null);
-      try {
-        await api("/api/kitchen/login", { body: { pin: value } });
-        onSignedIn();
-      } catch (e) {
-        setError((e as Error).message);
-        setPin("");
-      } finally {
-        setBusy(false);
-      }
-    },
-    [onSignedIn],
-  );
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (/^\d$/.test(e.key)) setPin((p) => (p.length < 8 ? p + e.key : p));
-      if (e.key === "Backspace") setPin((p) => p.slice(0, -1));
-      if (e.key === "Enter" && pinRef.current.length >= 4) void submit(pinRef.current);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [submit]);
-
-  return (
-    <main className="kds" style={{ display: "grid" }}>
-      <div className="card pinpad">
-        <h1 style={{ fontSize: "1.5rem" }}>Kitchen display</h1>
-        <p className="muted small">Enter the staff PIN</p>
-        <div className="dots" aria-label={`${pin.length} digits entered`}>
-          {Array.from({ length: Math.max(4, pin.length) }, (_, i) => <span key={i} className={i < pin.length ? "on" : ""} />)}
-        </div>
-        {error && <div className="alert alert-error" role="alert">{error}</div>}
-        <div className="keys">
-          {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => (
-            <button key={d} onClick={() => setPin((p) => (p.length < 8 ? p + d : p))}>{d}</button>
-          ))}
-          <button onClick={() => setPin("")} aria-label="Clear">C</button>
-          <button onClick={() => setPin((p) => (p.length < 8 ? p + "0" : p))}>0</button>
-          <button onClick={() => void submit(pin)} disabled={busy || pin.length < 4} aria-label="Sign in" style={{ background: "var(--ink)", color: "#fff" }}>→</button>
-        </div>
-        <Link to="/" className="small">Back to site</Link>
-      </div>
-    </main>
-  );
-}
 
 const ORDER_COLORS = ["#b3261e", "#1d4ed8", "#0f766e", "#7c3aed", "#b45309", "#be185d", "#15803d", "#4338ca", "#a16207", "#0e7490"];
 const colorFor = (n: number) => ORDER_COLORS[n % ORDER_COLORS.length];
@@ -171,21 +115,18 @@ function Ticket({ order, menu, first, now, onAction, busy }: {
   );
 }
 
-function Board({ onSignedOut }: { onSignedOut: () => void }) {
+function Board() {
+  const { b } = useBiz();
   const [board, setBoard] = useState<KitchenBoard | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const now = useNow(1000);
-  const stream = useStream<KitchenBoard>("/api/kitchen/stream", "board", setBoard);
+  const stream = useStream<KitchenBoard>(b("/kitchen/stream"), "board", setBoard);
 
   useEffect(() => {
-    api<Menu>("/api/menu").then(setMenu).catch(() => undefined);
-    // If the session expired, the stream fails: check and bounce to the PIN pad.
-    if (stream === "reconnecting") {
-      api<{ signedIn: boolean }>("/api/kitchen/session").then((s) => !s.signedIn && onSignedOut()).catch(() => undefined);
-    }
-  }, [stream, onSignedOut]);
+    api<{ menu: Menu | null }>(b("/menu")).then((r) => setMenu(r.menu)).catch(() => undefined);
+  }, [b]);
 
   const act = async (order: KitchenOrder, to: OrderStatus) => {
     let reason: string | null = null;
@@ -196,10 +137,9 @@ function Board({ onSignedOut }: { onSignedOut: () => void }) {
     setBusyId(order.id);
     setError(null);
     try {
-      await api(`/api/kitchen/orders/${order.id}/status`, { body: { status: to, reason, expectedVersion: order.version } });
+      await api(b(`/kitchen/orders/${order.id}/status`), { body: { status: to, reason, expectedVersion: order.version } });
     } catch (e) {
       const err = e as ApiError;
-      if (err.status === 401) onSignedOut();
       setError(err.message);
     } finally {
       setBusyId(null);
@@ -209,16 +149,12 @@ function Board({ onSignedOut }: { onSignedOut: () => void }) {
   const setConfig = async (patch: Partial<KitchenConfigDTO>) => {
     setError(null);
     try {
-      await api("/api/kitchen/config", { method: "PUT", body: patch });
+      await api(b("/kitchen/config"), { method: "PUT", body: patch });
     } catch (e) {
       setError((e as Error).message);
     }
   };
 
-  const logout = async () => {
-    await api("/api/kitchen/logout", { method: "POST" }).catch(() => undefined);
-    onSignedOut();
-  };
 
   if (!board) return <main className="kds"><div className="kds-head"><span className="clock">Kitchen</span><span>Connecting…</span></div></main>;
 
@@ -244,7 +180,7 @@ function Board({ onSignedOut }: { onSignedOut: () => void }) {
         </div>
         <span className="spacer" />
         <span className="small" style={{ color: stream === "live" ? "#86efac" : "#fcd34d" }}><span className="dot" /> {stream === "live" ? "Live" : "Reconnecting"}</span>
-        <button className="btn btn-ghost" style={{ color: "#f6efe6", borderColor: "#463d37", minHeight: 38 }} onClick={() => void logout()}>Lock</button>
+        <Link className="btn btn-ghost" style={{ color: "#f6efe6", borderColor: "#463d37", minHeight: 38 }} to="/app">Exit</Link>
       </header>
 
       {error && <div className="alert alert-error" role="alert" style={{ margin: "12px 20px 0" }}>{error}</div>}
@@ -315,25 +251,5 @@ function Board({ onSignedOut }: { onSignedOut: () => void }) {
 }
 
 export default function KitchenPage() {
-  const [state, setState] = useState<"checking" | "out" | "in" | "unconfigured">("checking");
-
-  useEffect(() => {
-    api<{ signedIn: boolean; pinConfigured: boolean }>("/api/kitchen/session")
-      .then((s) => setState(s.signedIn ? "in" : s.pinConfigured ? "out" : "unconfigured"))
-      .catch(() => setState("out"));
-  }, []);
-
-  if (state === "checking") return <main className="kds" />;
-  if (state === "unconfigured") {
-    return (
-      <main className="kds" style={{ display: "grid" }}>
-        <div className="card pinpad">
-          <h1 style={{ fontSize: "1.4rem" }}>Kitchen display is locked</h1>
-          <p className="muted">Set <code>KITCHEN_PIN</code> in the server's <code>.env</code> file and restart the server.</p>
-        </div>
-      </main>
-    );
-  }
-  if (state === "out") return <PinPad onSignedIn={() => setState("in")} />;
-  return <Board onSignedOut={() => setState("out")} />;
+  return <Board />;
 }
