@@ -1,0 +1,162 @@
+// Amicable: the renamed assistant. Covers the navigate tool, the server-enforced "yes" before
+// risky actions, kitchen and menu actions, voice mode, the spoken greeting and the renamed labels.
+import fs from "node:fs";
+import { describe, expect, it } from "vitest";
+import { makeEnv, restaurant, scriptedClient, text, toolUse, lastToolResults, type ModelHandler } from "./helpers";
+import { Assistant, PAGES, saysYes } from "../server/ai/assistant";
+import { getSetting } from "../server/db";
+import type { Menu } from "../shared/menu";
+
+/** A model that answers each owner message with a scripted tool call, then echoes the tool result. */
+function model(plan: (userText: string) => { name: string; input: unknown } | null) {
+  const handler: ModelHandler = (req) => {
+    const results = lastToolResults(req.messages);
+    if (results) return text(JSON.stringify(results[0]));
+    const last = req.messages[req.messages.length - 1];
+    const call = plan(String(last.content));
+    return call ? toolUse(call) : text("Hey there.");
+  };
+  return scriptedClient(handler);
+}
+
+async function setup(plan: (userText: string) => { name: string; input: unknown } | null) {
+  const m = model(plan);
+  const env = await makeEnv({ client: m.client });
+  const r = await restaurant(env.s, "Slice Spot");
+  const amicable = new Assistant(env.s);
+  let sid: string | null = null;
+  const say = async (t: string, mode: "text" | "voice" = "text") => {
+    const out = await amicable.chat(r.user.id, "Sam Rivera", r.business.id, sid, t, mode);
+    sid = out.sessionId;
+    return { ...out, result: JSON.parse(out.reply.startsWith("{") ? out.reply : "{}") as Record<string, unknown> };
+  };
+  return { ...env, ...r, m, amicable, say };
+}
+
+const menuItem = (s: Parameters<typeof getSetting>[0], bid: string, id: string) => getSetting<Menu>(s, bid, "menu")!.items.find((x) => x.id === id)!;
+
+describe("Amicable navigate", () => {
+  it("opens a turned-on page and returns a navigate action", async () => {
+    const { say } = await setup(() => ({ name: "navigate", input: { page: "kitchen" } }));
+    const out = await say("Show me the kitchen");
+    expect(out.actions).toEqual([{ kind: "navigate", label: "Opened Kitchen Display", link: "/app/kitchen" }]);
+    expect(out.result).toMatchObject({ ok: true });
+  });
+
+  it("only offers pages for tools that are on", async () => {
+    const { say, m } = await setup(() => ({ name: "navigate", input: { page: "finance" } }));
+    const out = await say("Open finance");
+    const tool = m.calls[0].tools!.find((t) => t.name === "navigate") as unknown as { input_schema: { properties: { page: { enum: string[] } } } };
+    expect(tool.input_schema.properties.page.enum).toContain("kitchen");
+    expect(tool.input_schema.properties.page.enum).not.toContain("finance");
+    expect(out.actions).toEqual([]);
+    expect(out.result).toMatchObject({ ok: false });
+    expect(PAGES.finance.path).toBe("/app/finance");
+  });
+});
+
+describe("Amicable confirmation flow", () => {
+  const plan = (t: string) => (/garlic|yes|no/i.test(t) ? { name: "set_menu_item_available", input: { item: "garlic knots", available: false } } : null);
+
+  it("asks first, and acts only after a clear yes in a later message", async () => {
+    const { say, s, business } = await setup(plan);
+    const first = await say("Take the garlic knots off the menu");
+    expect(first.result).toMatchObject({ needs_confirmation: true });
+    expect(String(first.result.ask)).toMatch(/Garlic Knots.*Want me to go ahead\?/);
+    expect(first.actions).toEqual([]);
+    expect(menuItem(s.db, business.id, "garlic_knots").available).not.toBe(false);
+
+    const yes = await say("Yes, go ahead");
+    expect(yes.result).toMatchObject({ ok: true });
+    expect(yes.actions).toEqual([{ kind: "menu", label: "Garlic Knots (6) is off the menu", link: "/app/menu" }]);
+    expect(menuItem(s.db, business.id, "garlic_knots").available).toBe(false);
+    expect(s.platform.activity(business.id, 5)[0]).toMatchObject({ actor: "Sam Rivera (via Amicable)" });
+  });
+
+  it("does nothing when the owner says no", async () => {
+    const { say, s, business } = await setup(plan);
+    await say("Take the garlic knots off the menu");
+    const no = await say("No, don't");
+    expect(no.result).toMatchObject({ needs_confirmation: true });
+    expect(menuItem(s.db, business.id, "garlic_knots").available).not.toBe(false);
+  });
+
+  it("can't confirm in the same message that asked", async () => {
+    const { say, s, business } = await setup(() => ({ name: "set_menu_item_available", input: { item: "garlic knots", available: false } }));
+    // The model calls the tool, and is scripted to call it again right away; the server still waits.
+    await say("yes take the garlic knots off");
+    expect(menuItem(s.db, business.id, "garlic_knots").available).not.toBe(false);
+  });
+
+  it("putting an item back on needs no confirmation", async () => {
+    const { say, s, business } = await setup((t) => (/back/.test(t) ? { name: "set_menu_item_available", input: { item: "garlic knots", available: true } } : plan(t)));
+    await say("Take the garlic knots off the menu");
+    await say("yes");
+    const back = await say("Put them back on");
+    expect(back.result).toMatchObject({ ok: true });
+    expect(menuItem(s.db, business.id, "garlic_knots").available).toBe(true);
+  });
+
+  it("recognises yes and no", () => {
+    for (const y of ["yes", "Yeah do it", "sure", "okay go ahead", "that's right"]) expect(saysYes(y)).toBe(true);
+    for (const n of ["no", "yes... wait, no", "hold on", "what?", "never mind"]) expect(saysYes(n)).toBe(false);
+  });
+});
+
+describe("Amicable kitchen actions", () => {
+  it("marks an order ready, walking through the kitchen steps", async () => {
+    let num = 0;
+    const { say, orders } = await setup(() => ({ name: "set_order_status", input: { order_number: num, status: "ready" } }));
+    orders.createOrder({ source: "web", customerName: "Ana", lines: [{ itemId: "pepperoni", size: "large", quantity: 1 }], idempotencyKey: "key-ready-0001" });
+    num = orders.getBoard().active[0].number;
+    const out = await say(`Mark order ${num} as ready`);
+    expect(out.result).toMatchObject({ ok: true, now: "ready" });
+    expect(out.actions[0]).toMatchObject({ kind: "order", link: "/app/kitchen" });
+    expect(orders.getBoard().ready.map((o) => o.number)).toContain(num);
+  });
+
+  it("cancelling an order needs a yes", async () => {
+    let num = 0;
+    const { say, orders } = await setup(() => ({ name: "set_order_status", input: { order_number: num, status: "cancelled" } }));
+    orders.createOrder({ source: "web", customerName: "Bo", lines: [{ itemId: "soda_can", quantity: 1 }], idempotencyKey: "key-cancel-0001" });
+    num = orders.getBoard().active[0].number;
+    expect((await say(`Cancel order ${num}`)).result).toMatchObject({ needs_confirmation: true });
+    expect(orders.getBoard().active).toHaveLength(1);
+    expect((await say("yes")).result).toMatchObject({ ok: true, now: "cancelled" });
+    expect(orders.getBoard().active).toHaveLength(0);
+  });
+});
+
+describe("Amicable voice mode and greeting", () => {
+  it("uses the short spoken style in voice mode only", async () => {
+    const { say, m } = await setup(() => null);
+    await say("How's today going?", "voice");
+    await say("And tomorrow?", "text");
+    expect(m.calls[0].system).toContain("You are Amicable");
+    expect(m.calls[0].system).toContain("VOICE MODE");
+    expect(m.calls[1].system).not.toContain("VOICE MODE");
+  });
+
+  it("greets by first name with live numbers and no model call", async () => {
+    const { amicable, user, business, orders, m } = await setup(() => null);
+    orders.createOrder({ source: "web", customerName: "Cy", lines: [{ itemId: "soda_can", quantity: 1 }], idempotencyKey: "key-greet-0001" });
+    const g = amicable.greet(user.id, "Sam Rivera", business.id, null);
+    expect(g.reply).toMatch(/^Hey Sam, Amicable here\./);
+    expect(g.reply).toMatch(/1 order/);
+    expect(g.sessionId).toBeTruthy();
+    expect(m.calls).toHaveLength(0);
+  });
+});
+
+describe("renamed labels", () => {
+  it("calls the assistant Amicable in the app", () => {
+    const shell = fs.readFileSync("src/components/AppShell.tsx", "utf8");
+    const page = fs.readFileSync("src/pages/app/AssistantPage.tsx", "utf8");
+    const dash = fs.readFileSync("src/pages/app/DashboardPage.tsx", "utf8");
+    expect(shell).toContain('label: "Amicable"');
+    expect(shell).not.toMatch(/AI Assistant/);
+    expect(page).toContain('title="Amicable"');
+    expect(dash).toContain("Amicable's take on today");
+    expect(dash).not.toMatch(/Ask AI\b/);
+  });
+});

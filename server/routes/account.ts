@@ -252,8 +252,16 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
   app.post("/api/b/:bid/assistant", async (req) => {
     aiLimit(req, "assistant");
     const c = ctx(req);
-    const body = parse(z.object({ sessionId: z.string().max(80).nullish(), text: z.string().min(1).max(4000) }), req.body);
-    return assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text);
+    const body = parse(z.object({ sessionId: z.string().max(80).nullish(), text: z.string().min(1).max(4000), mode: z.enum(["text", "voice"]).optional() }), req.body);
+    return assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "text");
+  });
+
+  // The spoken hello when a voice session starts (built from live numbers, no model call).
+  app.post("/api/b/:bid/assistant/greeting", async (req) => {
+    aiLimit(req, "assistant");
+    const c = ctx(req);
+    const body = parse(z.object({ sessionId: z.string().max(80).nullish() }), req.body ?? {});
+    return assistant.greet(c.user.id, c.user.name, c.business.id, body.sessionId ?? null);
   });
 
   // ---------- what the assistant remembers (the signed-in person's own notes, this business only) ----------
