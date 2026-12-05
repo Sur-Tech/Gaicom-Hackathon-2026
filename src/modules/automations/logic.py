@@ -294,14 +294,20 @@ def rule_of(a: db.Automation) -> Rule:
     return Rule(a.trigger, list((a.conditions or {}).get("all", [])), dict(a.action or {}))
 
 
-def set_enabled(automation_id: int, enabled: bool) -> None:
-    with db.session() as s:
-        s.get(db.Automation, automation_id).enabled = enabled
+def _own(s, business_id: int, automation_id: int) -> db.Automation | None:
+    a = s.get(db.Automation, automation_id)
+    return a if a is not None and a.business_id == business_id else None
 
 
-def delete(automation_id: int) -> None:
+def set_enabled(business_id: int, automation_id: int, enabled: bool) -> None:
     with db.session() as s:
-        if a := s.get(db.Automation, automation_id):
+        if a := _own(s, business_id, automation_id):
+            a.enabled = enabled
+
+
+def delete(business_id: int, automation_id: int) -> None:
+    with db.session() as s:
+        if a := _own(s, business_id, automation_id):
             s.delete(a)
 
 

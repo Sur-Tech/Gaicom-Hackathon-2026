@@ -97,14 +97,14 @@ for i, a in enumerate(autos):
         top.markdown(f'<div class="ba-quote">“{escape(a.description)}”</div>', unsafe_allow_html=True)
         on = toggle.toggle("On", value=a.enabled, key=f"auto_on_{a.id}")
         if on != a.enabled:
-            logic.set_enabled(a.id, on)
+            logic.set_enabled(business_id, a.id, on)
             st.rerun()
         st.markdown(rule_html(logic.describe(business_id, logic.rule_of(a))), unsafe_allow_html=True)
         buttons = st.container(horizontal=True, gap="small")
         if buttons.button("Run now", key=f"auto_run_{a.id}"):
             results[a.id] = logic.run(business_id, a.id)
         if buttons.button("Delete", key=f"auto_del_{a.id}", type="tertiary"):
-            logic.delete(a.id)
+            logic.delete(business_id, a.id)
             results.pop(a.id, None)
             st.rerun()
         if r := results.get(a.id):

@@ -21,7 +21,7 @@ def on_approval_approved(data: dict) -> str | None:
     """Owner approved one of our reorders: send it (mark it sent and done)."""
     if data.get("module") != logic.MODULE_NAME or data.get("action_type") != "reorder":
         return None
-    logic.mark_sent(data["approval_id"])
+    logic.mark_sent(data["approval_id"], data.get("business_id"))
     return f"inventory: reorder #{data['approval_id']} sent"
 
 

@@ -262,10 +262,12 @@ def _reorder_lines(payload: dict) -> list[dict]:
     return []
 
 
-def mark_sent(approval_id: int) -> None:
+def mark_sent(approval_id: int, business_id: int | None = None) -> None:
     """An approved reorder: the email counts as sent (a real app would email it here)."""
     with db.session() as s:
         a = s.get(db.Approval, approval_id)
+        if a is None or (business_id is not None and a.business_id != business_id):
+            raise InventoryError(f"No reorder #{approval_id}")
         a.payload = {**(a.payload or {}), "sent_at": datetime.now().isoformat(timespec="minutes")}
     approvals.mark_done(approval_id)
 
@@ -288,7 +290,7 @@ def receive(business_id: int, approval_id: int) -> dict[str, float]:
         added = {}
         for line in _reorder_lines(a.payload or {}):
             supply = s.get(db.Supply, int(line["supply_id"]))
-            if supply is not None:
+            if supply is not None and supply.business_id == business_id:
                 supply.qty_on_hand = round(supply.qty_on_hand + float(line["qty"]), 3)
                 added[supply.name] = supply.qty_on_hand
         a.payload = {**(a.payload or {}), "received_at": datetime.now().isoformat(timespec="minutes")}
