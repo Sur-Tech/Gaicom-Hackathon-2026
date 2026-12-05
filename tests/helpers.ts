@@ -2,6 +2,7 @@
 // for the language model, and shortcuts for creating businesses over the real HTTP API.
 import fs from "node:fs";
 import { Mailer } from "../server/mailer";
+import { Caller } from "../server/caller";
 import { VoiceService } from "../server/ai/tts";
 import os from "node:os";
 import path from "node:path";
@@ -53,7 +54,7 @@ export interface Env {
 }
 
 export async function makeEnv(
-  opts: { client?: ModelClient | null; voice?: (db: ReturnType<typeof openDb>, clock: () => number) => VoiceService; ordersPer10Min?: number; trustProxy?: number | string[] | false; google?: GoogleConfig | null; googleFetch?: typeof fetch; weatherFetch?: typeof fetch; mailer?: Mailer } = {},
+  opts: { client?: ModelClient | null; voice?: (db: ReturnType<typeof openDb>, clock: () => number) => VoiceService; ordersPer10Min?: number; trustProxy?: number | string[] | false; google?: GoogleConfig | null; googleFetch?: typeof fetch; weatherFetch?: typeof fetch; mailer?: Mailer; caller?: Caller } = {},
 ): Promise<Env> {
   let now = T0;
   const db = openDb(":memory:");
@@ -63,7 +64,7 @@ export async function makeEnv(
   // Tests never reach a real speech service unless they bring their own.
   const voice = opts.voice ? opts.voice(db, clock) : new VoiceService(db, { groqModel: "x", groqVoice: "x" }, (() => { throw new Error("no network in tests"); }) as unknown as typeof fetch, clock);
   const weatherFetch = opts.weatherFetch ?? ((async () => { throw new Error("no network in tests"); }) as unknown as typeof fetch);
-  const s = new Services({ db, ai, uploadsDir, clock, voice, weatherFetch, mailer: opts.mailer ?? new Mailer(null, null) });
+  const s = new Services({ db, ai, uploadsDir, clock, voice, weatherFetch, mailer: opts.mailer ?? new Mailer(null, null), caller: opts.caller ?? new Caller(null) });
   const { app } = await buildApp({
     services: s, ordersPer10Min: opts.ordersPer10Min ?? 1000, trustProxy: opts.trustProxy, google: opts.google, googleFetch: opts.googleFetch,
   });

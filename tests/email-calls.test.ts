@@ -61,3 +61,41 @@ describe("send_email", () => {
     expect(out.reply).toContain("Subject: Reorder: 20 lb mozzarella");
   });
 });
+
+describe("make_call", () => {
+  const MSG = "Hi, this is Amicable calling for Slice Spot. Your catering order for 20 is confirmed for 6 PM.";
+  const plan = (t: string) => (/call/i.test(t) ? { name: "make_call", input: { to: "(973) 555-0142", message: MSG } } : null);
+
+  it("reads back the number and exact message, dials only after yes, and logs it", async () => {
+    const calls: { url: string; body: string }[] = [];
+    const fake = (async (url: string, init: RequestInit) => {
+      calls.push({ url: String(url), body: String(init.body) });
+      return new Response(JSON.stringify({ sid: "CA123", status: "queued" }), { status: 201 });
+    }) as unknown as typeof fetch;
+    const { Caller } = await import("../server/caller");
+    const m = scriptedClient((req) => (lastToolResults(req.messages) ? text("ok") : plan(String(req.messages[req.messages.length - 1].content)) ? toolUse(plan("call")!) : text("Hey.")));
+    const env = await makeEnv({ client: m.client, caller: new Caller({ sid: "AC1", token: "t", from: "+15550000000" }, fake) });
+    const r = await restaurant(env.s, "Slice Spot");
+    const a = new Assistant(env.s);
+    const first = await a.chat(r.user.id, "Sam", r.business.id, null, "Call the Garcias to confirm the catering order", "voice");
+    expect(first.reply).toBe(`I'll call 973-555-0142 and say: "${MSG}" Should I dial?`);
+    expect(calls).toHaveLength(0);
+    const yes = await a.chat(r.user.id, "Sam", r.business.id, first.sessionId, "yes", "voice");
+    expect(yes.reply).toBe("Calling 973-555-0142 now.");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toContain("/Accounts/AC1/Calls.json");
+    const body = new URLSearchParams(calls[0].body);
+    expect(body.get("To")).toBe("+19735550142");
+    expect(body.get("Twiml")).toContain("<Say voice=\"Polly.Joanna\">Hi, this is Amicable calling for Slice Spot.");
+    const act = env.s.db.prepare("SELECT summary FROM activity WHERE business_id = ? AND summary LIKE 'Called%'").all(r.business.id);
+    expect(act).toHaveLength(1);
+  });
+
+  it("without Twilio keys, says calling isn't connected and offers email", async () => {
+    const m = scriptedClient((req) => (lastToolResults(req.messages) ? text("ok") : toolUse(plan("call")!)));
+    const env = await makeEnv({ client: m.client });
+    const r = await restaurant(env.s, "Slice Spot");
+    const out = await new Assistant(env.s).chat(r.user.id, "Sam", r.business.id, null, "Call the Garcias", "voice");
+    expect(out.reply).toBe("Calling isn't connected yet. Want me to send them an email instead?");
+  });
+});

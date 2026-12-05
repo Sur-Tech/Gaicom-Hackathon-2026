@@ -20,6 +20,7 @@ import type { OrderStatus } from "../../shared/types";
 import { looksSensitive } from "./memory";
 import type { BusinessProfile } from "../../shared/platformTypes";
 import { getPrefs, prefsPrompt } from "./prefs";
+import { Caller } from "../caller";
 
 interface AssistantSession {
   id: string;
@@ -155,6 +156,14 @@ export class Assistant {
         to: { type: "string", description: "An email address, or a customer/supplier name saved in Customers" },
         subject: { type: "string" },
         body: { type: "string", description: "The full email text: greeting, body and sign-off" },
+      }),
+    });
+    t.push({
+      name: "make_call", strict: true,
+      description: "Place a short outbound phone call that speaks one message (e.g. confirming a catering order). One-way only: it can't hold a conversation. Call it straight away with the number or saved customer name and the exact message; it reads both back and dials only after the owner says yes.",
+      input_schema: obj({
+        to: { type: "string", description: "A phone number, or a customer name saved in Customers" },
+        message: { type: "string", description: "Exactly what the call says, 1-3 short sentences, starting with who is calling, e.g. 'Hi, this is Amicable calling for <business>...'" },
       }),
     });
     t.push({ name: "get_weather", strict: true, description: "Weather where the business is: now, the next 12 hours (temperature, conditions, rain chance) and today's high/low.", input_schema: obj({}) });
@@ -694,6 +703,37 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
         this.s.platform.logActivity(bid, actor, "email", `Emailed ${who}: ${subject}`, "/app");
         actions.push({ kind: "email", label: `Emailed ${who}`, link: "/app" });
         return { ok: true, to: toEmail, to_name: toName, subject };
+      }
+      case "make_call": {
+        const i = input as { to: string; message: string };
+        const message = String(i.message ?? "").replace(/\s+/g, " ").trim().slice(0, 500);
+        if (!message) return { ok: false, error: "There's no message to say on the call." };
+        if (!this.s.caller.configured) {
+          return { ok: false, not_connected: true, say: "Calling isn't connected yet. Want me to send them an email instead?", error: "Phone calls aren't connected (Twilio keys missing). Offer to email instead." };
+        }
+        const want = String(i.to ?? "").trim();
+        let number = Caller.e164(want);
+        let who: string | null = null;
+        if (!number) {
+          const c = ws.listCustomers({ q: want, limit: 5 }).find((x) => x.phone && Caller.e164(x.phone));
+          if (c) { number = Caller.e164(c.phone!); who = c.name; }
+        }
+        if (!number) return { ok: false, error: `I don't have a phone number for "${want}". Ask the owner for it.` };
+        const digits = number.replace(/^\+1/, "").replace(/\D/g, "");
+        const spoken = digits.length === 10 ? `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}` : number;
+        const key = crypto.createHash("sha256").update(`${number}|${message}`).digest("hex").slice(0, 16);
+        const gate = this.needsYes(sess, name, { to: number, message }, key, `Call ${who ?? spoken}?`, [who ?? "", spoken, digits.slice(-4)]);
+        if (gate) return { ...gate, ask: `I'll call ${who ? `${who} at ` : ""}${spoken} and say: "${message}" Should I dial?` };
+        let call: { sid: string; status: string };
+        try {
+          call = await this.s.caller.call(number, message);
+        } catch (err) {
+          console.warn("[call] failed:", err instanceof Error ? err.message : err);
+          return { ok: false, error: `The call didn't go through: ${err instanceof Error ? err.message : "unknown error"}` };
+        }
+        this.s.platform.logActivity(bid, actor, "call", `Called ${who ?? spoken}: "${message.slice(0, 120)}"`, "/app");
+        actions.push({ kind: "call", label: `Calling ${who ?? spoken}`, link: "/app" });
+        return { ok: true, to: spoken, to_name: who, status: call.status };
       }
       case "get_weather": {
         const w = await this.s.weather.weather(bid).catch(() => null);
