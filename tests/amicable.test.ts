@@ -160,3 +160,26 @@ describe("renamed labels", () => {
     expect(dash).not.toMatch(/Ask AI\b/);
   });
 });
+
+describe("hands-free voice helpers", () => {
+  it("splits replies into sentences without breaking prices", async () => {
+    const { sentences } = await import("../src/voice");
+    expect(sentences("Nice! You've got **3 orders** going. Garlic knots are $5.99 today. Want the kitchen?")).toEqual([
+      "Nice!", "You've got 3 orders going.", "Garlic knots are $5.99 today.", "Want the kitchen?",
+    ]);
+  });
+
+  it("ends on stop phrases only", async () => {
+    const { STOP_PHRASE } = await import("../src/voice");
+    for (const s of ["stop", "That's all", "bye Amicable", "okay, that's all.", "Goodbye Amicable", "thanks that's all"]) expect(STOP_PHRASE.test(s)).toBe(true);
+    for (const s of ["stop the order", "is that all the orders?", "Show me the kitchen"]) expect(STOP_PHRASE.test(s)).toBe(false);
+  });
+
+  it("ignores its own voice coming back through the mic", async () => {
+    const { isEcho } = await import("../src/voice");
+    const spoken = "Hey Sam, Amicable here. You've got three orders going.";
+    expect(isEcho("three orders going", spoken)).toBe(true);
+    expect(isEcho("uh", spoken)).toBe(true);
+    expect(isEcho("show me the kitchen", spoken)).toBe(false);
+  });
+});

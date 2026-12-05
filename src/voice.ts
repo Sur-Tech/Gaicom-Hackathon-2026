@@ -26,15 +26,61 @@ export const SpeechRecognitionImpl: SRCtor | undefined =
     : undefined;
 export const ttsAvailable = typeof window !== "undefined" && "speechSynthesis" in window;
 
+// ---------- Amicable's voice settings (saved in this browser) ----------
+const VOICE_NAME_KEY = "amicable.voiceName";
+const VOICE_RATE_KEY = "amicable.voiceRate";
+export const DEFAULT_RATE = 1.05;
+
+export function voicePrefs(): { name: string | null; rate: number } {
+  if (typeof localStorage === "undefined") return { name: null, rate: DEFAULT_RATE };
+  const rate = Number(localStorage.getItem(VOICE_RATE_KEY));
+  return { name: localStorage.getItem(VOICE_NAME_KEY), rate: rate >= 0.6 && rate <= 1.6 ? rate : DEFAULT_RATE };
+}
+export function setVoicePrefs(p: { name?: string | null; rate?: number }) {
+  if (p.name !== undefined) (p.name ? localStorage.setItem(VOICE_NAME_KEY, p.name) : localStorage.removeItem(VOICE_NAME_KEY));
+  if (p.rate !== undefined) localStorage.setItem(VOICE_RATE_KEY, String(p.rate));
+}
+
+export function englishVoices(): SpeechSynthesisVoice[] {
+  if (!ttsAvailable) return [];
+  return window.speechSynthesis.getVoices().filter((v) => v.lang.toLowerCase().startsWith("en"));
+}
+
+/** The chosen voice, else the most natural-sounding English voice the browser has. */
 export function pickVoice(): SpeechSynthesisVoice | null {
-  if (!ttsAvailable) return null;
-  const voices = window.speechSynthesis.getVoices().filter((v) => v.lang.startsWith("en"));
-  const prefs = ["Samantha", "Google US English", "Microsoft Aria", "Microsoft Jenny", "Ava", "Allison", "Karen"];
-  for (const name of prefs) {
-    const v = voices.find((x) => x.name.includes(name));
-    if (v) return v;
-  }
-  return voices.find((v) => v.lang === "en-US") ?? voices[0] ?? null;
+  const voices = englishVoices();
+  if (!voices.length) return null;
+  const chosen = voicePrefs().name;
+  const mine = chosen && voices.find((v) => v.name === chosen);
+  if (mine) return mine;
+  const local = navigator.language || "en-US";
+  const score = (v: SpeechSynthesisVoice) =>
+    (/natural|neural/i.test(v.name) ? 100 : 0) +
+    (/^Google (US|UK) English/.test(v.name) ? 60 : 0) +
+    (/Samantha|Ava|Allison|Aria|Jenny|Serena|Karen|Daniel/.test(v.name) ? 40 : 0) +
+    (v.lang === local ? 15 : v.lang === "en-US" ? 10 : 0) +
+    (v.localService ? 0 : 5);
+  return [...voices].sort((a, b) => score(b) - score(a))[0];
+}
+
+/** Split a reply into sentences so speech starts fast and never hits Chrome's long-utterance cut-off. */
+export function sentences(text: string): string[] {
+  return speakable(text)
+    .split(/(?<=[.!?…])\s+(?=["'(]?[A-Z0-9])/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** "stop", "that's all", "bye Amicable"... ends a hands-free conversation. */
+export const STOP_PHRASE = /^\s*(ok(ay)?[, ]+|thanks?[, ]+|thank you[, ]+)?(stop( listening)?|that'?s all( for now)?|that is all|bye( bye)?( amicable)?|goodbye( amicable)?|we'?re done|end (the )?(chat|conversation))[.!\s]*$/i;
+
+/** True when what the mic heard is just Amicable's own voice coming back through the speakers. */
+export function isEcho(heard: string, spoken: string): boolean {
+  const words = heard.toLowerCase().match(/[a-z0-9']+/g) ?? [];
+  if (words.length < 2) return true; // a cough or one stray word is not an interruption
+  const said = new Set(spoken.toLowerCase().match(/[a-z0-9']+/g) ?? []);
+  const overlap = words.filter((w) => said.has(w)).length / words.length;
+  return overlap >= 0.6;
 }
 
 /** Turn a markdown reply into something pleasant to listen to (no asterisks, hashes or raw links). */
@@ -143,7 +189,7 @@ export function useVoiceChat(onHeard: (text: string) => void) {
     const u = new SpeechSynthesisUtterance(line);
     const v = pickVoice();
     if (v) u.voice = v;
-    u.rate = 1.03;
+    u.rate = voicePrefs().rate;
     u.onend = () => setSpeaking(false);
     u.onerror = () => setSpeaking(false);
     setSpeaking(true);
@@ -170,4 +216,201 @@ export function useVoiceChat(onHeard: (text: string) => void) {
     listen, stopListening, speak, stopSpeaking, replied,
     voiceReplies, setVoiceReplies,
   };
+}
+
+// ---------- hands-free conversation ----------
+
+export type TalkPhase = "idle" | "listening" | "thinking" | "speaking";
+const SILENCE_MS = 1200;
+
+/**
+ * A hands-free loop: listen, send after ~1.2 s of silence, think, speak sentence by sentence,
+ * listen again. Talking over Amicable stops it (barge-in). Ends on stop() or a stop phrase.
+ * `ask(text)` sends what was heard and resolves with the reply to speak (or null).
+ */
+export function useHandsFree(ask: (text: string) => Promise<string | null>) {
+  const [phase, setPhaseState] = useState<TalkPhase>("idle");
+  const [heard, setHeard] = useState("");
+  const [reply, setReply] = useState("");
+  const [saying, setSaying] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const askRef = useRef(ask);
+  askRef.current = ask;
+  const r = useRef({
+    active: false, phase: "idle" as TalkPhase, rec: null as SpeechRecognitionLike | null,
+    base: 0, len: 0, text: "", timer: 0 as unknown as ReturnType<typeof setTimeout>,
+    queue: [] as string[], utter: null as SpeechSynthesisUtterance | null, reply: "",
+  });
+  const setPhase = (p: TalkPhase) => { r.current.phase = p; setPhaseState(p); };
+
+  const stop = useCallback(() => {
+    const c = r.current;
+    c.active = false;
+    clearTimeout(c.timer);
+    const rec = c.rec;
+    c.rec = null;
+    rec?.abort();
+    c.queue = [];
+    c.utter = null;
+    if (ttsAvailable) window.speechSynthesis.cancel();
+    setPhase("idle");
+    setSaying("");
+  }, []);
+
+  const toListening = () => {
+    const c = r.current;
+    c.base = c.len; // forget anything heard while Amicable was talking
+    c.text = "";
+    setHeard("");
+    setPhase("listening");
+  };
+
+  const speakNext = () => {
+    const c = r.current;
+    const line = c.queue.shift();
+    if (!c.active) return;
+    if (!line || !ttsAvailable) {
+      c.utter = null;
+      setSaying("");
+      toListening();
+      return;
+    }
+    const u = new SpeechSynthesisUtterance(line);
+    const v = pickVoice();
+    if (v) u.voice = v;
+    u.rate = voicePrefs().rate;
+    u.onend = u.onerror = () => { if (r.current.utter === u) speakNext(); };
+    c.utter = u;
+    setSaying(line);
+    window.speechSynthesis.speak(u);
+  };
+
+  const say = (text: string) => {
+    const c = r.current;
+    c.reply = text;
+    setReply(text);
+    c.queue = sentences(text);
+    if (ttsAvailable) window.speechSynthesis.cancel();
+    setPhase("speaking");
+    speakNext();
+  };
+
+  const submit = async (text: string) => {
+    const c = r.current;
+    clearTimeout(c.timer);
+    c.base = c.len;
+    c.text = "";
+    setHeard(text);
+    if (STOP_PHRASE.test(text)) {
+      stop();
+      return;
+    }
+    setPhase("thinking");
+    let answer: string | null;
+    try {
+      answer = await askRef.current(text);
+    } catch (e) {
+      answer = e instanceof Error && e.message ? e.message : "Sorry, I lost that one. Could you say it again?";
+    }
+    if (!c.active) return;
+    if (answer) say(answer);
+    else toListening();
+  };
+
+  const startRecognition = () => {
+    const c = r.current;
+    if (!SpeechRecognitionImpl || c.rec || !c.active) return;
+    const rec = new SpeechRecognitionImpl();
+    rec.lang = navigator.language || "en-US";
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    c.base = 0;
+    c.len = 0;
+    rec.onresult = (e) => {
+      if (c.rec !== rec) return;
+      c.len = e.results.length;
+      let text = "";
+      for (let i = Math.min(c.base, e.results.length); i < e.results.length; i++) text += e.results[i][0].transcript;
+      text = text.trim();
+      if (!text) return;
+      if (c.phase === "thinking") {
+        if (STOP_PHRASE.test(text)) stop();
+        return;
+      }
+      if (c.phase === "speaking") {
+        if (STOP_PHRASE.test(text)) { stop(); return; }
+        if (isEcho(text, c.reply)) return;
+        // Barge-in: they started talking, so stop and listen.
+        c.queue = [];
+        c.utter = null;
+        window.speechSynthesis.cancel();
+        setSaying("");
+        setPhase("listening");
+      }
+      c.text = text;
+      setHeard(text);
+      clearTimeout(c.timer);
+      c.timer = setTimeout(() => {
+        const said = r.current.text.trim();
+        if (r.current.active && r.current.phase === "listening" && said) void submit(said);
+      }, SILENCE_MS);
+    };
+    rec.onerror = (e) => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        setError("I can't hear you: the microphone is blocked. Click the mic icon in the address bar to allow it, or just type below.");
+        stop();
+      } else if (e.error === "audio-capture") {
+        setError("No microphone found. Plug one in, or type below.");
+        stop();
+      }
+    };
+    rec.onend = () => {
+      if (c.rec !== rec) return;
+      c.rec = null;
+      // Chrome ends recognition every so often; keep the conversation going.
+      if (c.active) setTimeout(startRecognition, 120);
+    };
+    c.rec = rec;
+    try {
+      rec.start();
+    } catch {
+      c.rec = null;
+    }
+  };
+
+  /** Begin a conversation. `greeting` (optional) is spoken first. */
+  const start = useCallback(async (greeting?: () => Promise<string | null>) => {
+    const c = r.current;
+    if (c.active) return;
+    setError(null);
+    c.active = true;
+    setHeard("");
+    setReply("");
+    startRecognition();
+    if (greeting) {
+      setPhase("thinking");
+      const g = await greeting().catch(() => null);
+      if (!c.active) return;
+      if (g) { say(g); return; }
+    }
+    toListening();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** Send typed text into the same conversation (spoken reply if the loop is running). */
+  const send = useCallback(async (text: string) => {
+    const c = r.current;
+    if (c.active) { await submit(text); return; }
+    setHeard(text);
+    setPhase("thinking");
+    const answer = await askRef.current(text).catch((e) => (e instanceof Error ? e.message : "Something went wrong."));
+    setReply(answer ?? "");
+    setPhase("idle");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => () => stop(), [stop]);
+
+  return { phase, active: phase !== "idle" || r.current.active, heard, reply, saying, error, setError, start, stop, send, canListen: !!SpeechRecognitionImpl, canSpeak: ttsAvailable };
 }

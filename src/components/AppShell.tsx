@@ -7,6 +7,7 @@ import { api } from "../api";
 import { BizProvider, rememberBusiness, useBiz, useSession } from "../session";
 import { Icon, Spinner } from "./ui";
 import { BrandLogo } from "./BrandLogo";
+import { AmicableVoice } from "./AmicableVoice";
 import "../styles/workspace.css";
 
 const Dashboard = lazy(() => import("../pages/app/DashboardPage"));
@@ -145,6 +146,7 @@ function Shell() {
   const { business, on, b } = useBiz();
   const [open, setOpen] = useState(false);
   const [needsReply, setNeedsReply] = useState(0);
+  const [refresh, setRefresh] = useState(0);
   const loc = useLocation();
   useEffect(() => setOpen(false), [loc.pathname]);
   useEffect(() => {
@@ -171,7 +173,7 @@ function Shell() {
         {business.isDemo && <div className="demo-strip">Demo workspace · sample data · nothing real is sent</div>}
         <main className="content" id="main">
           <Suspense fallback={<Spinner />}>
-            <Routes>
+            <Routes key={refresh}>
               <Route index element={<Dashboard />} />
               <Route path="overview" element={<Overview />} />
               <Route path="assistant" element={<Assistant />} />
@@ -200,6 +202,7 @@ function Shell() {
           </Suspense>
         </main>
       </div>
+      <AmicableVoice onChanged={() => setRefresh((n) => n + 1)} />
     </div>
   );
 }

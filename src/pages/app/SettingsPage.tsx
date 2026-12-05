@@ -6,6 +6,7 @@ import { useBiz, useSession } from "../../session";
 import { Badge, Card, ErrorNote, Field, Icon, Note, PageHeader, Spinner, useAction, useLoad } from "../../components/ui";
 import { BUSINESS_CATEGORIES, BUSINESS_SIZES, ROLES, TIMEZONES, WEEKDAYS, type Hours, type Role } from "../../../shared/platform";
 import type { BusinessProfile } from "../../../shared/platformTypes";
+import { VoiceSettings } from "../../components/AmicableVoice";
 
 const DAY: Record<string, string> = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday" };
 
@@ -138,6 +139,9 @@ export default function SettingsPage() {
         <ProfileForm />
         <div className="stack">
           <Team />
+          <Card title="Amicable's voice">
+            <VoiceSettings />
+          </Card>
           <Card title="Public page">
             <div className="stack-sm small">
               <span className="muted">Customers can see your info, chat with the AI{business.categories.includes("restaurant") ? " and order online" : ""} here:</span>
