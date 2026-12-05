@@ -19,6 +19,22 @@ Get a free key at https://aistudio.google.com/apikey and put it in `voice/.env`:
 GEMINI_API_KEY=your-key-here
 ```
 
+## Calendar (book appointments by voice)
+
+Say "schedule a meeting with Griffin tomorrow at 4 pm" and it lands on the Amicable
+app's **Appointments** calendar. The bot signs in with your Amicable login and books
+through the app's own API, so overlap checks still apply. In `voice/.env`:
+
+```
+AMICABLE_URL=http://127.0.0.1:3001
+AMICABLE_EMAIL=you@example.com
+AMICABLE_PASSWORD=your-amicable-password
+```
+
+The Amicable server must be running (`npm run dev` in the TypeScript app) and the
+Appointments tool turned on for your business. On start the bot prints
+`Calendar: on, booking into <business>` or why it's off.
+
 ## Run
 
 ```bash
