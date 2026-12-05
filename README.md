@@ -6,7 +6,7 @@
 
 Amicable answers the phone with an AI receptionist, takes website orders, and runs **both** through one scheduling engine that plans the make line around the restaurant's actual cooks and oven. Every customer, whether they called or ordered online, gets a ready time the kitchen can actually hit, and the kitchen screen tells staff what to start next.
 
-The example customer is **Turano's Pizza Kitchen**. In the app, the demo restaurant is called **Amicable**, and its menu, prices, customers and orders are **sample data**, not Turano's real menu. A banner on its pages says so.
+The example customer is **Turano's Pizza Kitchen**. In the app, the demo restaurant is called **Amicable** (`/b/amicable`), and its menu, prices, customers and orders are **sample data**, not Turano's real menu. A second demo business, **Harbor Point Realty** (`/b/harbor-point-realty`), shows the platform beyond restaurants. A banner on each demo business's pages says the information is fictional.
 
 ---
 
@@ -40,9 +40,9 @@ Also see [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) (three-minute judging demo
 | **B. Website ordering** | Menu, pizza builder (size, crust, toppings, notes), cart, a live ready-time estimate as you build, checkout, and a live order-tracking page. |
 | **C. Scheduling engine** | Not first-in-first-out. It plans prep stations and oven slots, puts the most urgent promise first, batches identical pizzas, never overfills the oven, and lets a new order cut in only if that won't make anyone else late. |
 | **D. Shared wait-time quotes** | One backend function (`OrderService.quote`) answers the website, the phone agent and the kitchen header, so they always agree. |
-| **E. Kitchen display** | PIN-protected live board: recommended start order, START NEXT, batching hints, oven and prep timeline, one-tap status updates, cook and oven-slot controls, and a pickup shelf. |
+| **E. Kitchen display** | Live board for signed-in team members: recommended start order, START NEXT, batching hints, oven and prep timeline, one-tap status updates, cook and oven-slot controls, and a pickup shelf. |
 | **F. AI phone receptionist** | AI agent that takes the order, prices it on the server, quotes the shared wait time, reads it back, and places it only after a clear "yes". Browser voice simulator (speech-to-text and text-to-speech). |
-| Stretch | Upsell suggestion in the cart. SMS promo consent captured at checkout (opt-in only, with STOP wording). The data needed for owner analytics is stored. See [limitations](#known-limitations). |
+| Stretch | Upsell suggestion in the cart. SMS promo consent captured at checkout (opt-in only, with STOP wording). Owner analytics screen (**Analytics** in the workspace). See [limitations](#known-limitations). |
 
 ## Technology stack
 
@@ -244,9 +244,8 @@ npm test
 
 - **Phone:** only the browser simulator; Twilio is documented but not built. A live AI call needs `GROQ_API_KEY`, and the automated tests use a scripted model.
 - **Pickup only, pay at the counter.** There is no online payment and no delivery.
-- **Sample menu:** not Turano's real menu or prices.
+- **Sample data:** not Turano's real menu or prices; the realty listings and contacts are fictional too.
 - **SMS promotions:** consent (opt-in time and source) and the `sms_messages` table exist, but no sending: no Twilio SMS, no campaign screen, no STOP handler yet.
-- **Owner analytics:** two weeks of seeded history and the query (`OrderService.ordersBetween`) exist, but no analytics screen.
 - **Single process and SQLite:** right for one restaurant, not multiple locations. Phone sessions are kept in memory, so a restart drops in-progress calls (placed orders are safe in the database).
 - **Web Speech recognition** quality depends on the browser; it is best in Chrome or Edge.
 
@@ -262,5 +261,5 @@ npm test
 | Phone line | **Mocked**: browser voice simulator instead of a phone number |
 | Payments | Not in scope (pay at the counter) |
 | SMS promotions | **Consent capture only**; sending not built |
-| Owner analytics | **Data only**; no screen |
+| Owner analytics | **Implemented** (`/app/insights`), on two weeks of seeded history |
 | Menu and prices | **Sample data** |

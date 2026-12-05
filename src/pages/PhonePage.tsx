@@ -251,7 +251,8 @@ export default function PhonePage() {
   if (biz && !biz.features.phone) return <main className="page"><div className="alert alert-info">This business hasn't turned on the AI phone receptionist.</div></main>;
   return (
     <main className="page wide">
-      <p className="hint" style={{ marginBottom: 12 }}>Simulated phone call in your browser — no real phone line is connected.{biz && !biz.aiAvailable && " AI isn't connected on this server, so the receptionist can only take a message."}</p>
+      <Link to={`/b/${slug}`} className="small">← {biz?.name ?? "Back"}</Link>
+      <p className="hint" style={{ margin: "6px 0 12px" }}>Simulated phone call in your browser — no real phone line is connected.{biz && !biz.aiAvailable && " AI isn't connected on this server, so the receptionist can only take a message."}</p>
       <div className="phone-layout">
         <section className="card handset" aria-label="Phone">
           <div className="who">
@@ -314,7 +315,15 @@ export default function PhonePage() {
         <aside className="card panel captured" aria-label="What the receptionist has captured">
           <h3>Captured by the receptionist</h3>
           {!call || (!call.lines.length && !call.placedOrder) ? (
-            <p className="small faint">The order draft appears here as the receptionist records it. Prices come from the server.</p>
+            !call?.bookings.length && !call?.messageTaken && (
+              <p className="small faint">
+                {biz?.features.ordering
+                  ? "The order draft appears here as the receptionist records it. Prices come from the server."
+                  : biz?.features.booking
+                    ? "Bookings and messages appear here as the receptionist records them."
+                    : "Messages for the team appear here as the receptionist takes them."}
+              </p>
+            )
           ) : (
             <>
               <div className="small"><span className="faint">Name:</span> <b>{call.customerName ?? "—"}</b></div>

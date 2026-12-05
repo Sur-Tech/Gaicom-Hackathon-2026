@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import { api } from "../../api";
 import { Icon, Spinner } from "../../components/ui";
 import { WEEKDAYS, type Hours } from "../../../shared/platform";
+import { localParts } from "../../../shared/time";
 
 interface PublicBiz {
   name: string; slug: string; categories: string[]; description: string | null; services: string | null; address: string | null; city: string | null;
@@ -17,6 +18,33 @@ const fmt = (hm: string) => {
   const [h, m] = hm.split(":").map(Number);
   return `${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "AM" : "PM"}`;
 };
+
+const toMin = (hm: string) => { const [h, m] = hm.split(":").map(Number); return h * 60 + m; };
+
+/** "Open now · until 10 PM" / "Closed · opens 11 AM" in the business's own time zone. */
+function openStatus(hours: Hours, tz: string, now = Date.now()): { open: boolean; text: string } | null {
+  let p;
+  try { p = localParts(now, tz); } catch { return null; }
+  const mins = p.hour * 60 + p.minute;
+  const today = hours[WEEKDAYS[p.weekday]];
+  const yesterday = hours[WEEKDAYS[(p.weekday + 6) % 7]];
+  // Yesterday's hours that run past midnight (close earlier than open).
+  if (yesterday && toMin(yesterday.close) < toMin(yesterday.open) && mins < toMin(yesterday.close)) {
+    return { open: true, text: `Open now · until ${fmt(yesterday.close)}` };
+  }
+  if (today) {
+    const o = toMin(today.open), c = toMin(today.close);
+    const overnight = c < o;
+    if (mins >= o && (overnight || mins < c)) return { open: true, text: `Open now · until ${fmt(today.close)}` };
+    if (mins < o) return { open: false, text: `Closed · opens today at ${fmt(today.open)}` };
+  }
+  for (let i = 1; i <= 7; i++) {
+    const d = WEEKDAYS[(p.weekday + i) % 7];
+    const h = hours[d];
+    if (h) return { open: false, text: `Closed · opens ${i === 1 ? "tomorrow" : DAY[d]} at ${fmt(h.open)}` };
+  }
+  return null;
+}
 
 function ChatWidget({ biz }: { biz: PublicBiz }) {
   const [open, setOpen] = useState(false);
@@ -94,15 +122,21 @@ export default function StorefrontPage() {
   }, [slug]);
   if (error) return <div className="center-screen"><div className="stack" style={{ textAlign: "center" }}><h1>Not found</h1><p className="muted">{error}</p><Link to="/">Amicable home</Link></div></div>;
   if (!biz) return <Spinner />;
+  const status = openStatus(biz.hours, biz.timezone);
+  let todayKey: string | null = null;
+  try { todayKey = WEEKDAYS[localParts(Date.now(), biz.timezone).weekday]; } catch { /* unknown zone: no highlight */ }
   return (
     <div className="store">
       {biz.isDemo && <div className="demo-strip">Demo business with fictional information · built on Amicable</div>}
       <header className="store-hero">
-        <h1>{biz.name}</h1>
-        {biz.description && <p>{biz.description}</p>}
-        <div className="row" style={{ marginTop: 18 }}>
-          {biz.features.ordering && <Link className="b b-lg" to={`/b/${slug}/order`}><Icon name="ShoppingBag" /> Order for pickup</Link>}
-          {biz.features.phone && <Link className="b b-lg" to={`/b/${slug}/call`} style={{ background: "transparent", color: "#fff", borderColor: "rgba(255,255,255,.5)" }}><Icon name="PhoneCall" /> Call our AI receptionist (demo)</Link>}
+        <div className="store-hero-inner">
+          {status && <span className={`open-pill${status.open ? " is-open" : ""}`}><span className="dot" aria-hidden="true" /> {status.text}</span>}
+          <h1>{biz.name}</h1>
+          {biz.description && <p>{biz.description}</p>}
+          <div className="row" style={{ marginTop: 18 }}>
+            {biz.features.ordering && <Link className="b b-lg" to={`/b/${slug}/order`}><Icon name="ShoppingBag" /> Order for pickup</Link>}
+            {biz.features.phone && <Link className="b b-lg b-on-dark" to={`/b/${slug}/call`}><Icon name="PhoneCall" /> Call our AI receptionist (demo)</Link>}
+          </div>
         </div>
       </header>
       <div className="store-body">
@@ -116,7 +150,8 @@ export default function StorefrontPage() {
             <div className="hours">
               {WEEKDAYS.map((d) => {
                 const h = biz.hours[d];
-                return <Fragment key={d}><span>{DAY[d]}</span><span className={h ? "" : "faint"}>{h ? `${fmt(h.open)} – ${fmt(h.close)}` : "Closed"}</span></Fragment>;
+                const cls = d === todayKey ? "today" : "";
+                return <Fragment key={d}><span className={cls}>{DAY[d]}{d === todayKey && <span className="sr-only"> (today)</span>}</span><span className={`${cls} ${h ? "" : "faint"}`}>{h ? `${fmt(h.open)} – ${fmt(h.close)}` : "Closed"}</span></Fragment>;
               })}
             </div>
           </section>

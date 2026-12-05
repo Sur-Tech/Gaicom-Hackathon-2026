@@ -143,7 +143,9 @@ export default function OrderPage() {
   const submission = useRef<{ key: string; payload: string } | null>(null);
 
   useEffect(() => {
-    api<Menu>(`/api/public/${slug}/menu`).then(setMenu).catch((e: Error) => setMenuError(e.message));
+    api<Menu>(`/api/public/${slug}/menu`)
+      .then((m) => { setMenu(m); document.title = `Order · ${m.restaurant}`; })
+      .catch((e: Error) => setMenuError(e.message));
   }, []);
 
   useEffect(() => {
@@ -234,6 +236,7 @@ export default function OrderPage() {
   const hasDrink = cart.some((l) => itemOf(l.itemId)?.kind === "drink");
   const upsell = hasPizza && !hasSide ? itemOf("garlic_knots") : hasPizza && !hasDrink ? itemOf("soda_2l") : null;
   const q = quote?.ok ? quote.quote : null;
+  const itemCount = cart.reduce((s, l) => s + l.quantity, 0);
 
   return (
     <main className="page">
@@ -265,7 +268,7 @@ export default function OrderPage() {
 
         <aside className="card cart" aria-label="Your order">
           <h2>
-            Your order <span className="faint small">{cart.reduce((s, l) => s + l.quantity, 0)} items</span>
+            Your order <span className="faint small">{itemCount} {itemCount === 1 ? "item" : "items"}</span>
           </h2>
 
           {cart.length === 0 ? (

@@ -15,6 +15,11 @@ const ICONS: Record<string, LucideIcon> = {
   Store, Sun, Trash2, TrendingUp, Upload, Users, UtensilsCrossed, Wallet, Workflow, Wrench, X, ArrowLeft, ArrowRight, ChevronLeft, MapPin, Pencil, PhoneCall, Printer, User, UserMinus,
 };
 
+/** Set the browser-tab title while a page is shown. */
+export function useDocumentTitle(title: string) {
+  useEffect(() => { document.title = title; }, [title]);
+}
+
 export function Icon({ name, size = 18, className }: { name: string; size?: number; className?: string }) {
   const C = ICONS[name] ?? Sparkles;
   return <C size={size} className={className} aria-hidden="true" strokeWidth={1.9} />;

@@ -163,6 +163,7 @@ function Board() {
 
   return (
     <main className="kds">
+      <h1 className="sr-only">Kitchen display</h1>
       <header className="kds-head">
         <span className="clock">{new Date(now).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}</span>
         <div className="stat"><small>Quoting now</small><b>{board.currentWaitMin !== null ? `${board.currentWaitMin} min` : "closed"}</b></div>

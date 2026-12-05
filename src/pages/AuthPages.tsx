@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { rememberBusiness, useSession } from "../session";
-import { ErrorNote, Field, Icon, useAction } from "../components/ui";
+import { ErrorNote, Field, Icon, useAction, useDocumentTitle } from "../components/ui";
 import { BUSINESS_SIZES, TIMEZONES } from "../../shared/platform";
 import type { MeResponse } from "../../shared/platformTypes";
 
@@ -11,6 +11,7 @@ export function BrandRow() {
 }
 
 export function LoginPage() {
+  useDocumentTitle("Sign in · Amicable");
   const { setMe } = useSession();
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -44,6 +45,7 @@ export function LoginPage() {
 }
 
 export function SignupPage() {
+  useDocumentTitle("Create your account · Amicable");
   const { setMe } = useSession();
   const navigate = useNavigate();
   const [f, setF] = useState({

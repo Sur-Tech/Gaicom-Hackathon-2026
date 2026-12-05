@@ -29,6 +29,13 @@ const MenuManager = lazy(() => import("../pages/app/MenuPage"));
 const Kitchen = lazy(() => import("../pages/KitchenPage"));
 const Settings = lazy(() => import("../pages/app/SettingsPage"));
 
+// Browser-tab titles for each workspace section (the first path segment after /app).
+const PAGE_TITLES: Record<string, string> = {
+  "": "Dashboard", assistant: "AI Assistant", tools: "AI Tools", inbox: "Inbox", receptionist: "AI Receptionist", leads: "Lead Pipeline",
+  customers: "Customers", appointments: "Appointments", kitchen: "Kitchen Display", menu: "Menu", listings: "Listings", tasks: "Tasks & Reminders",
+  documents: "Documents", write: "AI Writer", finance: "Finance", insights: "Analytics", settings: "My Business",
+};
+
 interface NavItem { to: string; label: string; icon: string; show: boolean; count?: number; end?: boolean }
 
 function Sidebar({ onNavigate, needsReply }: { onNavigate: () => void; needsReply: number }) {
@@ -144,8 +151,10 @@ function Shell() {
     return () => clearInterval(t);
   }, [b, on, loc.pathname]);
   useEffect(() => {
-    document.title = `${business.name} · Amicable`;
-  }, [business.name]);
+    const section = loc.pathname.split("/")[2] ?? "";
+    const page = PAGE_TITLES[section];
+    document.title = page ? `${page} · ${business.name}` : `${business.name} · Amicable`;
+  }, [business.name, loc.pathname]);
   const gate = (tool: string | string[], el: React.ReactNode) => ((Array.isArray(tool) ? tool : [tool]).some(on) ? el : <Navigate to="/app/tools" replace />);
   return (
     <div className={`shell${open ? " nav-open" : ""}`}>

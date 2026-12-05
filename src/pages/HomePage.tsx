@@ -1,7 +1,9 @@
 // Public landing page for the platform.
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { api } from "../api";
 import { useSession } from "../session";
-import { Icon } from "../components/ui";
+import { Icon, useDocumentTitle } from "../components/ui";
 import { BUSINESS_CATEGORIES, TOOL_CATEGORIES, TOOLS } from "../../shared/platform";
 import { BrandRow } from "./AuthPages";
 
@@ -12,10 +14,28 @@ const BENEFITS = [
   { icon: "TrendingUp", title: "Grow with your own data", text: "Marketing drafts, upsell ideas and insights based on your real orders, bookings and invoices — never invented numbers." },
 ];
 
+// Seeded demo businesses, shown only when they exist on this server.
+const DEMO_SLUGS = ["amicable", "harbor-point-realty"];
+interface DemoBiz { name: string; slug: string; description: string | null; isDemo: boolean; features: { ordering: boolean; phone: boolean; chat: boolean } }
+
+function useDemoBusinesses(): DemoBiz[] {
+  const [demos, setDemos] = useState<DemoBiz[]>([]);
+  useEffect(() => {
+    let live = true;
+    Promise.all(DEMO_SLUGS.map((slug) => api<DemoBiz>(`/api/public/${slug}`).catch(() => null))).then((list) => {
+      if (live) setDemos(list.filter((b): b is DemoBiz => !!b && b.isDemo));
+    });
+    return () => { live = false; };
+  }, []);
+  return demos;
+}
+
 export default function LandingPage() {
   const { me } = useSession();
   const signedIn = !!me?.user;
   const built = TOOLS.filter((t) => t.availability === "built").length;
+  const demos = useDemoBusinesses();
+  useDocumentTitle("Amicable — AI assistant for small businesses");
   return (
     <div className="landing">
       <header className="lp-nav">
@@ -43,7 +63,7 @@ export default function LandingPage() {
             </p>
             <div className="lp-cta">
               <Link className="b b-primary b-lg" to={signedIn ? "/app" : "/signup"}>{signedIn ? "Open my workspace" : "Create your workspace"}</Link>
-              <a className="b b-lg" href="#how">See how it works</a>
+              <a className="b b-lg" href={demos.length ? "#demo" : "#how"}>{demos.length ? "Try the live demo" : "See how it works"}</a>
             </div>
             <p className="small faint" style={{ marginTop: 14 }}>{built} working tools today · Pick your industry and we recommend the right ones.</p>
           </div>
@@ -72,10 +92,36 @@ export default function LandingPage() {
         </div>
       </section>
 
-      <section className="lp-section alt">
+      {demos.length > 0 && (
+        <section className="lp-section alt" id="demo">
+          <div className="lp-section-inner">
+            <div>
+              <h2>See it live</h2>
+              <p className="muted" style={{ marginTop: 6 }}>Two demo businesses with fictional data. Order, chat or call the AI receptionist right in your browser.</p>
+            </div>
+            <div className="lp-demos">
+              {demos.map((d) => (
+                <article className="lp-demo" key={d.slug}>
+                  <div>
+                    <b>{d.name}</b>
+                    {d.description && <p className="muted small">{d.description}</p>}
+                  </div>
+                  <div className="lp-demo-actions">
+                    <Link className="b b-primary" to={`/b/${d.slug}`}><Icon name="Store" size={16} /> Visit the page</Link>
+                    {d.features.ordering && <Link className="b" to={`/b/${d.slug}/order`}><Icon name="ShoppingBag" size={16} /> Order</Link>}
+                    {d.features.phone && <Link className="b" to={`/b/${d.slug}/call`}><Icon name="PhoneCall" size={16} /> Call</Link>}
+                  </div>
+                </article>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      <section className="lp-section">
         <div className="lp-section-inner">
           <h2>Built for your kind of business</h2>
-          <div className="lp-grid">
+          <div className="lp-grid lp-grid-3">
             {BUSINESS_CATEGORIES.map((c) => (
               <div className="lp-tile" key={c.id}>
                 <span className="ic"><Icon name={c.icon} /></span>
@@ -87,7 +133,7 @@ export default function LandingPage() {
         </div>
       </section>
 
-      <section className="lp-section" id="how">
+      <section className="lp-section alt" id="how">
         <div className="lp-section-inner">
           <h2>How it works</h2>
           <ol className="lp-steps">
@@ -99,10 +145,10 @@ export default function LandingPage() {
         </div>
       </section>
 
-      <section className="lp-section alt">
+      <section className="lp-section">
         <div className="lp-section-inner">
           <h2>The tool library</h2>
-          <div className="lp-grid">
+          <div className="lp-grid lp-grid-3">
             {TOOL_CATEGORIES.map((c) => (
               <div className="lp-tile" key={c.id}>
                 <span className="ic"><Icon name={c.icon} /></span>
