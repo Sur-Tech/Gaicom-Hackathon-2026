@@ -38,7 +38,7 @@ const menuItem = (s: Parameters<typeof getSetting>[0], bid: string, id: string) 
 describe("Amicable navigate", () => {
   it("opens a turned-on page and returns a navigate action", async () => {
     const { say } = await setup(() => ({ name: "navigate", input: { page: "kitchen" } }));
-    const out = await say("Show me the kitchen");
+    const out = await say("Can I see how the kitchen looks?");
     expect(out.actions).toEqual([{ kind: "navigate", label: "Opened Kitchen Display", link: "/app/kitchen" }]);
     expect(out.result).toMatchObject({ ok: true });
   });
@@ -67,7 +67,7 @@ describe("Amicable confirmation flow", () => {
     expect(menuItem(s.db, business.id, "garlic_knots").available).not.toBe(false);
 
     const yes = await say("Yes, go ahead");
-    expect(yes.result).toMatchObject({ ok: true });
+    expect(yes.reply).toBe("Done, Garlic Knots (6) is off the menu. What's next?");
     expect(yes.actions).toEqual([{ kind: "menu", label: "Garlic Knots (6) is off the menu", link: "/app/menu" }]);
     expect(menuItem(s.db, business.id, "garlic_knots").available).toBe(false);
     expect(s.platform.activity(business.id, 5)[0]).toMatchObject({ actor: "Sam Rivera (via Amicable)" });
@@ -109,7 +109,7 @@ describe("Amicable kitchen actions", () => {
     const { say, orders } = await setup(() => ({ name: "set_order_status", input: { order_number: num, status: "ready" } }));
     orders.createOrder({ source: "web", customerName: "Ana", lines: [{ itemId: "pepperoni", size: "large", quantity: 1 }], idempotencyKey: "key-ready-0001" });
     num = orders.getBoard().active[0].number;
-    const out = await say(`Mark order ${num} as ready`);
+    const out = await say(`Order ${num} is done, can you move it to ready`);
     expect(out.result).toMatchObject({ ok: true, now: "ready" });
     expect(out.actions[0]).toMatchObject({ kind: "order", link: "/app/kitchen" });
     expect(orders.getBoard().ready.map((o) => o.number)).toContain(num);
@@ -122,7 +122,7 @@ describe("Amicable kitchen actions", () => {
     num = orders.getBoard().active[0].number;
     expect((await say(`Cancel order ${num}`)).result).toMatchObject({ needs_confirmation: true });
     expect(orders.getBoard().active).toHaveLength(1);
-    expect((await say("yes")).result).toMatchObject({ ok: true, now: "cancelled" });
+    expect((await say("yes")).reply).toMatch(/is cancelled/);
     expect(orders.getBoard().active).toHaveLength(0);
   });
 });
@@ -187,7 +187,7 @@ describe("hands-free voice helpers", () => {
 describe("voice fast path and prompt size", () => {
   it("speaks simple actions straight from the result, with no second model call", async () => {
     const { say, m } = await setup(() => ({ name: "navigate", input: { page: "kitchen" } }));
-    const out = await say("Show me the kitchen", "voice");
+    const out = await say("Kitchen board please, I want to look", "voice");
     expect(out.reply).toBe("Here's Kitchen Display. What's next?");
     expect(m.calls).toHaveLength(1);
     expect(m.calls[0].system).toContain("VOICE MODE");
@@ -222,5 +222,31 @@ describe("voice fast path and prompt size", () => {
     expect(out.length).toBeLessThanOrEqual(12);
     expect(out[0].role).toBe("user");
     expect(out[out.length - 1].content).toBe("m29");
+  });
+});
+
+describe("zero-token shortcuts", () => {
+  it("navigates, marks orders ready and confirms without calling the model", async () => {
+    let num = 0;
+    const { say, m, orders, s, business } = await setup(() => ({ name: "set_menu_item_available", input: { item: "garlic knots", available: false } }));
+    const chats = () => m.calls.filter((c) => !c.tools?.some((x) => x.name === "save_notes"));
+    expect((await say("Hey Amicable, show me the kitchen.")).actions).toEqual([{ kind: "navigate", label: "Opened Kitchen Display", link: "/app/kitchen" }]);
+    expect((await say("Open the menu")).actions[0]).toMatchObject({ link: "/app/menu" });
+    orders.createOrder({ source: "web", customerName: "Di", lines: [{ itemId: "pepperoni", size: "large", quantity: 1 }], idempotencyKey: "key-short-0001" });
+    num = orders.getBoard().active[0].number;
+    expect((await say(`Mark order ${num} as ready`)).reply).toMatch(new RegExp(`order ${num} for Di is ready`));
+    expect(chats()).toHaveLength(0);
+    await say("Take the garlic knots off the menu", "voice"); // one model call: the confirmation question
+    expect(chats()).toHaveLength(1);
+    expect((await say("yes")).reply).toBe("Done, Garlic Knots (6) is off the menu. What's next?");
+    expect(chats()).toHaveLength(1);
+    expect(menuItem(s.db, business.id, "garlic_knots").available).toBe(false);
+  });
+
+  it("leaves pages that are off, and longer requests, to the model", async () => {
+    const { say, m } = await setup(() => null);
+    await say("Open finance");
+    await say("Show me the kitchen orders that are late and tell me why");
+    expect(m.calls.filter((c) => !c.tools?.some((x) => x.name === "save_notes"))).toHaveLength(2);
   });
 });

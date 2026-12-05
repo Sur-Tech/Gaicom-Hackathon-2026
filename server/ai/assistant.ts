@@ -28,7 +28,7 @@ interface AssistantSession {
   /** Plain user/assistant text of recent turns, for background learning. */
   turns: { user: string; assistant: string }[];
   /** An action waiting for the owner's "yes" (set by a tool that returned needs_confirmation). */
-  pending: { tool: string; key: string; turn: number; summary: string } | null;
+  pending: { tool: string; key: string; turn: number; summary: string; input: unknown } | null;
   /** Counts owner messages, so a confirmation must come in a later message than the question. */
   turn: number;
   /** The owner's latest message. */
@@ -234,6 +234,7 @@ Personality
 
 Rules
 - Every number, name, order, total and result must come from a tool result in this conversation. Never invent or estimate. If you don't have it, say so and offer to look.
+- "How's today going?", "how are we doing?" and the like: call business_overview (and kitchen_orders for a restaurant) first, then answer from those results. Don't describe how busy it is without checking.
 - Only say something was done (created, saved, booked, moved, taken off the menu) if a tool result confirms it. After an action, say briefly what you did.
 - Before anything that spends money, sends a message, deletes, cancels, or takes something off the menu, ask first ("Want me to go ahead?") and wait for a clear yes. Tools that need this return needs_confirmation: so call the tool straight away (don't ask on your own first): it records the request and gives you the exact question to ask. Call it again only after they say yes. Never claim it's done before that.
 - When they ask to see, show, open or go to something, use navigate or open_record so the screen moves while you talk.
@@ -310,6 +311,22 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
         if (!voice) this.s.memory.observe(bid, userId, userName, b.name, s.turns);
         return { sessionId: s.id, reply, actions };
       };
+      // Shortcuts: "yes" to a pending action, "show me the kitchen", "mark order 12 ready" run
+      // directly, without a model call: instant, and they don't use up the AI rate limit.
+      const direct = this.shortcut(bid, s, msg);
+      if (direct) {
+        let out: Record<string, unknown> | null = null;
+        try {
+          out = (await this.run(b, s, userName, direct.name, direct.input, actions)) as Record<string, unknown>;
+        } catch (err) {
+          if (!(err instanceof PlatformError || err instanceof ServiceError)) throw err;
+        }
+        const quick = out ? quickReply([{ name: direct.name, out }]) : null;
+        if (quick) {
+          s.messages.push({ role: "assistant", content: quick });
+          return finish(quick);
+        }
+      }
       for (let round = 0; round < MAX_ROUNDS; round++) {
         const res = await this.s.ai.create(bid, "assistant", {
           system, messages: recent(s.messages), tools, maxTokens: voice ? 1500 : 6000, effort: voice ? "low" : "medium",
@@ -348,12 +365,30 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
     }
   }
 
+  private shortcut(bid: string, s: AssistantSession, msg: string): { name: string; input: unknown } | null {
+    if (s.pending && s.pending.turn < s.turn && saysYes(msg) && msg.split(/\s+/).length <= 6) return { name: s.pending.tool, input: s.pending.input };
+    const said = msg.toLowerCase().replace(/[.!?,]/g, "").replace(/\s+/g, " ").trim()
+      .replace(/^(hey |hi |ok |okay )?amicable /, "").replace(/^(can you |could you |please )/, "").replace(/ please$/, "");
+    const nav = said.match(/^(?:show me|open(?: up)?|go to|take me to|pull up|bring up|switch to|jump to) (?:the |my )?([a-z ]+?)(?: page| screen| tab| board)?$/);
+    if (nav) {
+      const want = nav[1].trim();
+      const page = this.pages(bid).find((k) => k === want || k === want.replace(/s$/, "") || PAGES[k].label.toLowerCase() === want);
+      if (page) return { name: "navigate", input: { page } };
+    }
+    const ord = said.match(/^mark (?:order )?(?:number )?#?(\d+) (?:as )?(ready|completed|complete|picked up|preparing|baking|in the oven)$/);
+    if (ord && this.on(bid, "kitchen_display")) {
+      const st = { ready: "ready", completed: "completed", complete: "completed", "picked up": "completed", preparing: "preparing", baking: "baking", "in the oven": "baking" }[ord[2]];
+      return { name: "set_order_status", input: { order_number: Number(ord[1]), status: st } };
+    }
+    return null;
+  }
+
   /**
    * Gate for actions that spend, cancel, delete or take something off the menu. The first call
    * records the action and returns needs_confirmation; it runs only when the model calls the
    * same action again in a LATER owner message that says yes.
    */
-  private needsYes(sess: AssistantSession, tool: string, key: string, summary: string, mention: string[]): Record<string, unknown> | null {
+  private needsYes(sess: AssistantSession, tool: string, input: unknown, key: string, summary: string, mention: string[]): Record<string, unknown> | null {
     const p = sess.pending;
     if (p && p.tool === tool && p.key === key && p.turn < sess.turn && saysYes(sess.lastUserText)) {
       sess.pending = null;
@@ -364,7 +399,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
     if (!p && saysYes(sess.lastUserText) && /\?\s*$/.test(sess.prevReply) && mention.some((w) => w && sess.prevReply.toLowerCase().includes(w.toLowerCase()))) {
       return null;
     }
-    sess.pending = { tool, key, turn: sess.turn, summary };
+    sess.pending = { tool, key, turn: sess.turn, summary, input };
     return {
       ok: false, needs_confirmation: true, ask: `${summary} Want me to go ahead?`,
       note: "Nothing has changed yet. Ask the owner this question, and call this tool again only after they clearly say yes.",
@@ -443,7 +478,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
         const o = [...board.active, ...board.ready].find((x) => x.number === Number(i.order_number));
         if (!o) return { ok: false, error: `Order #${i.order_number} isn't active on the kitchen board.` };
         if (i.status === "cancelled") {
-          const gate = this.needsYes(sess, name, `${o.number}:cancelled`, `Cancel order #${o.number} for ${o.customerName}?`, [String(o.number)]);
+          const gate = this.needsYes(sess, name, input, `${o.number}:cancelled`, `Cancel order #${o.number} for ${o.customerName}?`, [String(o.number)]);
           if (gate) return gate;
           orders.transition(o.id, "cancelled", { actor, reason: "Cancelled by the owner via Amicable" });
         } else {
@@ -482,7 +517,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}`;
         if (!item) return { ok: false, error: `Nothing on the menu matches "${i.item}".` };
         if ((item.available !== false) === i.available) return { ok: true, already: `${item.name} is already ${i.available ? "on" : "off"} the menu.` };
         if (!i.available) {
-          const gate = this.needsYes(sess, name, `${item.id}:off`, `Take ${item.name} off the menu, so customers can't order it?`, [item.name.replace(/\s*\(.*\)$/, ""), ...item.aliases]);
+          const gate = this.needsYes(sess, name, input, `${item.id}:off`, `Take ${item.name} off the menu, so customers can't order it?`, [item.name.replace(/\s*\(.*\)$/, ""), ...item.aliases]);
           if (gate) return gate;
         }
         item.available = i.available;
