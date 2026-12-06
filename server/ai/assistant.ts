@@ -462,7 +462,7 @@ export class Assistant {
       t.push(
         { name: "find_customers", strict: true, description: "Search customer records by name, phone, email or notes. Empty query lists recent customers.", input_schema: obj({ query: { type: "string" } }) },
         {
-          name: "create_customer", strict: true, description: "Add a customer record (or a lead, with a pipeline stage, if the business uses the lead pipeline).",
+          name: "create_customer", strict: true, description: "Add a customer record (or a lead, with a pipeline stage, if the business uses the lead pipeline). Only the name is needed: pass null for anything not given and never ask for it.",
           input_schema: obj({ name: { type: "string" }, phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, notes: { type: ["string", "null"] }, lead_stage: { type: ["string", "null"], enum: ["new", "contacted", "showing", "offer", "closed", "lost", null] } }),
         },
         {
@@ -587,6 +587,7 @@ Rules
 - Before anything that spends money, sends a message, emails, calls, deletes, cancels, or takes something off the menu, read back exactly what will happen and ask first ("Want me to go ahead?") and wait for a clear yes. Tools that need this return needs_confirmation: so call the tool straight away (don't ask on your own first): it records the request and gives you the exact question to ask. Call it again only after they say yes. Never claim it's done before that.
 - When they ask to see, show, open or go to something, use navigate or open_record so the screen moves while you talk.
 - Ask for missing details instead of guessing (a price, a date). Keep questions short.
+- A tool field that can be null is optional: pass null when it wasn't given, and never ask for it (a customer needs only a name; email, notes and stage are extras).
 - Weather or "how busy will it be / tonight": call get_weather and get_expected_crowd, then answer in a sentence or two with the rush window and one practical tip.
 - Ingredient stock levels aren't tracked in this app. If asked what's low or running out, check sold-out menu items (list_menu) and the kitchen, and say stock counts aren't tracked yet.
 - To email someone, call send_email right away with the complete email (it shows the draft and asks for a yes). Never say an email was sent unless send_email returned ok. For posts and texts, write the draft in your reply. This platform can't send texts.
@@ -913,8 +914,21 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     const tz = this.s.platform.getBusiness(bid).timezone;
     const now = this.s.clock();
     const q = String(who ?? "").toLowerCase().trim();
-    const list = ws.listAppointments(now - 86_400_000, now + 120 * 86_400_000)
-      .filter((a) => a.status !== "cancelled" && (a.customerName.toLowerCase().includes(q) || a.service.toLowerCase().includes(q)) && (!date || localDate(a.startsAt, tz) === date));
+    // Loose on purpose: "Casey's tasting", "Casey Lee", "the tasting" all find it; a wrong date falls back to any date.
+    const words = q.replace(/'s/g, "").split(/s+/).filter((w) => w.length > 2 && !["the", "with", "for", "appointment", "booking", "event"].includes(w));
+    const hit = (a: { customerName: string; service: string }) => {
+      const n = a.customerName.toLowerCase();
+      const sv = a.service.toLowerCase();
+      return n.includes(q) || sv.includes(q) || (!!n && q.includes(n)) || words.some((w) => n.split(/s+/).includes(w)) || (words.length > 0 && words.every((w) => sv.includes(w)));
+    };
+    const all = ws.listAppointments(now - 86_400_000, now + 120 * 86_400_000).filter((a) => a.status !== "cancelled" && hit(a));
+    let list = all.filter((a) => !date || localDate(a.startsAt, tz) === date);
+    if (!list.length && date) list = all;
+    // A name and a service together ("Casey's tasting") narrow it down.
+    if (list.length > 1) {
+      const both = list.filter((a) => words.some((w) => a.customerName.toLowerCase().split(/s+/).includes(w)) && words.some((w) => a.service.toLowerCase().includes(w)));
+      if (both.length) list = both;
+    }
     if (!list.length) return { error: `No upcoming appointment for "${who}"${date ? ` on ${date}` : ""}.` };
     if (list.length > 1 && !date) return { error: `${who} has ${list.length} appointments: ${list.map((a) => formatDateTime(a.startsAt, tz)).join("; ")}. Which one?` };
     return { appt: list[0] };
