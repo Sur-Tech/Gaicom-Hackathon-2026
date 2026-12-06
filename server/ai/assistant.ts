@@ -1324,6 +1324,37 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     }
   }
 
+  /** Names of the tools Amicable has for this business right now. */
+  toolNames(bid: string): string[] {
+    return this.tools(bid).map((t) => t.name);
+  }
+
+  /**
+   * Run one tool exactly as Amicable would (same code, same yes-gates), outside a conversation.
+   * With confirm, a tool that asks for a yes gets one in the next turn. For the tool audit.
+   */
+  async runTool(userId: string, userName: string, bid: string, name: string, input: unknown, confirm = false): Promise<{ out: Record<string, unknown>; asked: string | null; actions: AssistantAction[] }> {
+    const s = this.session(null, userId, bid);
+    try {
+      const b = this.s.platform.getBusiness(bid);
+      const actions: AssistantAction[] = [];
+      s.turn = 1;
+      s.lastUserText = "please do this";
+      let out = (await this.run(b, s, userName, name, input, actions)) as Record<string, unknown>;
+      let asked: string | null = null;
+      if (confirm && out?.needs_confirmation && s.pending) {
+        asked = String(out.ask ?? "");
+        s.prevReply = asked;
+        s.turn = 2;
+        s.lastUserText = "yes";
+        out = (await this.run(b, s, userName, s.pending.tool, s.pending.input, actions)) as Record<string, unknown>;
+      }
+      return { out, asked, actions };
+    } finally {
+      this.sessions.delete(s.id);
+    }
+  }
+
   /** Which tool ids exist (for tests). */
   static knownToolIds() {
     return [...TOOL_BY_ID.keys()];

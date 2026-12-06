@@ -17,6 +17,7 @@ import { getPrefs, setPrefs } from "../ai/prefs";
 import { providerName } from "../ai/client";
 import { alertsSince } from "../alerts";
 import { liveSuggestions } from "../suggestions";
+import { runToolAudit } from "../ai/toolAudit";
 import type {} from "@fastify/multipart";
 
 const GOOGLE_COOKIE = "sd_google";
@@ -345,6 +346,15 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
     const c = ctx(req);
     const body = parse(z.object({ kind: z.enum(["task", "menu", "appointment", "memory", "expense"]), id: z.string().min(1).max(80), available: z.boolean().optional() }), req.body);
     return { ok: true, said: assistant.undo(c.business.id, c.user.id, body) };
+  });
+
+  // Tool audit (owner only): every Amicable tool with a correct, missing and bad input, on a
+  // throwaway copy of this server's database. Nothing real changes; no email or call goes out.
+  app.post("/api/b/:bid/amicable/audit", async (req) => {
+    requireRole(req, "owner");
+    aiLimit(req, "assistant");
+    const c = ctx(req);
+    return runToolAudit(s, c.business.id, { userId: c.user.id, userName: c.user.name });
   });
 
   // The spoken hello when a voice session starts (built from live numbers, no model call).
