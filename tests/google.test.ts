@@ -56,8 +56,9 @@ async function setup() {
 }
 
 /** /start, then the callback as Google would call it. Returns the final redirect and any session cookie. */
-async function signIn(env: Env, g: ReturnType<typeof fakeGoogle>, o: { next?: string; code?: string; state?: string; dropCookie?: boolean } = {}) {
-  const start = await env.app.inject({ method: "GET", url: `/api/auth/google/start${o.next ? `?next=${encodeURIComponent(o.next)}` : ""}` });
+async function signIn(env: Env, g: ReturnType<typeof fakeGoogle>, o: { next?: string; code?: string; state?: string; dropCookie?: boolean; remember?: boolean } = {}) {
+  const q = new URLSearchParams({ ...(o.next ? { next: o.next } : {}), ...(o.remember === false ? { remember: "0" } : {}) }).toString();
+  const start = await env.app.inject({ method: "GET", url: `/api/auth/google/start${q ? `?${q}` : ""}` });
   expect(start.statusCode).toBe(302);
   const google = new URL(String(start.headers.location));
   g.state.nonce = google.searchParams.get("nonce")!;
@@ -112,6 +113,15 @@ describe("Sign in with Google", () => {
     expect(form.get("client_secret")).toBe(CONFIG.clientSecret);
     expect(form.get("redirect_uri")).toBe(CONFIG.redirectUri);
     expect(form.get("code_verifier")).toBeTruthy();
+  });
+
+  it("keeps the session for 14 days, or only until the browser closes when Remember me is unticked", async () => {
+    const { env, g } = await setup();
+    const kept = (await signIn(env, g)).session!;
+    expect(kept.maxAge).toBe(14 * 24 * 3600);
+    const browserOnly = (await signIn(env, g, { remember: false })).session!;
+    expect(browserOnly.maxAge).toBeUndefined();
+    expect((await me(env, browserOnly)).user).toMatchObject({ email: "sam@example.com" });
   });
 
   it("signs the same Google account into the same Amicable account next time", async () => {

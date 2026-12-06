@@ -8969,16 +8969,29 @@ var GoogleSignIn = class {
     this.config = config;
     this.fetchFn = fetchFn;
     this.clock = clock;
+    this.cookieKey = crypto14.createHmac("sha256", config.clientSecret).update("amicable|google-sign-in-cookie|v1").digest();
   }
   config;
   fetchFn;
   clock;
-  /** Signs the pending-login cookie. New on each start-up: a restart only cancels logins in progress. */
-  cookieKey = crypto14.randomBytes(32);
+  /**
+   * Signs the pending-login cookie. Derived from the client secret, so every server copy has the
+   * same key: on serverless hosting (Vercel) the callback is often answered by a different
+   * instance than /start was, or by a fresh one, because idle instances are recycled within
+   * minutes while the visitor is choosing an account at Google.
+   */
+  cookieKey;
   keys = null;
   /** Start a login: the Google URL to redirect to, and the cookie value that must come back with it. */
-  begin(next) {
-    const pending = { state: random(), nonce: random(), verifier: random(48), next: safeNext(next), expires: this.clock() + 10 * 6e4 };
+  begin(next, opts = {}) {
+    const pending = {
+      state: random(),
+      nonce: random(),
+      verifier: random(48),
+      next: safeNext(next),
+      expires: this.clock() + 10 * 6e4,
+      remember: opts.remember !== false
+    };
     const challenge = b64url(crypto14.createHash("sha256").update(pending.verifier).digest());
     const url = new URL(AUTH_URL);
     url.search = new URLSearchParams({
@@ -9569,7 +9582,7 @@ The link works once. If you didn't ask for this, ignore this email; your passwor
   app.get("/api/auth/google/start", async (req, reply) => {
     if (!opts.google) return reply.redirect("/login?google=off");
     googleLimit(req, "google-start");
-    const { url, cookie: cookie2 } = opts.google.begin(req.query.next ?? "/app");
+    const { url, cookie: cookie2 } = opts.google.begin(req.query.next ?? "/app", { remember: req.query.remember !== "0" });
     reply.setCookie(GOOGLE_COOKIE, cookie2, { httpOnly: true, sameSite: "lax", secure: opts.secureCookies, path: GOOGLE_COOKIE_PATH, maxAge: 600 });
     return reply.redirect(url);
   });
@@ -9586,7 +9599,7 @@ The link works once. If you didn't ask for this, ignore this email; your passwor
       const profile = await opts.google.finish(code, pending);
       await opts.beforeAccount?.(profile.email);
       const user = s.auth.userForGoogle(profile);
-      setSession(reply, user.id);
+      setSession(reply, user.id, pending.remember !== false);
       console.info(`[auth] Google sign-in ${user.id.slice(0, 8)}${user.created ? " (new account)" : ""}`);
       return reply.redirect(pending.next);
     } catch (err) {

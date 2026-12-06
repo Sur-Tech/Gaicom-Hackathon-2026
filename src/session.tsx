@@ -1,6 +1,6 @@
 // Signed-in user and current business, shared across the app.
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import type { MeResponse, BusinessProfile, ToolStatus } from "../shared/platformTypes";
 import type { Role } from "../shared/platform";
 
@@ -22,7 +22,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return m;
   }, []);
   useEffect(() => {
+    // A server that couldn't answer (a cold start, a network blip) isn't a sign-out: ask once
+    // more before showing the sign-in page, so a remembered session isn't dropped by one failure.
     refresh()
+      .catch(async (err) => {
+        if (err instanceof ApiError && err.status > 0 && err.status < 500) throw err;
+        await new Promise((r) => setTimeout(r, 1500));
+        return refresh();
+      })
       .catch(() => setMe({ user: null, businesses: [], lastBusinessId: null, aiAvailable: false, googleSignIn: false }))
       .finally(() => setLoading(false));
   }, [refresh]);
