@@ -74,15 +74,6 @@ export function sentences(text: string): string[] {
 /** "stop", "that's all", "bye Amicable"... ends a hands-free conversation. */
 export const STOP_PHRASE = /^\s*(ok(ay)?[, ]+|thanks?[, ]+|thank you[, ]+)?(stop( listening)?|that'?s all( for now)?|that is all|bye( bye)?( amicable)?|goodbye( amicable)?|we'?re done|end (the )?(chat|conversation))[.!\s]*$/i;
 
-/** True when what the mic heard is just Amicable's own voice coming back through the speakers. */
-export function isEcho(heard: string, spoken: string): boolean {
-  const words = heard.toLowerCase().match(/[a-z0-9']+/g) ?? [];
-  if (words.length < 2) return true; // a cough or one stray word is not an interruption
-  const said = new Set(spoken.toLowerCase().match(/[a-z0-9']+/g) ?? []);
-  const overlap = words.filter((w) => said.has(w)).length / words.length;
-  return overlap >= 0.6;
-}
-
 /** Turn a markdown reply into something pleasant to listen to (no asterisks, hashes or raw links). */
 export function speakable(text: string): string {
   return text
@@ -298,16 +289,14 @@ export function tooShort(text: string): boolean {
   if (t.length < 2) return true;
   return t.split(/\s+/).length === 1 && !SHORT_OK.test(t);
 }
-/** Below this the speech engine is mostly guessing (0 means it didn't say). */
+/** Below this the speech engine is mostly guessing (0 means it didn't say): far-off or muffled voices. */
 export const MIN_CONFIDENCE = 0.45;
 
-/**
- * Talking over Amicable only interrupts it when it's clearly a person, not its own voice coming
- * back through the speakers: at least three words that mostly aren't what it's saying.
- */
-export function isBargeIn(heard: string, spoken: string): boolean {
-  const words = heard.toLowerCase().match(/[a-z0-9']+/g) ?? [];
-  return words.length >= 3 && !isEcho(heard, spoken);
+/** True when the words heard are part of what Amicable itself is saying (its voice through the speakers). */
+export function isOwnVoice(heard: string, spoken: string): boolean {
+  const norm = (t: string) => ` ${t.toLowerCase().replace(/[^a-z0-9']+/g, " ").trim()} `;
+  const h = norm(heard);
+  return h.trim().length > 0 && norm(spoken).includes(h);
 }
 
 // ---------- a cleaner microphone ----------
@@ -328,6 +317,9 @@ export function cleanMic(on: boolean): void {
   if (micStream || micAsk) return;
   micAsk = navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS).then((s) => { micStream = s; return s; }).catch(() => null).finally(() => { micAsk = null; });
 }
+
+/** After Amicable stops talking the mic stays deaf this long, so the tail of its own voice isn't heard. */
+export const POST_SPEECH_MS = 450;
 
 /** Split a sentence that's too long for one speech request (at commas, then spaces). */
 export function chunks(sentence: string, max = 180): string[] {
@@ -410,7 +402,9 @@ export interface HandsFreeOptions {
  * of the reply is still on its way.
  */
 export type OnPiece = (text: string, kind: "say" | "filler") => void;
-export function useHandsFree(ask: (text: string, onPiece?: OnPiece) => Promise<string | null>, opts: HandsFreeOptions = {}) {
+/** Sends what was heard; `signal` aborts when a newer message replaces this one. */
+export type Ask = (text: string, onPiece?: OnPiece, signal?: AbortSignal) => Promise<string | null>;
+export function useHandsFree(ask: Ask, opts: HandsFreeOptions = {}) {
   const [phase, setPhaseState] = useState<TalkPhase>("idle");
   const [dozing, setDozingState] = useState(false);
   const [heard, setHeard] = useState("");
@@ -431,6 +425,10 @@ export function useHandsFree(ask: (text: string, onPiece?: OnPiece) => Promise<s
     /** Streaming: the turn's number (a barge-in or stop moves it on, so late pieces are dropped),
      *  whether the reply is still arriving, whether a piece is playing, and what's been spoken. */
     seq: 0, streaming: false, playing: false, streamed: "",
+    /** The mic is deaf until then (Amicable just stopped talking). */
+    quietUntil: 0,
+    /** The request in flight (one at a time), and the last thing sent, to drop repeated transcripts. */
+    inflight: null as AbortController | null, lastSent: { text: "", at: 0 },
   });
   /** Finish the turn's timing record and hand it over. */
   const timed = (patch: Partial<TurnTiming>) => {
@@ -449,7 +447,14 @@ export function useHandsFree(ask: (text: string, onPiece?: OnPiece) => Promise<s
   const silence = (keepTurn = false) => {
     const c = r.current;
     if (c.turn?.reply && !keepTurn) timed({ voice: "none" });
-    if (!keepTurn) { c.seq++; c.streaming = false; } // anything still streaming in for this turn is dropped
+    if (!keepTurn) {
+      // Anything still streaming in for this turn is dropped, and its request cancelled.
+      c.seq++;
+      c.streaming = false;
+      c.inflight?.abort();
+      c.inflight = null;
+    }
+    if (c.playing || c.audio || c.utter) c.quietUntil = Date.now() + POST_SPEECH_MS;
     c.speakId++;
     c.queue = [];
     c.utter = null;
@@ -506,6 +511,8 @@ export function useHandsFree(ask: (text: string, onPiece?: OnPiece) => Promise<s
     const next = c.queue.shift();
     if (!c.active) { c.playing = false; return; }
     if (!next) {
+      // Done talking: the mic stays deaf a moment longer so the end of its own voice isn't heard.
+      if (c.playing) c.quietUntil = Date.now() + POST_SPEECH_MS;
       c.utter = null;
       c.playing = false;
       setSaying("");
@@ -626,11 +633,19 @@ export function useHandsFree(ask: (text: string, onPiece?: OnPiece) => Promise<s
     c.base = c.len;
     c.wakeIdx = -1;
     c.text = "";
+    // The same words again straight away: a repeated transcript, not a new request.
+    const norm = text.toLowerCase().replace(/[^a-z0-9']+/g, " ").trim();
+    if (norm && norm === c.lastSent.text && (c.inflight || Date.now() - c.lastSent.at < 2500)) return;
+    c.lastSent = { text: norm, at: Date.now() };
     setHeard(text);
     if (STOP_PHRASE.test(text)) {
       stop();
       return;
     }
+    // One request at a time: this one replaces (cancels) anything still being said or fetched.
+    silence();
+    const ctl = new AbortController();
+    c.inflight = ctl;
     setPhase("thinking");
     const sent = Date.now();
     const turn: TurnTiming = { text, speechEnd: c.heardAt || sent, sent, firstText: 0, reply: 0, firstByte: 0, playing: 0, voice: "none" };
@@ -647,11 +662,13 @@ export function useHandsFree(ask: (text: string, onPiece?: OnPiece) => Promise<s
     };
     let answer: string | null;
     try {
-      answer = await askRef.current(text, onPiece);
+      answer = await askRef.current(text, onPiece, ctl.signal);
     } catch (e) {
+      if (ctl.signal.aborted) return;
       answer = e instanceof Error && e.message ? e.message : "Sorry, I lost that one. Could you say it again?";
     }
-    if (seq !== c.seq) return; // they talked over it (or stopped it) while it was coming in
+    if (c.inflight === ctl) c.inflight = null;
+    if (seq !== c.seq || ctl.signal.aborted) return; // replaced (or stopped) while it was coming in
     c.streaming = false;
     turn.reply = Date.now();
     if (!c.active) { timed({ voice: "none" }); return; }
@@ -672,15 +689,22 @@ export function useHandsFree(ask: (text: string, onPiece?: OnPiece) => Promise<s
   const collect = (results: ArrayLike<SpeechRecognitionResultLike>) => {
     const c = r.current;
     let text = "";
+    let prevFinal = "";
     for (let i = Math.min(c.base, results.length); i < results.length; i++) {
       const conf = results[i][0].confidence ?? 0;
       if (results[i].isFinal && conf > 0 && conf < MIN_CONFIDENCE) continue; // a mumble the engine guessed at
       let tr = results[i][0].transcript;
+      if (results[i].isFinal) {
+        // Some engines send the same finished sentence twice: keep one.
+        const norm = tr.toLowerCase().replace(/[^a-z0-9']+/g, " ").trim();
+        if (norm && norm === prevFinal) continue;
+        prevFinal = norm;
+      }
       if (i === c.wakeIdx) {
         const m = tr.match(WAKE_WORD);
         tr = m ? tr.slice((m.index ?? 0) + m[0].length) : tr;
       }
-      text += tr;
+      text += text && tr && !/^\s/.test(tr) ? ` ${tr}` : tr;
     }
     return text.trim();
   };
@@ -751,19 +775,16 @@ export function useHandsFree(ask: (text: string, onPiece?: OnPiece) => Promise<s
       }
       const text = collect(e.results);
       if (!text) return;
-      if (c.phase === "thinking") {
-        if (STOP_PHRASE.test(text)) stop();
+      const now = Date.now();
+      const muted = c.phase === "speaking" || c.playing || now < c.quietUntil;
+      if (muted || c.phase === "thinking") {
+        // The mic is off while Amicable talks (and just after), and nothing new is taken while it
+        // thinks. Only a clear "stop" (not its own words) gets through.
+        if (STOP_PHRASE.test(text) && !isOwnVoice(text, c.reply)) { stop(); return; }
+        if (muted) c.base = e.results.length; // whatever was heard meanwhile is dropped: mostly its own voice
         return;
       }
-      if (c.phase === "speaking") {
-        if (STOP_PHRASE.test(text)) { stop(); return; }
-        // Not listening while it talks: only a clear interruption (or its name) stops it.
-        if (!WAKE_WORD.test(text) && !isBargeIn(text, c.reply)) return;
-        // Barge-in: they started talking, so stop and listen.
-        silence();
-        setPhase("listening");
-      }
-      if (text !== c.text) c.heardAt = Date.now();
+      if (text !== c.text) c.heardAt = now;
       c.text = text;
       setHeard(text);
       armSilence();
@@ -838,7 +859,19 @@ export function useHandsFree(ask: (text: string, onPiece?: OnPiece) => Promise<s
     setPhase("thinking");
     const sent = Date.now();
     c.turn = { text, speechEnd: 0, sent, firstText: 0, reply: 0, firstByte: 0, playing: 0, voice: "none" };
-    const answer = await askRef.current(text).catch((e) => (e instanceof Error ? e.message : "Something went wrong."));
+    // One request at a time: a newer message replaces one still on its way.
+    c.inflight?.abort();
+    const ctl = new AbortController();
+    c.inflight = ctl;
+    let answer: string | null;
+    try {
+      answer = await askRef.current(text, undefined, ctl.signal);
+    } catch (e) {
+      if (ctl.signal.aborted) return;
+      answer = e instanceof Error ? e.message : "Something went wrong.";
+    }
+    if (ctl.signal.aborted) return;
+    if (c.inflight === ctl) c.inflight = null;
     timed({ reply: Date.now(), voice: "none" });
     setReply(answer ?? "");
     setPhase("idle");

@@ -1,7 +1,7 @@
 // The wake word and the clean-mic rules: only "Hey Amicable" (and close variants) wakes it;
-// stray words and mumbles are ignored; while it talks, only a clear interruption stops it.
+// stray words and mumbles are ignored; the mic is deaf while it talks.
 import { describe, expect, it } from "vitest";
-import { WAKE_WORD, isBargeIn, tooShort, MIC_CONSTRAINTS } from "../src/voice";
+import { WAKE_WORD, tooShort, MIC_CONSTRAINTS, POST_SPEECH_MS, MIN_CONFIDENCE } from "../src/voice";
 import { MULTI_STEP } from "../server/ai/assistant";
 
 describe("wake word", () => {
@@ -28,11 +28,10 @@ describe("clean mic", () => {
     for (const w of ["yes", "No.", "stop", "okay", "12"]) expect(tooShort(w), w).toBe(false);
     expect(tooShort("show kitchen")).toBe(false);
   });
-  it("while it speaks, its own voice coming back is not an interruption; a person clearly talking is", () => {
-    const spoken = "You've got three orders in the kitchen and the next one's ready in ten minutes.";
-    expect(isBargeIn("three orders in the kitchen", spoken)).toBe(false);
-    expect(isBargeIn("wait", spoken)).toBe(false);
-    expect(isBargeIn("hold on cancel order twelve", spoken)).toBe(true);
+  it("stays deaf for a moment after it stops talking, and needs a confident transcript", () => {
+    expect(POST_SPEECH_MS).toBeGreaterThanOrEqual(300);
+    expect(POST_SPEECH_MS).toBeLessThanOrEqual(500);
+    expect(MIN_CONFIDENCE).toBe(0.45);
   });
 });
 

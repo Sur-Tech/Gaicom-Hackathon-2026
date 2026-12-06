@@ -494,11 +494,39 @@ var AIUnavailableError = class extends Error {
   }
 };
 var AIRequestError = class extends Error {
-  status = 502;
-  constructor(message = "The AI service didn't respond properly. Please try again in a moment.") {
+  constructor(message = "The AI service didn't respond properly. Please try again in a moment.", status = 502) {
     super(message);
+    this.status = status;
+  }
+  status;
+};
+var AIRateLimitError = class extends AIRequestError {
+  constructor() {
+    super("The AI service is rate-limited for a few seconds. Please try again shortly.", 429);
   }
 };
+var AITimeoutError = class extends AIRequestError {
+  constructor() {
+    super("The AI took too long to answer. Please try again.", 504);
+  }
+};
+var AIAbortedError = class extends Error {
+  status = 499;
+  constructor() {
+    super("Cancelled: a newer message replaced this one.");
+  }
+};
+function callBudget(req, fallbackMs, now = Date.now()) {
+  const cap = req.timeoutMs ?? fallbackMs;
+  return req.deadline ? Math.max(0, Math.min(cap, req.deadline - now)) : cap;
+}
+function outOfTime(req, now = Date.now()) {
+  return !!req.signal?.aborted || !!req.deadline && req.deadline - now < 1500;
+}
+function callSignal(req, fallbackMs) {
+  const t = AbortSignal.timeout(Math.max(1, callBudget(req, fallbackMs)));
+  return req.signal ? AbortSignal.any([t, req.signal]) : t;
+}
 var GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 var DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
 var DEFAULT_GROQ_VISION_MODEL = "qwen/qwen3.8-27b";
@@ -610,7 +638,7 @@ var GroqClient = class {
       return await this.call(first, req);
     } catch (err) {
       const retryable = !(err instanceof GroqHTTPError) || err.code === "tool_use_failed" || err.status === 429 || err.status >= 500;
-      if (!retryable) throw err;
+      if (!retryable || outOfTime(req)) throw err;
       const second = hasImage ? first : first === this.model ? this.visionModel : this.model;
       console.warn(`[ai] ${first} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); retrying on ${second}`);
       return await this.call(second, req);
@@ -627,7 +655,7 @@ var GroqClient = class {
       return await streamCall(this.streamConfig(), first, req, tell);
     } catch (err) {
       const retryable = !said && (!(err instanceof GroqHTTPError) || err.code === "tool_use_failed" || err.status === 429 || err.status >= 500);
-      if (!retryable) throw err;
+      if (!retryable || outOfTime(req)) throw err;
       const second = first === this.model ? this.visionModel : this.model;
       console.warn(`[ai] ${first} stream failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); retrying on ${second}`);
       return await streamCall(this.streamConfig(), second, req, onText);
@@ -656,7 +684,7 @@ var GroqClient = class {
       method: "POST",
       headers: { Authorization: `Bearer ${this.apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(this.timeoutMs)
+      signal: callSignal(req, this.timeoutMs)
     });
     const raw = await res.json().catch(() => null);
     const json = Array.isArray(raw) ? raw[0] ?? null : raw;
@@ -705,7 +733,7 @@ async function streamCall(client, model, req, onText) {
     method: "POST",
     headers: { Authorization: `Bearer ${client.apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(client.timeoutMs)
+    signal: callSignal(req, client.timeoutMs)
   });
   if (!res.ok || !res.body) {
     const raw = await res.json().catch(() => null);
@@ -810,7 +838,7 @@ var GeminiClient = class extends GroqClient {
         return await streamCall(this.streamConfig(), m, req, tell);
       } catch (err) {
         last = err;
-        if (!this.failed(m, err) || said) throw err;
+        if (!this.nextAfter(m, err, req) || said || outOfTime(req)) throw err;
         console.warn(`[ai] ${m} stream failed (${err instanceof Error ? err.message.slice(0, 120) : String(err)}); trying the next Gemini model`);
       }
     }
@@ -822,6 +850,15 @@ var GeminiClient = class extends GroqClient {
     const models = [.../* @__PURE__ */ new Set([...req.speed === "fast" ? [this.fast] : [], this.model, this.visionModel, ...this.extraModels])];
     const ready = models.filter((m) => (this.coolUntil.get(m) ?? 0) <= now);
     return (ready.length ? ready : models).slice(0, 3);
+  }
+  /**
+   * After a failure, try the next model? Yes for rate limits, outages and bad tool calls; and for
+   * anything at all when the quick model failed (a model name or setting it rejects must never
+   * take voice down: the main model answers instead).
+   */
+  nextAfter(m, err, req) {
+    const retry = this.failed(m, err);
+    return retry || req.speed === "fast" && m === this.fast && !req.signal?.aborted;
   }
   /** Note a failure (rate limits cool the model down); true if the next model should be tried. */
   failed(m, err) {
@@ -849,7 +886,8 @@ var GeminiClient = class extends GroqClient {
           const wait = Number(/retry in ([\d.]+)s/i.exec(err instanceof Error ? err.message : "")?.[1]) || 3600;
           this.coolUntil.set(m, Date.now() + wait * 1e3);
         }
-        if (!retryable) throw err;
+        const quickFailed = req.speed === "fast" && m === this.fast && !req.signal?.aborted;
+        if (!retryable && !quickFailed || outOfTime(req)) throw err;
         console.warn(`[ai] ${m} failed (${err instanceof Error ? err.message.slice(0, 120) : String(err)}); trying the next Gemini model`);
       }
     }
@@ -868,6 +906,7 @@ var FallbackClient = class {
     try {
       return await this.primary.create(req);
     } catch (err) {
+      if (outOfTime(req)) throw err;
       console.warn(`[ai] ${this.primary.name ?? "main AI"} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); using ${this.backup.name ?? "the backup"}`);
       return await this.backup.create({ ...req, messages: toolsAsText(req.messages) });
     }
@@ -885,7 +924,7 @@ var FallbackClient = class {
         return r;
       });
     } catch (err) {
-      if (said) throw err;
+      if (said || outOfTime(req)) throw err;
       console.warn(`[ai] ${this.primary.name ?? "main AI"} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); using ${this.backup.name ?? "the backup"}`);
       const backupReq = { ...req, messages: toolsAsText(req.messages) };
       return this.backup.stream ? await this.backup.stream(backupReq, onText) : await this.backup.create(backupReq).then((r) => {
@@ -961,7 +1000,10 @@ var AI = class {
         ...params.tools ? { tools: params.tools } : {},
         ...params.toolChoice ? { tool_choice: params.toolChoice } : {},
         effort: params.effort ?? "low",
-        ...params.speed ? { speed: params.speed } : {}
+        ...params.speed ? { speed: params.speed } : {},
+        ...params.timeoutMs ? { timeoutMs: params.timeoutMs } : {},
+        ...params.deadline ? { deadline: params.deadline } : {},
+        ...params.signal ? { signal: params.signal } : {}
       };
       const onText = params.onText;
       response = onText && this.client.stream ? await this.client.stream(req, onText) : await this.client.create(req);
@@ -970,7 +1012,10 @@ var AI = class {
         if (t) onText(t);
       }
     } catch (err) {
+      if (params.signal?.aborted) throw new AIAbortedError();
       console.error(`[ai] ${feature} failed after ${Date.now() - started} ms:`, err instanceof Error ? err.message : err);
+      if (err instanceof GroqHTTPError && err.status === 429) throw new AIRateLimitError();
+      if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) throw new AITimeoutError();
       throw new AIRequestError();
     }
     console.info(`[ai] ${feature}: ${response.stop_reason} in ${Date.now() - started} ms`);

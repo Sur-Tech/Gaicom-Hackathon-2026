@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Ear, EarOff, Mic, Paperclip, Send, Square, Upload, X } from "lucide-react";
-import { ApiError, api, streamLines, upload } from "../api";
+import { ApiError, api, markFresh, streamLines, upload } from "../api";
 import { useBiz, useSession } from "../session";
 import { DEFAULT_RATE, canPlaySound, englishVoices, pickVoice, setVoicePrefs, speakable, ttsAvailable, useHandsFree, voicePrefs, SpeechRecognitionImpl, type OnPiece, type TalkPhase, type TurnTiming } from "../voice";
 import "../styles/memory.css";
@@ -115,6 +115,8 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
   const sid = useRef<string | null>(sessionStorage.getItem(key));
   const where = useRef(loc.pathname);
   where.current = loc.pathname;
+  const whereQuery = useRef(loc.search);
+  whereQuery.current = loc.search;
   const [debug] = useState(debugOn);
   const serverTiming = useRef<ServerTiming | null>(null);
   const [timing, setTiming] = useState<{ client: TurnTiming; server: ServerTiming | null } | null>(null);
@@ -166,37 +168,68 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
     try { sessionStorage.setItem(`${key}.carry`, c); } catch { /* storage full: the in-memory copy still works */ }
   };
 
-  const ask = async (text: string, onPiece?: OnPiece) => {
+  /** When a failure was last said out loud, so the same apology is never said twice in a row. */
+  const lastSorry = useRef(0);
+  const ask = async (text: string, onPiece?: OnPiece, signal?: AbortSignal): Promise<string | null> => {
     let r: Reply | null = null;
     const started = Date.now();
-    try {
+    let spoke = false;
+    const once = async () => {
       // Streamed: each sentence is spoken as soon as it's written; "done" carries the whole reply.
       await streamLines<StreamEvent>(b("/assistant/stream"), { sessionId: sid.current, text, mode: "voice", carry: carry.current, personal: loadPersonal(business.id) }, (ev) => {
-        if (ev.type === "say" || ev.type === "filler") onPiece?.(ev.text, ev.type);
+        if (ev.type === "say" || ev.type === "filler") { spoke = true; onPiece?.(ev.text, ev.type); }
         else if (ev.type === "done") r = ev;
         else if (ev.type === "error") throw new ApiError(ev.status, ev.message);
-      });
+      }, signal);
       if (!r) throw new ApiError(0, "The connection dropped. Please try again.");
-      r = r as Reply;
+    };
+    try {
+      try {
+        await once();
+      } catch (e) {
+        // A dropped connection or a timeout before anything was said: try once more, quietly.
+        // (Not after an AI error: the server already tried every model, and a retry only uses up more quota.)
+        const status = e instanceof ApiError ? e.status : -1;
+        if (signal?.aborted || spoke || ![0, 504].includes(status) || Date.now() - started > 12_000) throw e;
+        await once();
+      }
+      r = r as unknown as Reply;
       serverTiming.current = r.timing ?? null;
       keepPersonal(business.id, r.personal);
       // A long task finished while the owner looked elsewhere: tell them.
       if (Date.now() - started > 8000 && document.hidden) notify("amicable", "Amicable is done", r.reply.split("```")[0].slice(0, 140));
     } catch (e) {
-      const m = e instanceof Error ? e.message : "";
-      // The free AI tier allows only so many words a minute; say so kindly instead of reading an error.
-      if (/respond properly|too many|try again/i.test(m)) return "I'm a little swamped right now. Give me about twenty seconds, then say that again.";
-      if (/still working/i.test(m)) return null;
+      if (signal?.aborted) return null; // replaced by a newer message: nothing to say
+      const status = e instanceof ApiError ? e.status : -1;
+      if (status === 409 || status === 499) return null; // replaced by (or still finishing) another message
+      if (status === 429 || status === 0 || status >= 500) {
+        // Say it once; if it happens again right away, show it instead of repeating it out loud.
+        const line = status === 429 ? "I'm getting a lot of requests at once. Give me a few seconds and ask again." : "Sorry, I lost that one. Could you say it again?";
+        if (Date.now() - lastSorry.current < 30_000) {
+          talkRef.current?.setError(e instanceof Error ? e.message : line);
+          return null;
+        }
+        lastSorry.current = Date.now();
+        return line;
+      }
       throw e;
     }
+    lastSorry.current = 0;
     keep(r.sessionId, r.carry);
+    // Amicable changed something: the pages that show it read the newest data for a few seconds.
+    if (r.actions?.some((a) => a.kind !== "navigate")) markFresh();
     for (const a of r.actions ?? []) {
       if (a.kind === "navigate" && a.link) {
         nav(a.link);
         continue;
       }
       toast(a.label, a.undo);
-      if (a.kind === "menu" || a.kind === "order") {
+      if (a.kind === "appointment" && a.link) {
+        // Show the booking: open Appointments on its week (or refresh it if that's already on screen).
+        const [path, query = ""] = a.link.split("?");
+        if (where.current !== path || whereQuery.current !== (query ? `?${query}` : "")) nav(a.link);
+        onChanged();
+      } else if (a.kind === "menu" || a.kind === "order") {
         // Show the change: go to the page it happened on, or refresh it if we're already there.
         const path = a.link?.split("?")[0];
         if (path && where.current !== path) nav(a.link!);
@@ -207,6 +240,7 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
     return r.reply;
   };
   const natural = !!status && status.provider !== "browser";
+  const talkRef = useRef<{ setError: (m: string | null) => void } | null>(null);
   const talk = useHandsFree(ask, {
     fetchAudio: natural ? (text, around) => fetchVoice(b("/tts"), text, around) : undefined,
     wake,
@@ -214,6 +248,7 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
     ackLine: () => ACKS[Math.floor(Math.random() * ACKS.length)],
     onTiming,
   });
+  talkRef.current = talk;
   // Panel opened: have the server look up the usual first questions' facts now (at most once a minute).
   const warmed = useRef(0);
   useEffect(() => {
@@ -235,11 +270,23 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
     return () => { window.removeEventListener("pointerdown", ok); window.removeEventListener("keydown", ok); };
   }, [soundOk]);
 
-  const greet = async () => {
-    const r = await api<Reply>(b("/assistant/greeting"), { body: { sessionId: sid.current, carry: carry.current, personal: loadPersonal(business.id) } });
-    keep(r.sessionId, r.carry);
-    keepPersonal(business.id, r.personal);
-    return r.reply;
+  // The spoken hello: once per conversation (this tab's session), however often the panel opens.
+  const greetedKey = `${key}.greeted`;
+  const greeting = useRef<Promise<string | null> | null>(null);
+  const greet = (): Promise<string | null> => {
+    if (sessionStorage.getItem(greetedKey) === "1") return Promise.resolve(null);
+    greeting.current ??= (async () => {
+      try {
+        const r = await api<Reply & { already?: boolean }>(b("/assistant/greeting"), { body: { sessionId: sid.current, carry: carry.current, personal: loadPersonal(business.id) } });
+        keep(r.sessionId, r.carry);
+        keepPersonal(business.id, r.personal);
+        sessionStorage.setItem(greetedKey, "1");
+        return r.already ? null : r.reply || null;
+      } finally {
+        greeting.current = null;
+      }
+    })();
+    return greeting.current;
   };
 
   const begin = () => {
@@ -360,7 +407,7 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
             live ? (
               <button className="amv-big stop" onClick={talk.stop}><Square size={14} /> Stop talking</button>
             ) : (
-              <button className="amv-big" onClick={() => void talk.start(talk.reply ? undefined : greet)}><Mic size={15} /> Talk to Amicable</button>
+              <button className="amv-big" onClick={() => void talk.start(greet)}><Mic size={15} /> Talk to Amicable</button>
             )
           )}
         </section>
@@ -512,7 +559,7 @@ export function VoiceSettings() {
         </label>
       )}
       {wake && <p className="amv-set-note">While it's on, the browser listens only for “Hey Amicable” (its speech service hears the audio) and ignores everything else. Turn it off when you don't need it.</p>}
-      <p className="amv-set-note"><b>Microphone:</b> Amicable asks the browser for echo cancellation, noise suppression and automatic volume, stops listening while it talks (unless you clearly talk over it), and ignores very short or unclear snippets. That cuts background noise and echo a lot, but it can't fully pick out one person's voice in a loud room, so speak toward the mic when it's busy.</p>
+      <p className="amv-set-note"><b>Microphone:</b> Amicable asks the browser for echo cancellation, noise suppression and automatic volume. It doesn't listen while it talks (or for half a second after), except for “stop”, and it ignores very short or unclear snippets. It can't pick out one person's voice in a loud room, so speak toward the mic when it's busy.</p>
 
       {status?.provider === "browser" && ttsAvailable && (
         <label>

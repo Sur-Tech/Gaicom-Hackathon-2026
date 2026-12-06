@@ -7,6 +7,7 @@ import {
   Store, Sun, Trash2, TrendingUp, Upload, Users, UtensilsCrossed, Wallet, Workflow, Wrench, X, ArrowLeft, ArrowRight, ChevronLeft, MapPin, Pencil, PhoneCall, Printer, User, UserMinus, Mic, MicOff, Volume2, VolumeX, Square, Cloud, CloudSun, CloudFog, CloudDrizzle, CloudRain, CloudSnow, CloudLightning, Lightbulb, BellRing, Undo2, type LucideIcon,
 } from "lucide-react";
 import { useDialog } from "./useDialog";
+import { freshHeaders } from "../api";
 
 const ICONS: Record<string, LucideIcon> = {
   AlertTriangle, ArrowDown, ArrowUp, BarChart3, Bell, Bot, Briefcase, Building2, CalendarDays, Car, Check, CheckSquare, ChefHat, ChevronRight,
@@ -136,7 +137,7 @@ export function useLoad<T>(url: string | null): { data: T | null; error: string 
     if (!url) return;
     let alive = true;
     setLoading(true);
-    fetch(url, { credentials: "same-origin" })
+    fetch(url, { credentials: "same-origin", headers: freshHeaders() })
       .then(async (r) => {
         const body = await r.json().catch(() => null);
         if (!r.ok) throw new Error(body?.error ?? `Request failed (${r.status})`);
