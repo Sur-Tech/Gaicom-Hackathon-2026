@@ -77,7 +77,7 @@ const pizza = asOf(realNow - (DAYS + 2) * 86_400_000, () =>
 const P = pizza.id;
 asOf(realNow - (DAYS + 2) * 86_400_000, () => {
   setSetting(db, P, "menu", { ...PIZZA_STARTER_MENU, restaurant: pizza.name });
-  s.platform.chooseTools(P, [...recommendedTools(["restaurant"]), "tasks", "documents", "email_assistant", "daily_briefing", "expenses", "inbox"], alex.name);
+  s.platform.chooseTools(P, [...recommendedTools(["restaurant"]), "tasks", "documents", "email_assistant", "daily_briefing", "expenses", "inbox", "appointments", "invoices"], alex.name);
   s.platform.configureTool(P, "ai_receptionist", {
     greeting: "Thanks for calling Amicable! Are you calling to place a pickup order?",
     faq: "We're pickup only — no delivery. Pay at pickup with cash or card.\nGluten-free crust is available in small only and is prepared in a shared kitchen.\nLarge parties or catering: take a message for the manager.\nParking: free lot behind the building.",
