@@ -4678,6 +4678,7 @@ var Mailer = class _Mailer {
 };
 
 // server/caller.ts
+import crypto11 from "node:crypto";
 var Caller = class _Caller {
   constructor(cfg, fetchFn = fetch, publicUrl = null) {
     this.cfg = cfg;
@@ -4721,13 +4722,36 @@ var Caller = class _Caller {
     if (digits.length === 11 && digits.startsWith("1")) return `+${digits}`;
     return null;
   }
-  static twiml(message) {
-    const esc = message.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-    return `<Response><Say voice="Polly.Joanna">${esc}</Say><Pause length="1"/><Say voice="Polly.Joanna">${esc}</Say></Response>`;
+  /**
+   * The call's script: the message twice. With audioUrl, Amicable's own voice is played (the
+   * audio Twilio fetches from us); otherwise Twilio's built-in voice reads it.
+   */
+  static twiml(message, audioUrl = null) {
+    const esc = (x) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const once = audioUrl ? `<Play>${esc(audioUrl)}</Play>` : `<Say voice="Polly.Joanna">${esc(message)}</Say>`;
+    return `<Response>${once}<Pause length="1"/>${once}</Response>`;
   }
-  async call(to, message, statusCallback = null) {
+  /** A signature for a call's message, so only links we made can make speech (it costs money). */
+  sign(text) {
+    if (!this.cfg) return null;
+    return crypto11.createHmac("sha256", `amicable-call|${this.cfg.token}`).update(text).digest("base64url").slice(0, 32);
+  }
+  /** Where Twilio fetches the spoken message in Amicable's voice (null without a public address). */
+  audioUrl(bid, message) {
+    const sig = this.sign(message);
+    if (!this.publicUrl || !sig) return null;
+    return `${this.publicUrl}/api/b/${bid}/hooks/twilio/say?m=${Buffer.from(message, "utf8").toString("base64url")}&s=${sig}`;
+  }
+  /** The message in a signed audio link, or null if the link wasn't made by us. */
+  checkAudio(m, sig) {
+    const text = Buffer.from(String(m ?? ""), "base64url").toString("utf8");
+    const want = this.sign(text);
+    if (!text || !want || !sig || want.length !== sig.length) return null;
+    return crypto11.timingSafeEqual(Buffer.from(want), Buffer.from(sig)) ? text : null;
+  }
+  async call(to, message, statusCallback = null, audioUrl = null) {
     if (!this.cfg) throw new Error("Calling isn't connected.");
-    const body = new URLSearchParams({ To: to, From: this.cfg.from, Twiml: _Caller.twiml(message) });
+    const body = new URLSearchParams({ To: to, From: this.cfg.from, Twiml: _Caller.twiml(message, audioUrl) });
     if (statusCallback) {
       body.set("StatusCallback", statusCallback);
       body.set("StatusCallbackMethod", "POST");

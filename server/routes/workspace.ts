@@ -348,6 +348,17 @@ export function workspaceRoutes(app: FastifyInstance, s: Services) {
     return reply.status(204).send();
   });
 
+  // Twilio fetches a call's message here, spoken in Amicable's voice. Only links Amicable made
+  // work (signed with the Twilio token), so nobody else can make it speak.
+  app.get<P<{}> & { Querystring: { m?: string; s?: string } }>("/api/b/:bid/hooks/twilio/say", async (req, reply) => {
+    const text = s.caller.checkAudio(req.query.m ?? "", req.query.s ?? "");
+    if (!text) return reply.status(403).send({ error: "Bad link." });
+    const bid = (req.params as { bid: string }).bid;
+    const out = await s.voice.speak(bid, text).catch(() => null);
+    if (!out) return reply.status(503).send({ error: "The voice isn't available." });
+    return reply.header("Content-Type", out.type).header("Cache-Control", "public, max-age=3600").send(out.audio);
+  });
+
   // ---------- AI writing tools ----------
 
   app.post("/api/b/:bid/write/marketing", async (req) => {

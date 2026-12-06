@@ -1,7 +1,9 @@
 // Outbound phone calls through Twilio (optional). Needs TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN
 // and TWILIO_FROM_NUMBER (or TWILIO_PHONE_NUMBER). The call speaks one short message with
-// inline TwiML: no two-way conversation. When the app knows its public address (PUBLIC_URL, or
+// inline TwiML, in Amicable's own voice when the app's public address is known (Twilio fetches
+// the audio from /hooks/twilio/say), else Twilio's voice: no two-way conversation. When the app knows its public address (PUBLIC_URL, or
 // Vercel's production URL), Twilio reports the call's progress back to it (see outbound.ts).
+import crypto from "node:crypto";
 import { validTwilioSignature } from "./outbound";
 
 export class Caller {
@@ -51,14 +53,40 @@ export class Caller {
     return null;
   }
 
-  static twiml(message: string): string {
-    const esc = message.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-    return `<Response><Say voice="Polly.Joanna">${esc}</Say><Pause length="1"/><Say voice="Polly.Joanna">${esc}</Say></Response>`;
+  /**
+   * The call's script: the message twice. With audioUrl, Amicable's own voice is played (the
+   * audio Twilio fetches from us); otherwise Twilio's built-in voice reads it.
+   */
+  static twiml(message: string, audioUrl: string | null = null): string {
+    const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const once = audioUrl ? `<Play>${esc(audioUrl)}</Play>` : `<Say voice="Polly.Joanna">${esc(message)}</Say>`;
+    return `<Response>${once}<Pause length="1"/>${once}</Response>`;
   }
 
-  async call(to: string, message: string, statusCallback: string | null = null): Promise<{ sid: string; status: string }> {
+  /** A signature for a call's message, so only links we made can make speech (it costs money). */
+  sign(text: string): string | null {
+    if (!this.cfg) return null;
+    return crypto.createHmac("sha256", `amicable-call|${this.cfg.token}`).update(text).digest("base64url").slice(0, 32);
+  }
+
+  /** Where Twilio fetches the spoken message in Amicable's voice (null without a public address). */
+  audioUrl(bid: string, message: string): string | null {
+    const sig = this.sign(message);
+    if (!this.publicUrl || !sig) return null;
+    return `${this.publicUrl}/api/b/${bid}/hooks/twilio/say?m=${Buffer.from(message, "utf8").toString("base64url")}&s=${sig}`;
+  }
+
+  /** The message in a signed audio link, or null if the link wasn't made by us. */
+  checkAudio(m: string, sig: string): string | null {
+    const text = Buffer.from(String(m ?? ""), "base64url").toString("utf8");
+    const want = this.sign(text);
+    if (!text || !want || !sig || want.length !== sig.length) return null;
+    return crypto.timingSafeEqual(Buffer.from(want), Buffer.from(sig)) ? text : null;
+  }
+
+  async call(to: string, message: string, statusCallback: string | null = null, audioUrl: string | null = null): Promise<{ sid: string; status: string }> {
     if (!this.cfg) throw new Error("Calling isn't connected.");
-    const body = new URLSearchParams({ To: to, From: this.cfg.from, Twiml: Caller.twiml(message) });
+    const body = new URLSearchParams({ To: to, From: this.cfg.from, Twiml: Caller.twiml(message, audioUrl) });
     if (statusCallback) {
       body.set("StatusCallback", statusCallback);
       body.set("StatusCallbackMethod", "POST");

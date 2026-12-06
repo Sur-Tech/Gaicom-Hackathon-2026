@@ -15,6 +15,7 @@ import { formatCents, priceCart, type CartLineInput } from "../../shared/pricing
 import { SIZES } from "../../shared/menu";
 import { formatClock, formatDateTime, localDate, startOfLocalDay, zonedToEpoch } from "../../shared/time";
 import { describeDays, parseClock, parseDays } from "../restaurant/standing";
+import { MAX_TTS_CHARS } from "./tts";
 import { buildDashboard, buildInsights, briefingFacts, insightFacts } from "../insights";
 import { getSetting, setSetting } from "../db";
 import type { Menu } from "../../shared/menu";
@@ -1113,7 +1114,11 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         let call: { sid: string; status: string };
         const statusUrl = this.s.caller.publicUrl ? `${this.s.caller.publicUrl}/api/b/${bid}/hooks/twilio/call-status` : null;
         try {
-          call = await this.s.caller.call(number, message, statusUrl);
+          // Amicable's own voice on the call: make the speech first (it's cached for Twilio's fetch);
+          // if it can't be made, Twilio's built-in voice reads the message instead.
+          let audioUrl = message.length <= MAX_TTS_CHARS ? this.s.caller.audioUrl(bid, message) : null;
+          if (audioUrl && !(await this.s.voice.speak(bid, message).catch(() => null))) audioUrl = null;
+          call = await this.s.caller.call(number, message, statusUrl, audioUrl);
         } catch (err) {
           console.warn("[call] failed:", err instanceof Error ? err.message : err);
           this.s.platform.logActivity(bid, actor, "call", `Call to ${who ?? spoken} failed`, "/app");

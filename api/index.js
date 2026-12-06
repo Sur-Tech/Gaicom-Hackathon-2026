@@ -1,6 +1,6 @@
 // server/vercel.ts
 import fs5 from "node:fs";
-import crypto15 from "node:crypto";
+import crypto16 from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 
 // server/db.ts
@@ -4875,6 +4875,7 @@ var Mailer = class _Mailer {
 };
 
 // server/caller.ts
+import crypto11 from "node:crypto";
 var Caller = class _Caller {
   constructor(cfg, fetchFn = fetch, publicUrl = null) {
     this.cfg = cfg;
@@ -4918,13 +4919,36 @@ var Caller = class _Caller {
     if (digits.length === 11 && digits.startsWith("1")) return `+${digits}`;
     return null;
   }
-  static twiml(message) {
-    const esc = message.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-    return `<Response><Say voice="Polly.Joanna">${esc}</Say><Pause length="1"/><Say voice="Polly.Joanna">${esc}</Say></Response>`;
+  /**
+   * The call's script: the message twice. With audioUrl, Amicable's own voice is played (the
+   * audio Twilio fetches from us); otherwise Twilio's built-in voice reads it.
+   */
+  static twiml(message, audioUrl = null) {
+    const esc = (x) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const once = audioUrl ? `<Play>${esc(audioUrl)}</Play>` : `<Say voice="Polly.Joanna">${esc(message)}</Say>`;
+    return `<Response>${once}<Pause length="1"/>${once}</Response>`;
   }
-  async call(to, message, statusCallback = null) {
+  /** A signature for a call's message, so only links we made can make speech (it costs money). */
+  sign(text) {
+    if (!this.cfg) return null;
+    return crypto11.createHmac("sha256", `amicable-call|${this.cfg.token}`).update(text).digest("base64url").slice(0, 32);
+  }
+  /** Where Twilio fetches the spoken message in Amicable's voice (null without a public address). */
+  audioUrl(bid, message) {
+    const sig = this.sign(message);
+    if (!this.publicUrl || !sig) return null;
+    return `${this.publicUrl}/api/b/${bid}/hooks/twilio/say?m=${Buffer.from(message, "utf8").toString("base64url")}&s=${sig}`;
+  }
+  /** The message in a signed audio link, or null if the link wasn't made by us. */
+  checkAudio(m, sig) {
+    const text = Buffer.from(String(m ?? ""), "base64url").toString("utf8");
+    const want = this.sign(text);
+    if (!text || !want || !sig || want.length !== sig.length) return null;
+    return crypto11.timingSafeEqual(Buffer.from(want), Buffer.from(sig)) ? text : null;
+  }
+  async call(to, message, statusCallback = null, audioUrl = null) {
     if (!this.cfg) throw new Error("Calling isn't connected.");
-    const body = new URLSearchParams({ To: to, From: this.cfg.from, Twiml: _Caller.twiml(message) });
+    const body = new URLSearchParams({ To: to, From: this.cfg.from, Twiml: _Caller.twiml(message, audioUrl) });
     if (statusCallback) {
       body.set("StatusCallback", statusCallback);
       body.set("StatusCallbackMethod", "POST");
@@ -5259,7 +5283,7 @@ import cookie from "@fastify/cookie";
 import multipart from "@fastify/multipart";
 
 // server/ai/customerAgent.ts
-import crypto11 from "node:crypto";
+import crypto12 from "node:crypto";
 
 // server/security.ts
 var RateLimiter = class {
@@ -5551,7 +5575,7 @@ ${caps.faq.trim()}`);
     const ws = this.s.workspace(bid);
     const conversationId = ws.startConversation(channel === "phone" ? "phone" : "chat", { contact: callerNumber });
     ws.addMessage(conversationId, "assistant", caps.greeting);
-    const id2 = crypto11.randomUUID();
+    const id2 = crypto12.randomUUID();
     const s = {
       id: id2,
       bid,
@@ -5938,7 +5962,7 @@ Via ${actor.toLowerCase()}.`,
   }
   /** Test helper: a session without the model. */
   _testSession(bid, channel, callerNumber = null) {
-    const id2 = crypto11.randomUUID();
+    const id2 = crypto12.randomUUID();
     const conversationId = this.s.workspace(bid).startConversation(channel === "phone" ? "phone" : "chat", { contact: callerNumber });
     const s = {
       id: id2,
@@ -5969,7 +5993,7 @@ Via ${actor.toLowerCase()}.`,
 };
 
 // server/ai/assistant.ts
-import crypto12 from "node:crypto";
+import crypto13 from "node:crypto";
 
 // server/insights.ts
 var DAY2 = 864e5;
@@ -6348,10 +6372,10 @@ var PAGES = {
 };
 var TTL = 2 * 60 * 60 * 1e3;
 var obj = (properties) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
-var PROCESS_SECRET = crypto12.randomBytes(32).toString("hex");
+var PROCESS_SECRET = crypto13.randomBytes(32).toString("hex");
 var carrySign = (payload) => {
   const env = process.env.SESSION_SECRET?.trim();
-  return crypto12.createHmac("sha256", env && env.length >= 16 ? `amicable-carry|${env}` : PROCESS_SECRET).update(payload).digest("base64url");
+  return crypto13.createHmac("sha256", env && env.length >= 16 ? `amicable-carry|${env}` : PROCESS_SECRET).update(payload).digest("base64url");
 };
 var Assistant = class {
   constructor(s) {
@@ -6367,7 +6391,7 @@ var Assistant = class {
       if (found && found.userId === userId && found.bid === bid) return found;
     }
     const c = carry ? this.readCarry(carry, userId, bid) : null;
-    const sid = c && id2 && /^[0-9a-f-]{36}$/i.test(id2) && !this.sessions.has(id2) ? id2 : crypto12.randomUUID();
+    const sid = c && id2 && /^[0-9a-f-]{36}$/i.test(id2) && !this.sessions.has(id2) ? id2 : crypto13.randomUUID();
     const messages = c ? c.h.map((t) => ({ role: t.r === "u" ? "user" : "assistant", content: t.c })) : [];
     const prevReply = c ? [...c.h].reverse().find((t) => t.r === "a")?.c ?? "" : "";
     const s = { id: sid, userId, bid, messages, turns: [], pending: c?.p ? { ...c.p, turn: 0 } : null, turn: 0, lastUserText: "", prevReply, offer: c?.o ?? null, busy: false, lastActivity: now };
@@ -6418,7 +6442,7 @@ ${c}`.slice(-1200);
     if (!payload || !sig) return null;
     const want = Buffer.from(carrySign(payload));
     const got = Buffer.from(sig);
-    if (want.length !== got.length || !crypto12.timingSafeEqual(want, got)) return null;
+    if (want.length !== got.length || !crypto13.timingSafeEqual(want, got)) return null;
     try {
       const c = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
       return c.u === userId && c.b === bid && c.e > this.s.clock() && Array.isArray(c.h) ? c : null;
@@ -7065,7 +7089,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         const { lines, priced } = cart;
         const who = String(i.customer_name ?? "").trim() || "a walk-in";
         const summary = priced.lines.map((l) => `${l.quantity} ${l.label}`).join(", ");
-        const key2 = crypto12.createHash("sha256").update(`${who}|${summary}`).digest("hex").slice(0, 16);
+        const key2 = crypto13.createHash("sha256").update(`${who}|${summary}`).digest("hex").slice(0, 16);
         const gate = this.needsYes(sess, name, input, key2, `Order for ${who}: ${summary}, ${formatCents(priced.totalCents)} with tax.`, [who, ...priced.lines.map((l) => l.label)]);
         if (gate) return { ...gate, ask: `That's ${summary} for ${who}, ${formatCents(priced.totalCents)} with tax. Should I send it to the kitchen?` };
         const res = orders.createOrder({ source: "phone", customerName: who, phone: i.phone, notes: i.notes, lines, idempotencyKey: `amicable-${sess.id}-${key2}` });
@@ -7091,7 +7115,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         const plan = `${summary} for ${who}, ${describeDays(weekdays)} at ${clock} (${formatCents(priced.totalCents)} with tax each time)`;
         const same = this.s.standing.list(bid).find((x) => x.customerName.toLowerCase() === who.toLowerCase() && x.summary === summary && x.pickupTime === pickupTime && x.weekdays.join(",") === weekdays.join(","));
         if (same) return { ok: true, already_set_up: true, plan: this.s.standing.describe(bid, same) };
-        const key2 = crypto12.createHash("sha256").update(`${who}|${summary}|${weekdays.join(",")}|${pickupTime}`).digest("hex").slice(0, 16);
+        const key2 = crypto13.createHash("sha256").update(`${who}|${summary}|${weekdays.join(",")}|${pickupTime}`).digest("hex").slice(0, 16);
         const gate = this.needsYes(sess, name, input, key2, `Regular order: ${plan}.`, [who, clock, ...priced.lines.map((l) => l.label)]);
         if (gate) return { ...gate, ask: `I'll set up ${plan}. Each time, it goes to the kitchen 30 minutes before pickup. Should I set it up?` };
         const so = this.s.standing.create(bid, { customerName: who, phone: i.phone?.trim() || null, lines, summary, weekdays, pickupTime, notes: i.notes?.trim() || null, createdBy: actor });
@@ -7253,7 +7277,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       case "draft_document": {
         const i = input;
         if (LEGAL_DOC_TYPES.has(i.doc_type)) {
-          const key2 = crypto12.createHash("sha256").update(`${i.doc_type}|${i.instructions}`).digest("hex").slice(0, 16);
+          const key2 = crypto13.createHash("sha256").update(`${i.doc_type}|${i.instructions}`).digest("hex").slice(0, 16);
           const gate = this.needsYes(sess, name, input, key2, `Draft a ${DOC_TYPES[i.doc_type].label.toLowerCase()} (${String(i.instructions).slice(0, 140)}).`, [], { legal: true });
           if (gate) return gate;
         }
@@ -7310,7 +7334,7 @@ ${body}`;
         if (!this.s.mailer.configured) {
           return { ok: false, not_connected: true, draft, say: `Here's the email to ${who}. Email isn't connected yet, so I can't send it. Add the SMTP settings to connect it, or copy the draft for now.`, error: `Email sending isn't connected (missing on the server: ${Mailer.missingEnv().join(", ") || "SMTP settings"}). The draft is shown to the owner.` };
         }
-        const key2 = crypto12.createHash("sha256").update(`${toEmail}|${subject}|${body}`).digest("hex").slice(0, 16);
+        const key2 = crypto13.createHash("sha256").update(`${toEmail}|${subject}|${body}`).digest("hex").slice(0, 16);
         const gate = this.needsYes(sess, name, { ...i, body }, key2, `Email to ${who}: "${subject}".`, [who, subject]);
         if (gate) return { ...gate, draft, ask: `Here's the email to ${who}, about "${subject}". Want me to send it?` };
         let messageId = null;
@@ -7359,13 +7383,15 @@ ${body}`;
         }
         const digits = number.replace(/^\+1/, "").replace(/\D/g, "");
         const spoken = digits.length === 10 ? `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}` : number;
-        const key2 = crypto12.createHash("sha256").update(`${number}|${message}`).digest("hex").slice(0, 16);
+        const key2 = crypto13.createHash("sha256").update(`${number}|${message}`).digest("hex").slice(0, 16);
         const gate = this.needsYes(sess, name, { to: number, message }, key2, `Call ${who ?? spoken}?`, [who ?? "", spoken, digits.slice(-4)]);
         if (gate) return { ...gate, ask: `I'll call ${who ? `${who} at ` : ""}${spoken} and say: "${message}" Should I dial?` };
         let call;
         const statusUrl = this.s.caller.publicUrl ? `${this.s.caller.publicUrl}/api/b/${bid}/hooks/twilio/call-status` : null;
         try {
-          call = await this.s.caller.call(number, message, statusUrl);
+          let audioUrl = message.length <= MAX_TTS_CHARS ? this.s.caller.audioUrl(bid, message) : null;
+          if (audioUrl && !await this.s.voice.speak(bid, message).catch(() => null)) audioUrl = null;
+          call = await this.s.caller.call(number, message, statusUrl, audioUrl);
         } catch (err) {
           console.warn("[call] failed:", err instanceof Error ? err.message : err);
           this.s.platform.logActivity(bid, actor, "call", `Call to ${who ?? spoken} failed`, "/app");
@@ -7480,7 +7506,7 @@ ${body}`;
         const legal = LEGAL_CATEGORIES.has(d.category) || !!patch.category && LEGAL_CATEGORIES.has(patch.category);
         if (legal) {
           const what = [patch.title && `rename it to "${patch.title}"`, patch.category && `move it to ${patch.category}`, i.expires_on && `set it to expire ${i.expires_on}`].filter(Boolean).join(", ");
-          const key2 = crypto12.createHash("sha256").update(`${d.id}|${JSON.stringify(patch)}`).digest("hex").slice(0, 16);
+          const key2 = crypto13.createHash("sha256").update(`${d.id}|${JSON.stringify(patch)}`).digest("hex").slice(0, 16);
           const gate = this.needsYes(sess, name, input, key2, `"${d.title}" (${d.category}): ${what}.`, [], { legal: true });
           if (gate) return gate;
         }
@@ -7664,7 +7690,7 @@ var epoch = z.number().int().min(0).max(864e10);
 import { z as z2 } from "zod";
 
 // server/googleAuth.ts
-import crypto13 from "node:crypto";
+import crypto14 from "node:crypto";
 var GoogleAuthError = class extends Error {
 };
 var AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -7688,7 +7714,7 @@ function safeNext(next) {
   return typeof next === "string" && next.length <= 500 && /^\/(?![/\\])/.test(next) && !/[\\\r\n]/.test(next) ? next : "/app";
 }
 var b64url = (buf) => buf.toString("base64url");
-var random = (bytes = 32) => b64url(crypto13.randomBytes(bytes));
+var random = (bytes = 32) => b64url(crypto14.randomBytes(bytes));
 var GoogleSignIn = class {
   constructor(config, fetchFn = fetch, clock = Date.now) {
     this.config = config;
@@ -7699,12 +7725,12 @@ var GoogleSignIn = class {
   fetchFn;
   clock;
   /** Signs the pending-login cookie. New on each start-up: a restart only cancels logins in progress. */
-  cookieKey = crypto13.randomBytes(32);
+  cookieKey = crypto14.randomBytes(32);
   keys = null;
   /** Start a login: the Google URL to redirect to, and the cookie value that must come back with it. */
   begin(next) {
     const pending = { state: random(), nonce: random(), verifier: random(48), next: safeNext(next), expires: this.clock() + 10 * 6e4 };
-    const challenge = b64url(crypto13.createHash("sha256").update(pending.verifier).digest());
+    const challenge = b64url(crypto14.createHash("sha256").update(pending.verifier).digest());
     const url = new URL(AUTH_URL);
     url.search = new URLSearchParams({
       client_id: this.config.clientId,
@@ -7753,8 +7779,8 @@ var GoogleSignIn = class {
     const header = parseJson(h);
     if (header.alg !== "RS256" || typeof header.kid !== "string") throw new GoogleAuthError("unexpected ID token algorithm");
     const jwk = await this.keyFor(header.kid);
-    const key2 = crypto13.createPublicKey({ key: jwk, format: "jwk" });
-    if (!crypto13.verify("RSA-SHA256", Buffer.from(`${h}.${p}`), key2, Buffer.from(sig, "base64url"))) {
+    const key2 = crypto14.createPublicKey({ key: jwk, format: "jwk" });
+    if (!crypto14.verify("RSA-SHA256", Buffer.from(`${h}.${p}`), key2, Buffer.from(sig, "base64url"))) {
       throw new GoogleAuthError("bad ID token signature");
     }
     const c = parseJson(p);
@@ -7788,13 +7814,13 @@ var GoogleSignIn = class {
   }
   sealCookie(p) {
     const body = b64url(Buffer.from(JSON.stringify(p)));
-    return `${body}.${b64url(crypto13.createHmac("sha256", this.cookieKey).update(body).digest())}`;
+    return `${body}.${b64url(crypto14.createHmac("sha256", this.cookieKey).update(body).digest())}`;
   }
   openCookie(value) {
     if (!value || value.length > 2e3) return null;
     const [body, mac] = value.split(".");
     if (!body || !mac) return null;
-    const expected = b64url(crypto13.createHmac("sha256", this.cookieKey).update(body).digest());
+    const expected = b64url(crypto14.createHmac("sha256", this.cookieKey).update(body).digest());
     if (!safeEqual(mac, expected)) return null;
     try {
       const p = JSON.parse(Buffer.from(body, "base64url").toString());
@@ -7814,7 +7840,7 @@ function parseJson(part) {
 function safeEqual(a, b) {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
-  return x.length === y.length && crypto13.timingSafeEqual(x, y);
+  return x.length === y.length && crypto14.timingSafeEqual(x, y);
 }
 
 // server/alerts.ts
@@ -8600,6 +8626,14 @@ ${transcript}`
     }
     return reply.status(204).send();
   });
+  app.get("/api/b/:bid/hooks/twilio/say", async (req, reply) => {
+    const text = s.caller.checkAudio(req.query.m ?? "", req.query.s ?? "");
+    if (!text) return reply.status(403).send({ error: "Bad link." });
+    const bid = req.params.bid;
+    const out = await s.voice.speak(bid, text).catch(() => null);
+    if (!out) return reply.status(503).send({ error: "The voice isn't available." });
+    return reply.header("Content-Type", out.type).header("Cache-Control", "public, max-age=3600").send(out.audio);
+  });
   app.post("/api/b/:bid/write/marketing", async (req) => {
     requireTool(s, req, "marketing");
     aiLimit(req, "write");
@@ -9112,7 +9146,7 @@ async function buildApp(deps) {
 }
 
 // server/cloudSync.ts
-import crypto14 from "node:crypto";
+import crypto15 from "node:crypto";
 var BUCKET = "amicable";
 var FRESH_MS = 3e3;
 function cloudFromEnv(db, onReplaced) {
@@ -9122,8 +9156,8 @@ function cloudFromEnv(db, onReplaced) {
   console.info("[cloud] Supabase storage on: registered businesses persist across instances");
   return new CloudSync(db, url, key2, onReplaced);
 }
-var sha = (s) => crypto14.createHash("sha256").update(s).digest("hex").slice(0, 32);
-var sha256 = (s) => crypto14.createHash("sha256").update(s).digest("hex");
+var sha = (s) => crypto15.createHash("sha256").update(s).digest("hex").slice(0, 32);
+var sha256 = (s) => crypto15.createHash("sha256").update(s).digest("hex");
 var CloudSync = class {
   constructor(db, url, key2, onReplaced) {
     this.db = db;
@@ -9155,7 +9189,7 @@ var CloudSync = class {
   }
   async get(path4) {
     try {
-      const bust = `cb=${Date.now().toString(36)}${crypto14.randomBytes(4).toString("hex")}`;
+      const bust = `cb=${Date.now().toString(36)}${crypto15.randomBytes(4).toString("hex")}`;
       const res = await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path4}?${bust}`, { headers: this.headers(), signal: AbortSignal.timeout(6e3) });
       if (!res.ok) return null;
       return await res.json();
@@ -9436,10 +9470,10 @@ var DB_FILE = process.env.DATABASE_FILE ?? "/tmp/amicable-demo.db";
 var UPLOADS_DIR = process.env.UPLOADS_DIR ?? "/tmp/amicable-uploads";
 var ready = null;
 var lastTick = 0;
-var INSTANCE = crypto15.randomBytes(4).toString("hex");
+var INSTANCE = crypto16.randomBytes(4).toString("hex");
 var SEED_WINDOW_MS = 15 * 6e4;
 async function seedSameEverywhere() {
-  const realUUID = crypto15.randomUUID;
+  const realUUID = crypto16.randomUUID;
   const realNow = Date.now;
   const now = Math.floor(realNow() / SEED_WINDOW_MS) * SEED_WINDOW_MS;
   let a = 795548988;
@@ -9457,13 +9491,13 @@ async function seedSameEverywhere() {
     const h = b.toString("hex");
     return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
   };
-  crypto15.randomUUID = uuid2;
+  crypto16.randomUUID = uuid2;
   Date.now = () => now;
   syncBuiltinESMExports();
   try {
     await import("./_seed.js");
   } finally {
-    crypto15.randomUUID = realUUID;
+    crypto16.randomUUID = realUUID;
     Date.now = realNow;
     syncBuiltinESMExports();
   }
