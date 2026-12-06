@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { makeEnv, register, scriptedClient, text, toolUse, lastToolResults } from "./helpers";
 import { SentenceStream, sentenceEnd, speakSentences, fillerFor } from "../server/ai/speech";
 import { endpointMs } from "../src/voice";
+import { multiStep, voiceSpeed } from "../server/ai/assistant";
 
 describe("sentence stream", () => {
   it("hands over each sentence as soon as it's complete", () => {
@@ -43,6 +44,19 @@ describe("endpointing (how long a pause means 'done talking')", () => {
     expect(endpointMs("Text Maria and")).toBe(1600);
     expect(endpointMs("Remind me tomorrow,")).toBe(1600);
     expect(endpointMs("Add")).toBe(1100);
+  });
+});
+
+describe("fast or smart model for a voice turn", () => {
+  it("sends several-things-at-once requests to the smart model", () => {
+    expect(multiStep("Add a calzone for $14 and put it on tomorrow's specials")).toBe(true);
+    expect(multiStep("Email the dairy, then remind me Friday")).toBe(true);
+    expect(multiStep("What's in the kitchen?")).toBe(false);
+    expect(multiStep("Remind me to call the plumber tomorrow")).toBe(false);
+    expect(multiStep("Mark order 12 ready")).toBe(false);
+    expect(voiceSpeed("What's in the kitchen?", "auto")).toBe("fast");
+    expect(voiceSpeed("Add a calzone and put it on the specials", "auto")).toBe("smart");
+    expect(voiceSpeed("What's in the kitchen?", "smart")).toBe("smart");
   });
 });
 

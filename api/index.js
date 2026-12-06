@@ -6010,6 +6010,14 @@ var listWords = (xs) => xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs[
 var MAX_ROUNDS = 8;
 var CACHEABLE = /* @__PURE__ */ new Set(["business_overview", "get_weather", "get_expected_crowd", "today_outlook"]);
 var CACHE_MS = 6e4;
+function multiStep(msg) {
+  return MULTI_STEP.test(msg) || /,\s*(?:and\s+)?(?:put|add|send|email|text|call|book|remind|create|order|draft|schedule|change|update|cancel|mark)\b/i.test(msg);
+}
+function voiceSpeed(msg, env = process.env.AMICABLE_VOICE_MODEL ?? "smart") {
+  if (env === "fast") return "fast";
+  if (env === "auto") return multiStep(msg) ? "smart" : "fast";
+  return "smart";
+}
 function timingOf(t) {
   return { totalMs: t.totalMs, path: t.path, model: t.model.map((m) => m.ms), tools: t.tools.map((x) => ({ name: x.name, ms: x.ms, ok: x.ok, ...x.cached ? { cached: true } : {} })) };
 }
@@ -6670,6 +6678,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       const system = this.system(b, userId, userName, mode);
       const tools = this.tools(bid);
       const voice = mode === "voice";
+      const speed = voice ? voiceSpeed(msg) : "smart";
       let speech = onSay ? new SentenceStream((t) => onSay(t, "say")) : null;
       let saidAnything = false;
       const finish = (reply, streamed = false) => {
@@ -6727,9 +6736,10 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           tools,
           maxTokens: voice ? 1500 : 6e3,
           effort: voice ? "low" : "medium",
+          ...speed === "fast" ? { speed } : {},
           ...speech ? { onText: (d) => speech.push(d) } : {}
         });
-        trace.model.push({ ms: Date.now() - m0, tools: res.content.filter((c) => c.type === "tool_use").length, inTokens: res.usage?.input_tokens ?? 0, outTokens: res.usage?.output_tokens ?? 0 });
+        trace.model.push({ ms: Date.now() - m0, speed, tools: res.content.filter((c) => c.type === "tool_use").length, inTokens: res.usage?.input_tokens ?? 0, outTokens: res.usage?.output_tokens ?? 0 });
         s.messages.push({ role: "assistant", content: res.content });
         const uses = res.content.filter((c) => c.type === "tool_use");
         if (res.stop_reason !== "tool_use" || !uses.length) {

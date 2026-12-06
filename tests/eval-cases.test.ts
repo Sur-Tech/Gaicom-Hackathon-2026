@@ -32,6 +32,7 @@ describe("made-up numbers", () => {
   it("accepts numbers from tool results (cents, list sizes, statuses) and flags the rest", () => {
     const src = sourceNumbers([JSON.stringify({ ok: true, active: [{ number: 418, status: "baking" }, { number: 419, status: "baking" }, { number: 420, status: "scheduled" }], totalCents: 1899 })], "America/New_York");
     expect(unsupported("Three orders in, two in the oven, order 418 is next, $18.99 total, about nineteen bucks", src)).toEqual([]);
-    expect(unsupported("We did 57 orders today", src)).toEqual([57]);
+    // (157: not a date or clock part, so the test doesn't depend on the time it runs)
+    expect(unsupported("We did 157 orders today", src)).toEqual([157]);
   });
 });

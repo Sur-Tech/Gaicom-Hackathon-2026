@@ -73,6 +73,22 @@ const MAX_ROUNDS = 8;
 /** Read-only lookups that are slow-ish and asked often: kept for a minute (cleared when anything else runs). */
 const CACHEABLE = new Set(["business_overview", "get_weather", "get_expected_crowd", "today_outlook"]);
 const CACHE_MS = 60_000;
+
+/**
+ * Several things in one breath ("add a calzone and put it on tomorrow's specials", "check the
+ * dairy order, then email them"): the smart model plans those better. Everything else in voice
+ * can go to the fast model.
+ */
+export function multiStep(msg: string): boolean {
+  return MULTI_STEP.test(msg) || /,\s*(?:and\s+)?(?:put|add|send|email|text|call|book|remind|create|order|draft|schedule|change|update|cancel|mark)\b/i.test(msg);
+}
+
+/** Which model a voice turn uses: AMICABLE_VOICE_MODEL = smart (always), fast (always) or auto (fast unless multi-step). */
+export function voiceSpeed(msg: string, env = process.env.AMICABLE_VOICE_MODEL ?? "smart"): "fast" | "smart" {
+  if (env === "fast") return "fast";
+  if (env === "auto") return multiStep(msg) ? "smart" : "fast";
+  return "smart";
+}
 export type ChatMode = "text" | "voice";
 
 /** What happened in one turn and how long each part took (server log, eval harness, dev overlay). */
@@ -82,7 +98,7 @@ export interface TurnTrace {
   path: "shortcut" | "model";
   totalMs: number;
   /** Each model call, in order: how long it took and how many tools it asked for. */
-  model: { ms: number; tools: number; inTokens: number; outTokens: number }[];
+  model: { ms: number; speed: "fast" | "smart"; tools: number; inTokens: number; outTokens: number }[];
   /** Each tool run, in order. */
   tools: { name: string; input: unknown; ms: number; ok: boolean; result: string; cached?: boolean }[];
 }
@@ -725,6 +741,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       const system = this.system(b, userId, userName, mode);
       const tools = this.tools(bid);
       const voice = mode === "voice";
+      const speed = voice ? voiceSpeed(msg) : "smart";
       // Streaming: sentences of the round being written go out as they complete.
       let speech = onSay ? new SentenceStream((t) => onSay(t, "say")) : null;
       let saidAnything = false;
@@ -780,9 +797,10 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         speech = onSay ? new SentenceStream((t) => { saidAnything = true; onSay(t, "say"); }) : null;
         const res = await this.s.ai.create(bid, "assistant", {
           system, messages: recent(s.messages), tools, maxTokens: voice ? 1500 : 6000, effort: voice ? "low" : "medium",
+          ...(speed === "fast" ? { speed } : {}),
           ...(speech ? { onText: (d: string) => speech!.push(d) } : {}),
         });
-        trace.model.push({ ms: Date.now() - m0, tools: res.content.filter((c) => c.type === "tool_use").length, inTokens: res.usage?.input_tokens ?? 0, outTokens: res.usage?.output_tokens ?? 0 });
+        trace.model.push({ ms: Date.now() - m0, speed, tools: res.content.filter((c) => c.type === "tool_use").length, inTokens: res.usage?.input_tokens ?? 0, outTokens: res.usage?.output_tokens ?? 0 });
         s.messages.push({ role: "assistant", content: res.content as ContentBlock[] });
         const uses = res.content.filter((c): c is ToolUseBlock => c.type === "tool_use");
         if (res.stop_reason !== "tool_use" || !uses.length) {
