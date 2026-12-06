@@ -10354,8 +10354,19 @@ var CloudSync = class {
       return null;
     }
   }
+  /** Rows this database connection has written so far (SQLite counts every insert, update and delete). */
+  changes() {
+    return this.db.prepare("SELECT total_changes() AS n").get().n;
+  }
   async beforeRequest(req) {
     if (!req.url.startsWith("/api/")) return;
+    try {
+      await this.load(req);
+    } finally {
+      req.cloudChanges = this.changes();
+    }
+  }
+  async load(req) {
     try {
       const uid = this.cookieUser(req);
       if (uid) await this.ensureUser(uid);
@@ -10407,6 +10418,8 @@ var CloudSync = class {
         if (bid) await this.save(bid);
         return;
       }
+      const before = req.cloudChanges;
+      if (before !== void 0 && this.changes() === before) return;
       const body = req.body ?? {};
       if (path6 === "/api/auth/forgot" && typeof body.email === "string") {
         const u = this.db.prepare("SELECT id FROM users WHERE email = ?").get(body.email.trim().toLowerCase());

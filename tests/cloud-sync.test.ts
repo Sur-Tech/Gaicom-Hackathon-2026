@@ -203,4 +203,22 @@ describe("registered businesses on serverless hosting (cloud sync)", () => {
     const c = await instance({ dbFile: copy() });
     expect(await name(c)).toBe("Demo Pizza");
   });
+
+  it("a request that writes nothing (a voice clip, a timing log) uploads nothing; a real change still saves", async () => {
+    process.env.SESSION_SECRET = "test-secret-0123456789abcdef";
+    const store = fakeStorage();
+    vi.stubGlobal("fetch", store.fetchFn);
+    const a = await instance();
+    const reg = await a.app.inject({ method: "POST", url: "/api/auth/register", payload: { name: "Sam", email: "sam@quiet.example", password: "password123", business: { name: "Quiet Slice", categories: ["restaurant"], timezone: "America/New_York" } } });
+    const bid = reg.json().createdBusinessId as string;
+    const cookie = { sd_session: reg.cookies.find((c) => c.name === "sd_session")!.value };
+    const versions = () => [...store.files.keys()].filter((k) => k.startsWith(`biz/${bid}/`)).length + (store.files.get(`ver/${bid}.json`) ?? "");
+    const before = versions();
+    const log = await a.app.inject({ method: "POST", url: `/api/b/${bid}/amicable/timing`, cookies: cookie, payload: { endpointMs: 1200, serverMs: 900, modelMs: 800, toolMs: 5, networkMs: 100, firstByteMs: 300, playMs: 20, totalMs: 2500, voice: "natural", path: "model", tools: ["kitchen_orders"] } });
+    expect(log.statusCode).toBe(200);
+    expect(versions()).toBe(before);
+    await new Promise((ok) => setTimeout(ok, 5));
+    expect((await a.app.inject({ method: "PUT", url: `/api/b/${bid}/profile`, cookies: cookie, payload: { name: "Quiet Slice 2" } })).statusCode).toBe(200);
+    expect(versions()).not.toBe(before);
+  });
 });

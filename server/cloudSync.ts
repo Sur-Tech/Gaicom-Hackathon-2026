@@ -314,8 +314,22 @@ export class CloudSync implements CloudHooks {
     }
   }
 
+  /** Rows this database connection has written so far (SQLite counts every insert, update and delete). */
+  private changes(): number {
+    return (this.db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
+  }
+
   async beforeRequest(req: FastifyRequest): Promise<void> {
     if (!req.url.startsWith("/api/")) return;
+    try {
+      await this.load(req);
+    } finally {
+      // Counted after loading, so only this request's own writes decide whether it gets saved.
+      (req as FastifyRequest & { cloudChanges?: number }).cloudChanges = this.changes();
+    }
+  }
+
+  private async load(req: FastifyRequest): Promise<void> {
     try {
       const uid = this.cookieUser(req);
       if (uid) await this.ensureUser(uid);
@@ -373,6 +387,10 @@ export class CloudSync implements CloudHooks {
         if (bid) await this.save(bid);
         return;
       }
+      // Nothing was written (a voice clip, a question Amicable only looked things up for, a timing
+      // log): nothing to save. A demo snapshot is ~600 KB, so this keeps those requests fast.
+      const before = (req as FastifyRequest & { cloudChanges?: number }).cloudChanges;
+      if (before !== undefined && this.changes() === before) return;
       const body = (req.body ?? {}) as { email?: unknown; token?: unknown };
       if (path === "/api/auth/forgot" && typeof body.email === "string") {
         const u = this.db.prepare("SELECT id FROM users WHERE email = ?").get(body.email.trim().toLowerCase()) as { id: string } | undefined;
