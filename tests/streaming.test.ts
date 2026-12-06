@@ -114,6 +114,27 @@ describe("POST /assistant/stream", () => {
     expect(done.sessionId).toBeTruthy();
   });
 
+  it("never says a made-up number: holds the sentence back and retries once", async () => {
+    let calls = 0;
+    const m = scriptedClient((req) => {
+      calls++;
+      if (lastToolResults(req.messages)) return text("You've got 1 order in the kitchen right now.");
+      const last = req.messages[req.messages.length - 1];
+      if (typeof last.content === "string" && last.content.startsWith("(Automatic check")) return toolUse({ name: "kitchen_orders", input: {} });
+      return text("Sales are strong. You did 157 orders today!");
+    });
+    const env = await makeEnv({ client: m.client });
+    const { cookies, bid } = await register(env.app, { email: "ground@test.example", business: { name: "Ground Grill", categories: ["restaurant"], timezone: "America/New_York" } });
+    await env.app.inject({ method: "POST", url: `/api/b/${bid}/orders`, cookies, payload: { channel: "phone", customer: { name: "Ann" }, items: [{ name: "Cheese pizza", qty: 1, price_cents: 1500 }] } });
+    const res = await env.app.inject({ method: "POST", url: `/api/b/${bid}/assistant/stream`, cookies, payload: { text: "How are sales today?", mode: "voice" } });
+    const ev = lines(res.body);
+    const said = ev.filter((e) => e.type === "say").map((e) => e.text);
+    expect(said.join(" ")).not.toMatch(/157/);
+    expect(said[0]).toBe("Sales are strong."); // the sentence before the made-up number still went out
+    expect((ev.at(-1) as { reply: string }).reply).not.toMatch(/157/);
+    expect(calls).toBe(3); // the reply, the retry (which looked it up), the answer from the tool
+  });
+
   it("an AI outage comes back as an error line", async () => {
     const env = await makeEnv({ client: { create: async () => { throw new Error("503 overloaded"); } } as never });
     const { cookies, bid } = await register(env.app, { email: "stream2@test.example", business: { name: "Stream Slice", categories: ["restaurant"], timezone: "America/New_York" } });

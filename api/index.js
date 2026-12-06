@@ -5504,13 +5504,18 @@ import crypto12 from "node:crypto";
 
 // server/ai/speech.ts
 var SentenceStream = class {
-  constructor(emit) {
+  /** gate: a last check before a sentence is spoken (e.g. "are its numbers real?"). */
+  constructor(emit, gate) {
     this.emit = emit;
+    this.gate = gate;
   }
   emit;
+  gate;
   buf = "";
   /** Everything handed over so far (for "was this reply already spoken?"). */
   spoken = "";
+  /** A sentence failed the gate: it and everything after it are held back. */
+  blocked = null;
   push(delta) {
     this.buf += delta;
     for (; ; ) {
@@ -5531,7 +5536,11 @@ var SentenceStream = class {
   }
   say(text) {
     const clean4 = text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/\s+/g, " ").trim();
-    if (!/[a-z0-9]/i.test(clean4)) return;
+    if (!/[a-z0-9]/i.test(clean4) || this.blocked !== null) return;
+    if (this.gate && !this.gate(clean4)) {
+      this.blocked = clean4;
+      return;
+    }
     this.spoken += (this.spoken ? " " : "") + clean4;
     this.emit(clean4);
   }
@@ -5587,6 +5596,87 @@ function fillerFor(tools, last) {
   const options = (pool.length ? pool : GENERIC).filter((x) => x !== last);
   const list = options.length ? options : GENERIC;
   return list[Math.floor(Math.random() * list.length)];
+}
+
+// server/ai/grounding.ts
+var UNITS = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19 };
+var TENS = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+function spokenNumbers(text) {
+  const out = [];
+  const clean4 = text.replace(/```[\s\S]*?```/g, " ");
+  for (const m of clean4.matchAll(/\d[\d,]*(?:\.\d+)?/g)) out.push(Number(m[0].replace(/,/g, "")));
+  const words2 = clean4.toLowerCase().replace(/-/g, " ").match(/[a-z]+/g) ?? [];
+  let cur = null;
+  let group = 0;
+  const flush = () => {
+    if (cur != null) out.push(group + cur);
+    cur = null;
+    group = 0;
+  };
+  for (const w of words2) {
+    if (w in UNITS) {
+      if (cur != null && (cur % 10 !== 0 || cur === 0 || cur < 20)) flush();
+      cur = (cur ?? 0) + UNITS[w];
+    } else if (w in TENS) {
+      if (cur != null) flush();
+      cur = TENS[w];
+    } else if (w === "hundred" && cur != null) cur *= 100;
+    else if (w === "thousand" && cur != null) {
+      group += cur * 1e3;
+      cur = 0;
+    } else if (w === "and" && cur != null) continue;
+    else flush();
+  }
+  flush();
+  return out;
+}
+function sourceNumbers(texts, tz) {
+  const nums = [];
+  const add = (n) => {
+    if (Number.isFinite(n)) nums.push(n);
+  };
+  const walk = (v) => {
+    if (typeof v === "number") {
+      add(v);
+      if (Number.isInteger(v) && Math.abs(v) >= 100) {
+        add(v / 100);
+        add(Math.floor(v / 100));
+        add(v % 100);
+      }
+      if (v > 15e11) {
+        const p = new Intl.DateTimeFormat("en-US", { timeZone: tz, day: "numeric", month: "numeric", hour: "numeric", minute: "numeric", hour12: true }).formatToParts(v);
+        for (const x of p) if (/^\d+$/.test(x.value)) add(Number(x.value));
+        add(Math.round((v - Date.now()) / 6e4));
+      }
+    } else if (typeof v === "string") {
+      for (const m of v.matchAll(/\d[\d,]*(?:\.\d+)?/g)) {
+        const n = Number(m[0].replace(/,/g, ""));
+        add(n);
+        if (m[0].includes(".")) {
+          add(Math.floor(n));
+          add(Number(m[0].split(".")[1]));
+        }
+      }
+    } else if (Array.isArray(v)) {
+      add(v.length);
+      const byStatus = /* @__PURE__ */ new Map();
+      for (const x of v) if (x && typeof x === "object" && typeof x.status === "string") byStatus.set(x.status, (byStatus.get(x.status) ?? 0) + 1);
+      for (const c of byStatus.values()) add(c);
+      v.forEach(walk);
+    } else if (v && typeof v === "object") Object.values(v).forEach(walk);
+  };
+  for (const t of texts) {
+    try {
+      walk(JSON.parse(t));
+    } catch {
+      walk(t);
+    }
+  }
+  for (const d of [0, 1, 2, 7]) walk(Date.now() + d * 864e5);
+  return nums;
+}
+function unsupported(reply, sources) {
+  return spokenNumbers(reply).filter((n) => n > 2 && !(n >= 2020 && n <= 2035) && !sources.some((s) => Math.abs(n - s) <= Math.max(0.5, Math.abs(s) * 0.05) || n % 5 === 0 && Math.abs(n - s) <= Math.max(2.5, Math.abs(s) * 0.1)));
 }
 
 // server/insights.ts
@@ -6681,6 +6771,11 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       const speed = voice ? voiceSpeed(msg) : "smart";
       let speech = onSay ? new SentenceStream((t) => onSay(t, "say")) : null;
       let saidAnything = false;
+      const sources = () => sourceNumbers([system, ...s.messages.flatMap((m) => typeof m.content === "string" ? m.role === "user" ? [m.content] : [] : m.content.flatMap((c) => c.type === "tool_result" ? [String(c.content)] : c.type === "tool_use" ? [JSON.stringify(c.input)] : []))], b.timezone);
+      const offDraft = (t) => t.replace(/```[\s\S]*?```/g, " ");
+      let regrounded = false;
+      let spokenSoFar = "";
+      const gate = (sentence) => regrounded || !unsupported(sentence, sources()).length;
       const finish = (reply, streamed = false) => {
         if (onSay) {
           if (streamed && speech) speech.flush();
@@ -6728,8 +6823,9 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         const m0 = Date.now();
         speech = onSay ? new SentenceStream((t) => {
           saidAnything = true;
+          spokenSoFar += (spokenSoFar ? " " : "") + t;
           onSay(t, "say");
-        }) : null;
+        }, gate) : null;
         const res = await this.s.ai.create(bid, "assistant", {
           system,
           messages: recent(s.messages),
@@ -6744,6 +6840,15 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         const uses = res.content.filter((c) => c.type === "tool_use");
         if (res.stop_reason !== "tool_use" || !uses.length) {
           const reply = textOf(res.content);
+          const made = reply ? unsupported(offDraft(reply), sources()) : [];
+          if (made.length && !regrounded) {
+            regrounded = true;
+            trace.grounding = { caught: made };
+            const said = spokenSoFar ? ` Already said aloud: "${spokenSoFar}". Carry on from there without repeating it.` : "";
+            s.messages.push({ role: "user", content: `(Automatic check, not from the owner: your reply said ${made.join(", ")}, which isn't in any tool result or anything the owner said. Look it up with a tool, or answer without that number.${said})` });
+            continue;
+          }
+          if (made.length && trace.grounding) trace.grounding.after = made;
           return finish(reply || "Done.", !!reply && !!speech);
         }
         speech?.flush();

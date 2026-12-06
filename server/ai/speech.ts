@@ -7,8 +7,11 @@ export class SentenceStream {
   private buf = "";
   /** Everything handed over so far (for "was this reply already spoken?"). */
   spoken = "";
+  /** A sentence failed the gate: it and everything after it are held back. */
+  blocked: string | null = null;
 
-  constructor(private emit: (sentence: string) => void) {}
+  /** gate: a last check before a sentence is spoken (e.g. "are its numbers real?"). */
+  constructor(private emit: (sentence: string) => void, private gate?: (sentence: string) => boolean) {}
 
   push(delta: string): void {
     this.buf += delta;
@@ -33,7 +36,8 @@ export class SentenceStream {
 
   private say(text: string): void {
     const clean = text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/\s+/g, " ").trim();
-    if (!/[a-z0-9]/i.test(clean)) return;
+    if (!/[a-z0-9]/i.test(clean) || this.blocked !== null) return;
+    if (this.gate && !this.gate(clean)) { this.blocked = clean; return; }
     this.spoken += (this.spoken ? " " : "") + clean;
     this.emit(clean);
   }

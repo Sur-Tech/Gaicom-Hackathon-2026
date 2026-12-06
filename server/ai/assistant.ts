@@ -9,6 +9,7 @@ import type { Services } from "../services";
 import { AIUnavailableError, textOf, type ContentBlock, type MessageParam, type ToolDef, type ToolResultBlockParam, type ToolUseBlock } from "./client";
 import { businessContext, generateDocument, writeMarketing, DOC_TYPES, MARKETING_FORMATS, type DocType } from "./writers";
 import { SentenceStream, speakSentences, fillerFor } from "./speech";
+import { sourceNumbers, unsupported } from "./grounding";
 import { PlatformError } from "../platform";
 import { ServiceError } from "../restaurant/orders";
 import { TOOLS, TOOL_BY_ID, toolsForCategories } from "../../shared/platform";
@@ -101,6 +102,8 @@ export interface TurnTrace {
   model: { ms: number; speed: "fast" | "smart"; tools: number; inTokens: number; outTokens: number }[];
   /** Each tool run, in order. */
   tools: { name: string; input: unknown; ms: number; ok: boolean; result: string; cached?: boolean }[];
+  /** Numbers the model stated that nothing backs up: caught (and retried once), and any still there after. */
+  grounding?: { caught: number[]; after?: number[] };
 }
 /** The part of a trace that's safe and small enough to send to the browser. */
 export function timingOf(t: TurnTrace) {
@@ -745,6 +748,16 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       // Streaming: sentences of the round being written go out as they complete.
       let speech = onSay ? new SentenceStream((t) => onSay(t, "say")) : null;
       let saidAnything = false;
+      // Grounding: every number Amicable says must come from a tool result, the owner's words or
+      // the business facts in the prompt (gathered from the conversation as it stands).
+      const sources = () => sourceNumbers([system, ...s.messages.flatMap((m) => typeof m.content === "string"
+        ? (m.role === "user" ? [m.content] : [])
+        : (m.content as { type: string; content?: unknown; input?: unknown }[]).flatMap((c) => c.type === "tool_result" ? [String(c.content)] : c.type === "tool_use" ? [JSON.stringify(c.input)] : []))], b.timezone);
+      const offDraft = (t: string) => t.replace(/```[\s\S]*?```/g, " ");
+      let regrounded = false;
+      let spokenSoFar = "";
+      /** A sentence with a made-up number isn't spoken (until the one retry, which is trusted). */
+      const gate = (sentence: string) => regrounded || !unsupported(sentence, sources()).length;
       const finish = (reply: string, streamed = false) => {
         if (onSay) {
           if (streamed && speech) speech.flush();
@@ -794,7 +807,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       for (let round = 0; round < MAX_ROUNDS; round++) {
         trace.path = "model";
         const m0 = Date.now();
-        speech = onSay ? new SentenceStream((t) => { saidAnything = true; onSay(t, "say"); }) : null;
+        speech = onSay ? new SentenceStream((t) => { saidAnything = true; spokenSoFar += (spokenSoFar ? " " : "") + t; onSay(t, "say"); }, gate) : null;
         const res = await this.s.ai.create(bid, "assistant", {
           system, messages: recent(s.messages), tools, maxTokens: voice ? 1500 : 6000, effort: voice ? "low" : "medium",
           ...(speed === "fast" ? { speed } : {}),
@@ -805,6 +818,16 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         const uses = res.content.filter((c): c is ToolUseBlock => c.type === "tool_use");
         if (res.stop_reason !== "tool_use" || !uses.length) {
           const reply = textOf(res.content as ContentBlock[]);
+          const made = reply ? unsupported(offDraft(reply), sources()) : [];
+          if (made.length && !regrounded) {
+            // A number nothing backs up: it was held back from the voice; one more try, with a note.
+            regrounded = true;
+            trace.grounding = { caught: made };
+            const said = spokenSoFar ? ` Already said aloud: "${spokenSoFar}". Carry on from there without repeating it.` : "";
+            s.messages.push({ role: "user", content: `(Automatic check, not from the owner: your reply said ${made.join(", ")}, which isn't in any tool result or anything the owner said. Look it up with a tool, or answer without that number.${said})` });
+            continue;
+          }
+          if (made.length && trace.grounding) trace.grounding.after = made;
           return finish(reply || "Done.", !!reply && !!speech);
         }
         // Anything said before the tool calls ("Let me check the kitchen.") has been spoken already.
