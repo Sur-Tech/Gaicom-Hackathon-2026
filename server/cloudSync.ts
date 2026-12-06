@@ -2,8 +2,12 @@
 // /tmp, so on its own a business someone registers lives on one instance only. With SUPABASE_URL
 // and SUPABASE_SERVICE_ROLE_KEY set, every real (non-demo) business is saved to Supabase Storage
 // as one JSON snapshot after each change, and an instance that doesn't have it (or has an older
-// copy) loads it before answering. The demo business is never synced: it's seeded the same
-// everywhere. Last write wins: fine for one owner at a time, not for heavy concurrent editing.
+// copy) loads it before answering. The demo restaurant is synced the same way (so a change made
+// on one instance is there on the next request), and starts over from a fresh seed once its saved
+// copy is 12 hours old; the demo account itself is seeded the same everywhere and never uploaded.
+// Each save also writes the business, its people and memberships to the Supabase tables
+// (amicable_businesses, amicable_users, amicable_memberships, amicable_oauth_accounts).
+// Last write wins: fine for one owner at a time, not for heavy concurrent editing.
 import crypto from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { DB } from "./db";
@@ -17,6 +21,8 @@ interface UserRecord { ver: number; user: Row; oauth: Row[]; resets: Row[]; stat
 const BUCKET = "amicable";
 /** How often an instance asks whether a business it already has was changed elsewhere. */
 const FRESH_MS = 3000;
+/** The shared demo restaurant starts over from a fresh seed once its saved copy is this old. */
+export const DEMO_KEEP_MS = 12 * 60 * 60_000;
 
 export interface CloudHooks {
   /** Before the session cookie is read: make sure the signed-in user and the business asked for are here. */
@@ -98,7 +104,39 @@ export class CloudSync implements CloudHooks {
 
   private isDemo(bid: string): boolean {
     const r = this.db.prepare("SELECT is_demo FROM businesses WHERE id = ?").get(bid) as { is_demo: number } | undefined;
-    return !r || r.is_demo === 1;
+    return r?.is_demo === 1;
+  }
+
+  // ---------- database tables (what the Supabase table editor shows) ----------
+
+  /** Upsert rows into a Supabase table. Best effort: Storage above is what instances load from. */
+  private async upsert(table: string, rows: Row[], conflict: string): Promise<void> {
+    if (!rows.length) return;
+    try {
+      const res = await fetch(`${this.url}/rest/v1/${table}?on_conflict=${conflict}`, {
+        method: "POST", headers: this.headers({ "Content-Type": "application/json", Prefer: "resolution=merge-duplicates,return=minimal" }), body: JSON.stringify(rows), signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) console.warn(`[cloud] table ${table}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+    } catch (err) {
+      console.warn(`[cloud] table ${table}:`, err instanceof Error ? err.message : err);
+    }
+  }
+
+  private userRow(u: Row): Row {
+    return { id: u.id, email: u.email, name: u.name, password_hash: u.password_hash ?? "", created_at: u.created_at };
+  }
+
+  /** The business, its people, their Google links and memberships, as database rows. */
+  private async saveTables(snap: Snapshot, biz: Row): Promise<void> {
+    const users = (snap.tables.users ?? []).map((u) => this.userRow(u));
+    await Promise.all([
+      this.upsert("amicable_businesses", [{ id: snap.bid, slug: biz.slug, version: snap.ver, snapshot: snap, updated_at: new Date(snap.ver).toISOString() }], "id"),
+      this.upsert("amicable_users", users, "id"),
+    ]);
+    await Promise.all([
+      this.upsert("amicable_memberships", (snap.tables.memberships ?? []).map((m) => ({ user_id: m.user_id, business_id: m.business_id, role: m.role })), "user_id,business_id"),
+      this.upsert("amicable_oauth_accounts", (snap.tables.oauth_accounts ?? []).map((o) => ({ provider: o.provider, subject: o.subject, user_id: o.user_id, email: o.email ?? "", created_at: o.created_at })), "provider,subject"),
+    ]);
   }
 
   private snapshot(bid: string, ver: number): Snapshot {
@@ -157,12 +195,13 @@ export class CloudSync implements CloudHooks {
   private async ensureBusiness(bid: string, force = false): Promise<void> {
     if (!/^[0-9a-f-]{36}$/i.test(bid)) return;
     const local = this.db.prepare("SELECT is_demo FROM businesses WHERE id = ?").get(bid) as { is_demo: number } | undefined;
-    if (local?.is_demo === 1) return;
     const now = Date.now();
     if (local && !force && now - (this.checked.get(bid) ?? 0) < FRESH_MS) return;
     this.checked.set(bid, now);
     const remote = await this.get<{ ver: number }>(`ver/${bid}.json`);
     if (!remote || (local && remote.ver <= (this.have.get(bid) ?? 0))) return;
+    // The demo is shared by every visitor; a day-old copy gives way to this instance's fresh seed.
+    if (local?.is_demo === 1 && remote.ver < now - DEMO_KEEP_MS) return;
     // Each version has its own file that is never overwritten, so it can't be read stale.
     const snap = await this.get<Snapshot>(`biz/${bid}/${remote.ver}.json`);
     if (snap && snap.v === 1 && snap.bid === bid && snap.ver === remote.ver) this.restore(snap);
@@ -221,7 +260,6 @@ export class CloudSync implements CloudHooks {
 
   /** Save a business, its version stamp, and the indexes that find it (email, user, slug). */
   private async save(bid: string): Promise<void> {
-    if (this.isDemo(bid)) return;
     const ver = Math.max(Date.now(), (this.have.get(bid) ?? 0) + 1);
     const snap = this.snapshot(bid, ver);
     const biz = snap.tables.businesses?.[0];
@@ -235,7 +273,8 @@ export class CloudSync implements CloudHooks {
     this.checked.set(bid, Date.now());
     await Promise.all([
       this.put(`slug/${String(biz.slug)}.json`, { bid }),
-      ...(snap.tables.users ?? []).map((u) => this.saveUser(String(u.id))),
+      this.saveTables(snap, biz),
+      ...(this.isDemo(bid) ? [] : (snap.tables.users ?? []).map((u) => this.saveUser(String(u.id)))),
     ]);
   }
 
@@ -251,6 +290,8 @@ export class CloudSync implements CloudHooks {
     const ver = Math.max(Date.now(), (this.haveUser.get(uid) ?? 0) + 1);
     const rec: UserRecord = { ver, user, oauth, resets, state, businesses };
     await this.put(`user/${uid}.json`, rec);
+    await this.upsert("amicable_users", [this.userRow(user)], "id");
+    await this.upsert("amicable_oauth_accounts", oauth.map((o) => ({ provider: o.provider, subject: o.subject, user_id: o.user_id, email: o.email ?? "", created_at: o.created_at })), "provider,subject");
     this.haveUser.set(uid, ver);
     this.checkedUser.set(uid, Date.now());
     await Promise.all([

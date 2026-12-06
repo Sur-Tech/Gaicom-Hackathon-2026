@@ -23,9 +23,20 @@ afterEach(() => {
 
 function fakeStorage() {
   const files = new Map<string, string>();
+  /** Rows written to the Supabase tables, by table, keyed by the conflict columns. */
+  const tables = new Map<string, Map<string, Record<string, unknown>>>();
   const fetchFn = async (url: string | URL, init?: RequestInit) => {
     const u = String(url);
     if (u.endsWith("/storage/v1/bucket")) return new Response("{}", { status: 200 });
+    if (u.includes("/rest/v1/")) {
+      const q = new URL(u);
+      const table = q.pathname.split("/rest/v1/")[1];
+      const keys = (q.searchParams.get("on_conflict") ?? "id").split(",");
+      const t = tables.get(table) ?? new Map();
+      tables.set(table, t);
+      for (const row of JSON.parse(String(init?.body)) as Record<string, unknown>[]) t.set(keys.map((k) => row[k]).join("|"), row);
+      return new Response(null, { status: 201 });
+    }
     const key = u.split("/storage/v1/object/amicable/")[1].split("?")[0];
     if (init?.method === "DELETE") {
       files.delete(key);
@@ -38,11 +49,11 @@ function fakeStorage() {
     const hit = files.get(key);
     return hit ? new Response(hit, { status: 200 }) : new Response('{"error":"not_found"}', { status: 400 });
   };
-  return { files, fetchFn };
+  return { files, tables, fetchFn };
 }
 
-async function instance(o: { mailer?: Mailer; google?: GoogleConfig; googleFetch?: typeof fetch } = {}) {
-  const db = openDb(":memory:");
+async function instance(o: { mailer?: Mailer; google?: GoogleConfig; googleFetch?: typeof fetch; dbFile?: string } = {}) {
+  const db = openDb(o.dbFile ?? ":memory:");
   const uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), "amicable-cloud-"));
   const s = new Services({ db, ai: new AI({ client: null, db }), uploadsDir, mailer: o.mailer ?? new Mailer(null, null), caller: new Caller(null) });
   const { app } = await buildApp({
@@ -100,6 +111,12 @@ describe("registered businesses on serverless hosting (cloud sync)", () => {
     const cookie = { sd_session: reg.cookies.find((c) => c.name === "sd_session")!.value };
     expect([...store.files.keys()].sort()).toEqual(expect.arrayContaining([`ver/${bid}.json`, "slug/lahmacun-and-skewers.json"]));
     expect([...store.files.keys()].some((k) => k.startsWith(`biz/${bid}/`))).toBe(true);
+    // The Supabase tables hold the business, the owner and the membership too.
+    expect(store.tables.get("amicable_businesses")?.get(bid)).toMatchObject({ slug: "lahmacun-and-skewers" });
+    const owner = [...(store.tables.get("amicable_users")?.values() ?? [])].find((u) => u.email === "sam@lahmacun.example");
+    expect(owner).toMatchObject({ name: "Sam" });
+    expect(String(owner?.password_hash)).not.toContain("password123");
+    expect(store.tables.get("amicable_memberships")?.get(`${owner?.id}|${bid}`)).toMatchObject({ role: "owner" });
 
     // The other instance never saw this account: the cookie still works, and so does signing in.
     const me = await b.app.inject({ method: "GET", url: "/api/auth/me", cookies: cookie });
@@ -156,16 +173,34 @@ describe("registered businesses on serverless hosting (cloud sync)", () => {
     expect(b.s.db.prepare("SELECT COUNT(*) AS n FROM users WHERE email = 'sam@gmail.example'").get()).toEqual({ n: 1 });
   });
 
-  it("never uploads the demo business or the demo account", async () => {
+  it("shares the demo restaurant across instances (starting over after 12 hours), never the demo account", async () => {
+    process.env.SESSION_SECRET = "test-secret-0123456789abcdef";
+    vi.useFakeTimers({ toFake: ["Date"] });
     const store = fakeStorage();
     vi.stubGlobal("fetch", store.fetchFn);
     const a = await instance();
     const user = await a.s.auth.createUser({ email: "owner@demo.example", name: "Alex", password: "password123" });
     const biz = a.s.platform.createBusiness(user.id, { name: "Demo Pizza", categories: ["restaurant"], timezone: "America/New_York" });
     a.s.db.prepare("UPDATE businesses SET is_demo = 1 WHERE id = ?").run(biz.id);
-    const login = await a.app.inject({ method: "POST", url: "/api/auth/login", payload: { email: "owner@demo.example", password: "password123" } });
-    const cookie = { sd_session: login.cookies.find((c) => c.name === "sd_session")!.value };
-    await a.app.inject({ method: "PUT", url: `/api/b/${biz.id}/profile`, cookies: cookie, payload: { name: "Demo Pizza 2" } });
-    expect(store.files.size).toBe(0);
+    // Every instance seeds the same demo (same ids): here, a copy of A's database.
+    const seed = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "amicable-demo-")), "seed.db");
+    a.s.db.exec(`VACUUM INTO '${seed.replace(/'/g, "''")}'`);
+    const copy = () => { const f = seed.replace(/seed.db$/, `i${crypto.randomBytes(3).toString("hex")}.db`); fs.copyFileSync(seed, f); return f; };
+    const b = await instance({ dbFile: copy() });
+
+    const signIn = async (x: typeof a) => ({ sd_session: (await x.app.inject({ method: "POST", url: "/api/auth/login", payload: { email: "owner@demo.example", password: "password123" } })).cookies.find((c) => c.name === "sd_session")!.value });
+    const name = async (x: typeof a) => (await x.app.inject({ method: "GET", url: "/api/auth/me", cookies: await signIn(x) })).json().businesses.find((y: { id: string }) => y.id === biz.id)?.name;
+    expect((await a.app.inject({ method: "PUT", url: `/api/b/${biz.id}/profile`, cookies: await signIn(a), payload: { name: "Demo Pizza 2" } })).statusCode).toBe(200);
+    expect([...store.files.keys()].some((k) => k.startsWith(`biz/${biz.id}/`))).toBe(true);
+    expect([...store.files.keys()].filter((k) => k.startsWith("user/") || k.startsWith("email/"))).toEqual([]);
+    expect(store.tables.get("amicable_businesses")?.get(biz.id)).toMatchObject({ slug: biz.slug });
+
+    // The change made on A is there on B.
+    vi.setSystemTime(Date.now() + 5000);
+    expect(await name(b)).toBe("Demo Pizza 2");
+    // Half a day later a new instance starts over from its own fresh seed.
+    vi.setSystemTime(Date.now() + 13 * 60 * 60_000);
+    const c = await instance({ dbFile: copy() });
+    expect(await name(c)).toBe("Demo Pizza");
   });
 });

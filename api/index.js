@@ -10037,6 +10037,7 @@ async function buildApp(deps) {
 import crypto16 from "node:crypto";
 var BUCKET = "amicable";
 var FRESH_MS = 3e3;
+var DEMO_KEEP_MS = 12 * 60 * 6e4;
 function cloudFromEnv(db, onReplaced) {
   const url = process.env.SUPABASE_URL?.trim().replace(/\/+$/, "");
   const key2 = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
@@ -10107,7 +10108,38 @@ var CloudSync = class {
   // ---------- local database ----------
   isDemo(bid) {
     const r = this.db.prepare("SELECT is_demo FROM businesses WHERE id = ?").get(bid);
-    return !r || r.is_demo === 1;
+    return r?.is_demo === 1;
+  }
+  // ---------- database tables (what the Supabase table editor shows) ----------
+  /** Upsert rows into a Supabase table. Best effort: Storage above is what instances load from. */
+  async upsert(table, rows, conflict) {
+    if (!rows.length) return;
+    try {
+      const res = await fetch(`${this.url}/rest/v1/${table}?on_conflict=${conflict}`, {
+        method: "POST",
+        headers: this.headers({ "Content-Type": "application/json", Prefer: "resolution=merge-duplicates,return=minimal" }),
+        body: JSON.stringify(rows),
+        signal: AbortSignal.timeout(8e3)
+      });
+      if (!res.ok) console.warn(`[cloud] table ${table}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+    } catch (err) {
+      console.warn(`[cloud] table ${table}:`, err instanceof Error ? err.message : err);
+    }
+  }
+  userRow(u) {
+    return { id: u.id, email: u.email, name: u.name, password_hash: u.password_hash ?? "", created_at: u.created_at };
+  }
+  /** The business, its people, their Google links and memberships, as database rows. */
+  async saveTables(snap, biz) {
+    const users = (snap.tables.users ?? []).map((u) => this.userRow(u));
+    await Promise.all([
+      this.upsert("amicable_businesses", [{ id: snap.bid, slug: biz.slug, version: snap.ver, snapshot: snap, updated_at: new Date(snap.ver).toISOString() }], "id"),
+      this.upsert("amicable_users", users, "id")
+    ]);
+    await Promise.all([
+      this.upsert("amicable_memberships", (snap.tables.memberships ?? []).map((m) => ({ user_id: m.user_id, business_id: m.business_id, role: m.role })), "user_id,business_id"),
+      this.upsert("amicable_oauth_accounts", (snap.tables.oauth_accounts ?? []).map((o) => ({ provider: o.provider, subject: o.subject, user_id: o.user_id, email: o.email ?? "", created_at: o.created_at })), "provider,subject")
+    ]);
   }
   snapshot(bid, ver) {
     const tables = {};
@@ -10158,12 +10190,12 @@ var CloudSync = class {
   async ensureBusiness(bid, force = false) {
     if (!/^[0-9a-f-]{36}$/i.test(bid)) return;
     const local2 = this.db.prepare("SELECT is_demo FROM businesses WHERE id = ?").get(bid);
-    if (local2?.is_demo === 1) return;
     const now = Date.now();
     if (local2 && !force && now - (this.checked.get(bid) ?? 0) < FRESH_MS) return;
     this.checked.set(bid, now);
     const remote = await this.get(`ver/${bid}.json`);
     if (!remote || local2 && remote.ver <= (this.have.get(bid) ?? 0)) return;
+    if (local2?.is_demo === 1 && remote.ver < now - DEMO_KEEP_MS) return;
     const snap = await this.get(`biz/${bid}/${remote.ver}.json`);
     if (snap && snap.v === 1 && snap.bid === bid && snap.ver === remote.ver) this.restore(snap);
   }
@@ -10216,7 +10248,6 @@ var CloudSync = class {
   }
   /** Save a business, its version stamp, and the indexes that find it (email, user, slug). */
   async save(bid) {
-    if (this.isDemo(bid)) return;
     const ver = Math.max(Date.now(), (this.have.get(bid) ?? 0) + 1);
     const snap = this.snapshot(bid, ver);
     const biz = snap.tables.businesses?.[0];
@@ -10229,7 +10260,8 @@ var CloudSync = class {
     this.checked.set(bid, Date.now());
     await Promise.all([
       this.put(`slug/${String(biz.slug)}.json`, { bid }),
-      ...(snap.tables.users ?? []).map((u) => this.saveUser(String(u.id)))
+      this.saveTables(snap, biz),
+      ...this.isDemo(bid) ? [] : (snap.tables.users ?? []).map((u) => this.saveUser(String(u.id)))
     ]);
   }
   async saveUser(uid) {
@@ -10244,6 +10276,8 @@ var CloudSync = class {
     const ver = Math.max(Date.now(), (this.haveUser.get(uid) ?? 0) + 1);
     const rec = { ver, user, oauth, resets, state, businesses };
     await this.put(`user/${uid}.json`, rec);
+    await this.upsert("amicable_users", [this.userRow(user)], "id");
+    await this.upsert("amicable_oauth_accounts", oauth.map((o) => ({ provider: o.provider, subject: o.subject, user_id: o.user_id, email: o.email ?? "", created_at: o.created_at })), "provider,subject");
     this.haveUser.set(uid, ver);
     this.checkedUser.set(uid, Date.now());
     await Promise.all([
@@ -10423,9 +10457,8 @@ async function handler(req, res) {
   if (now - lastTick > 15e3) {
     lastTick = now;
     const cloudOn = !!(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
-    const isDemo = (bid) => services.db.prepare("SELECT is_demo FROM businesses WHERE id = ?").get(bid)?.is_demo === 1;
     try {
-      services.tickKitchens((bid) => !cloudOn || isDemo(bid));
+      services.tickKitchens(() => !cloudOn);
     } catch (err) {
       console.warn("[kitchen] tick failed:", err);
     }
