@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { makeEnv, register, scriptedClient, text, toolUse, lastToolResults } from "./helpers";
 import { SentenceStream, sentenceEnd, speakSentences, fillerFor } from "../server/ai/speech";
+import { endpointMs } from "../src/voice";
 
 describe("sentence stream", () => {
   it("hands over each sentence as soon as it's complete", () => {
@@ -31,6 +32,47 @@ describe("sentence stream", () => {
   it("fillers fit the tool and don't repeat", () => {
     expect(["Checking the kitchen.", "One sec, looking at the kitchen."]).toContain(fillerFor(["kitchen_orders"], null));
     for (let i = 0; i < 20; i++) expect(fillerFor(["kitchen_orders"], "Checking the kitchen.")).toBe("One sec, looking at the kitchen.");
+  });
+});
+
+describe("endpointing (how long a pause means 'done talking')", () => {
+  it("is quick after a complete sentence and patient mid-thought", () => {
+    expect(endpointMs("What's on the menu today")).toBe(700);
+    expect(endpointMs("yes")).toBe(700);
+    expect(endpointMs("Order twenty pounds of")).toBe(1600);
+    expect(endpointMs("Text Maria and")).toBe(1600);
+    expect(endpointMs("Remind me tomorrow,")).toBe(1600);
+    expect(endpointMs("Add")).toBe(1100);
+  });
+});
+
+describe("one-minute cache for the overview, weather and crowd", () => {
+  type M = { role: string; content: unknown };
+  const lastUser = (ms: M[]) => [...ms].reverse().find((m) => m.role === "user" && typeof m.content === "string")?.content as string;
+  it("reuses a fresh overview, and drops it once Amicable changes something", async () => {
+    const m = scriptedClient((req) => {
+      if (lastToolResults(req.messages)) return text("Done and dusted.");
+      return /remind/i.test(lastUser(req.messages as M[]))
+        ? toolUse({ name: "create_task", input: { title: "Call the dairy", notes: null, due_date: null, due_time: null, priority: "normal" } })
+        : toolUse({ name: "business_overview", input: {} });
+    });
+    const env = await makeEnv({ client: m.client });
+    const { cookies, bid } = await register(env.app, { email: "cache@test.example", business: { name: "Cache Cafe", categories: ["restaurant"], timezone: "America/New_York" } });
+    let sessionId: string | null = null;
+    let carry: string | null = null;
+    const ask = async (t: string) => {
+      const res = await env.app.inject({ method: "POST", url: `/api/b/${bid}/assistant`, cookies, payload: { text: t, mode: "voice", sessionId, carry } });
+      const body = res.json() as { sessionId: string; carry: string; timing: { tools: { name: string; cached?: boolean }[] } };
+      sessionId = body.sessionId;
+      carry = body.carry;
+      return body.timing.tools;
+    };
+    const warm = await env.app.inject({ method: "POST", url: `/api/b/${bid}/amicable/warm`, cookies, payload: {} });
+    expect(warm.statusCode).toBe(200);
+    expect(await ask("Give me the rundown")).toEqual([{ name: "business_overview", ms: expect.any(Number), ok: true, cached: true }]);
+    expect(await ask("Remind me to call the dairy")).toEqual([expect.objectContaining({ name: "create_task", ok: true })]);
+    expect((await ask("And the rundown again?"))[0]).not.toHaveProperty("cached");
+    expect((await ask("Rundown once more"))[0]).toHaveProperty("cached", true);
   });
 });
 

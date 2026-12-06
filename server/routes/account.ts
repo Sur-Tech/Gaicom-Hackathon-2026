@@ -344,15 +344,24 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
 
   // The browser's side of a voice turn's timing (dev overlay on): into the server log, one line.
   const timingLimit = limiter(120, 60_000);
+  // The voice panel opened: look up the overview, weather and crowd now (kept a minute), so the
+  // first question doesn't wait on them.
+  app.post("/api/b/:bid/amicable/warm", async (req) => {
+    timingLimit(req, "warm");
+    const c = ctx(req);
+    await assistant.warm(c.user.id, c.user.name, c.business.id);
+    return { ok: true };
+  });
+
   app.post("/api/b/:bid/amicable/timing", async (req) => {
     timingLimit(req, "timing");
     const n = z.number().int().min(0).max(600_000).nullable();
     const t = parse(z.object({
-      endpointMs: n, serverMs: n, modelMs: n, toolMs: n, networkMs: n, firstByteMs: n, playMs: n, totalMs: n,
+      endpointMs: n, serverMs: n, modelMs: n, toolMs: n, networkMs: n, firstTextMs: n.optional(), firstByteMs: n, playMs: n, totalMs: n,
       voice: z.enum(["natural", "browser", "none"]), path: z.enum(["shortcut", "model"]).nullable(), tools: z.array(z.string().max(60)).max(20),
     }), req.body);
     const f = (x: number | null) => (x == null ? "-" : String(x));
-    console.info(`[voice-turn] total=${f(t.totalMs)} silence=${f(t.endpointMs)} server=${f(t.serverMs)} (model=${f(t.modelMs)} tools=${f(t.toolMs)}) net=${f(t.networkMs)} firstByte=${f(t.firstByteMs)} play=${f(t.playMs)} voice=${t.voice} path=${t.path ?? "-"} ${t.tools.join(",")}`);
+    console.info(`[voice-turn] total=${f(t.totalMs)} silence=${f(t.endpointMs)} server=${f(t.serverMs)} (model=${f(t.modelMs)} tools=${f(t.toolMs)}) net=${f(t.networkMs)} firstText=${f(t.firstTextMs ?? null)} firstByte=${f(t.firstByteMs)} play=${f(t.playMs)} voice=${t.voice} path=${t.path ?? "-"} ${t.tools.join(",")}`);
     return { ok: true };
   });
 

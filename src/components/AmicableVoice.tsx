@@ -7,9 +7,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Ear, EarOff, Mic, Paperclip, Send, Square, Upload, X } from "lucide-react";
-import { api, upload } from "../api";
+import { ApiError, api, streamLines, upload } from "../api";
 import { useBiz, useSession } from "../session";
-import { DEFAULT_RATE, canPlaySound, englishVoices, pickVoice, setVoicePrefs, speakable, ttsAvailable, useHandsFree, voicePrefs, SpeechRecognitionImpl, type TalkPhase, type TurnTiming } from "../voice";
+import { DEFAULT_RATE, canPlaySound, englishVoices, pickVoice, setVoicePrefs, speakable, ttsAvailable, useHandsFree, voicePrefs, SpeechRecognitionImpl, type OnPiece, type TalkPhase, type TurnTiming } from "../voice";
 import "../styles/memory.css";
 import "../styles/amicable-voice.css";
 import { notify } from "../notify";
@@ -20,6 +20,7 @@ interface Action { kind: string; label: string; link?: string; undo?: { kind: st
 /** Where the server's time went on a turn (model calls and each tool, in ms). */
 interface ServerTiming { totalMs: number; path: "shortcut" | "model"; model: number[]; tools: { name: string; ms: number; ok: boolean }[] }
 interface Reply { sessionId: string; reply: string; actions?: Action[]; carry?: string; personal?: unknown; timing?: ServerTiming }
+type StreamEvent = { type: "say" | "filler"; text: string } | ({ type: "done" } & Reply) | { type: "error"; status: number; message: string };
 const DEBUG_KEY = "amicable.debug";
 /** The timing overlay: on in development, or after opening the app once with ?debug=voice (?debug=off hides it). */
 function debugOn(): boolean {
@@ -165,11 +166,18 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
     try { sessionStorage.setItem(`${key}.carry`, c); } catch { /* storage full: the in-memory copy still works */ }
   };
 
-  const ask = async (text: string) => {
-    let r: Reply;
+  const ask = async (text: string, onPiece?: OnPiece) => {
+    let r: Reply | null = null;
     const started = Date.now();
     try {
-      r = await api<Reply>(b("/assistant"), { body: { sessionId: sid.current, text, mode: "voice", carry: carry.current, personal: loadPersonal(business.id) } });
+      // Streamed: each sentence is spoken as soon as it's written; "done" carries the whole reply.
+      await streamLines<StreamEvent>(b("/assistant/stream"), { sessionId: sid.current, text, mode: "voice", carry: carry.current, personal: loadPersonal(business.id) }, (ev) => {
+        if (ev.type === "say" || ev.type === "filler") onPiece?.(ev.text, ev.type);
+        else if (ev.type === "done") r = ev;
+        else if (ev.type === "error") throw new ApiError(ev.status, ev.message);
+      });
+      if (!r) throw new ApiError(0, "The connection dropped. Please try again.");
+      r = r as Reply;
       serverTiming.current = r.timing ?? null;
       keepPersonal(business.id, r.personal);
       // A long task finished while the owner looked elsewhere: tell them.
@@ -206,6 +214,13 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
     ackLine: () => ACKS[Math.floor(Math.random() * ACKS.length)],
     onTiming,
   });
+  // Panel opened: have the server look up the usual first questions' facts now (at most once a minute).
+  const warmed = useRef(0);
+  useEffect(() => {
+    if (!open || Date.now() - warmed.current < 60_000) return;
+    warmed.current = Date.now();
+    void api(b("/amicable/warm"), { body: {} }).catch(() => undefined);
+  }, [open, b]);
   // Warm the short replies in the natural voice so the wake-up answer is instant.
   useEffect(() => {
     if (!natural) return;
@@ -376,8 +391,10 @@ export function stages(c: TurnTiming, server: ServerTiming | null) {
     modelMs: server?.model.reduce((x, y) => x + y, 0) ?? null,
     toolMs: server?.tools.reduce((x, y) => x + y.ms, 0) ?? null,
     networkMs: round != null && server ? Math.max(0, round - server.totalMs) : null,
-    firstByteMs: d(c.reply, c.firstByte),
-    playMs: d(c.firstByte || c.reply, c.playing),
+    /** Sent → the first sentence (or filler) streamed back: what the voice waits on. */
+    firstTextMs: d(c.sent, c.firstText || c.reply),
+    firstByteMs: d(c.firstText || c.reply, c.firstByte),
+    playMs: d(c.firstByte || c.firstText || c.reply, c.playing),
     totalMs: d(c.speechEnd || c.sent, c.playing),
   };
 }
@@ -392,7 +409,8 @@ function TimingOverlay({ t }: { t: { client: TurnTiming; server: ServerTiming | 
     [`  model ${t.server?.model.length ?? 0}× ${t.server?.model.join(" + ") ?? ""}`, st.modelMs],
     ...(t.server?.tools ?? []).map((x): [string, number | null] => [`  ${x.name}${x.ok ? "" : " (failed)"}`, x.ms]),
     ["network + overhead", st.networkMs],
-    ["reply → first audio byte", st.firstByteMs],
+    ["sent → first sentence back", st.firstTextMs],
+    ["first sentence → first audio byte", st.firstByteMs],
     [`→ sound starts (${t.client.voice})`, st.playMs],
     ["TOTAL speech end → sound", st.totalMs],
   ];

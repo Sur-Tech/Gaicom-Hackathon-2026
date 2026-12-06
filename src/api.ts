@@ -41,6 +41,45 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   return data as T;
 }
 
+/**
+ * POST and read the answer as it's written: one JSON object per line (NDJSON), each handed to
+ * `onEvent` the moment its line arrives.
+ */
+export async function streamLines<T>(path: string, body: unknown, onEvent: (ev: T) => void): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), credentials: "same-origin" });
+  } catch {
+    throw new ApiError(0, "Can't reach the server right now. Check your connection and try again.");
+  }
+  if (!res.ok || !res.body) throw failure(res, parseBody(await res.text()), "Request");
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  const emit = (line: string) => {
+    const t = line.trim();
+    if (!t) return;
+    const ev = parseBody(t);
+    if (ev) onEvent(ev as T);
+  };
+  for (;;) {
+    let chunk: ReadableStreamReadResult<Uint8Array>;
+    try {
+      chunk = await reader.read();
+    } catch {
+      throw new ApiError(0, "The connection dropped. Please try again.");
+    }
+    if (chunk.done) break;
+    buf += dec.decode(chunk.value, { stream: true });
+    let nl: number;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      emit(buf.slice(0, nl));
+      buf = buf.slice(nl + 1);
+    }
+  }
+  emit(buf + dec.decode());
+}
+
 /** Upload one file as multipart/form-data. */
 export async function upload<T>(path: string, file: File, fields: Record<string, string> = {}): Promise<T> {
   const form = new FormData();

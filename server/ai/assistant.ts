@@ -70,6 +70,9 @@ export interface AssistantAction {
 }
 
 const MAX_ROUNDS = 8;
+/** Read-only lookups that are slow-ish and asked often: kept for a minute (cleared when anything else runs). */
+const CACHEABLE = new Set(["business_overview", "get_weather", "get_expected_crowd", "today_outlook"]);
+const CACHE_MS = 60_000;
 export type ChatMode = "text" | "voice";
 
 /** What happened in one turn and how long each part took (server log, eval harness, dev overlay). */
@@ -81,11 +84,11 @@ export interface TurnTrace {
   /** Each model call, in order: how long it took and how many tools it asked for. */
   model: { ms: number; tools: number; inTokens: number; outTokens: number }[];
   /** Each tool run, in order. */
-  tools: { name: string; input: unknown; ms: number; ok: boolean; result: string }[];
+  tools: { name: string; input: unknown; ms: number; ok: boolean; result: string; cached?: boolean }[];
 }
 /** The part of a trace that's safe and small enough to send to the browser. */
 export function timingOf(t: TurnTrace) {
-  return { totalMs: t.totalMs, path: t.path, model: t.model.map((m) => m.ms), tools: t.tools.map((x) => ({ name: x.name, ms: x.ms, ok: x.ok })) };
+  return { totalMs: t.totalMs, path: t.path, model: t.model.map((m) => m.ms), tools: t.tools.map((x) => ({ name: x.name, ms: x.ms, ok: x.ok, ...(x.cached ? { cached: true } : {}) })) };
 }
 
 /** A clear "yes" in the owner's latest words (and no "no"). */
@@ -249,6 +252,7 @@ const carrySign = (payload: string) => {
 
 export class Assistant {
   private sessions = new Map<string, AssistantSession>();
+  private toolCache = new Map<string, { at: number; out: unknown }>();
 
   constructor(private s: Services) {}
 
@@ -740,10 +744,11 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       /** Run a tool and record it in the trace. */
       const runTimed = async (name: string, input: unknown) => {
         const t0 = Date.now();
-        const row = { name, input, ms: 0, ok: false, result: "" };
+        const row: TurnTrace["tools"][number] = { name, input, ms: 0, ok: false, result: "" };
         trace.tools.push(row);
         try {
-          const out = await this.run(b, s, userName, name, input, actions);
+          const { out, cached } = await this.runCached(b, s, userName, name, input, actions);
+          if (cached) row.cached = true;
           row.ok = !(out && typeof out === "object" && (out as { ok?: unknown }).ok === false);
           row.result = JSON.stringify(out).slice(0, 4000);
           return out;
@@ -1017,6 +1022,38 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     if (contact) return { address: (need === "email" ? contact.email : contact.phone)!, name: contact.name };
     const c = ws.listCustomers({ q: want, limit: 5 }).find((x) => (need === "email" ? x.email : x.phone && Caller.e164(x.phone)));
     return c ? { address: (need === "email" ? c.email : c.phone)!, name: c.name } : null;
+  }
+
+  /**
+   * run(), but the overview, weather and crowd come from a one-minute cache. Any other tool
+   * clears this business's cache first, so a change Amicable just made shows up right away.
+   */
+  private async runCached(b: BusinessProfile, s: AssistantSession, userName: string, name: string, input: unknown, actions: AssistantAction[]): Promise<{ out: unknown; cached: boolean }> {
+    if (!CACHEABLE.has(name)) {
+      for (const k of this.toolCache.keys()) if (k.startsWith(`${b.id}|`)) this.toolCache.delete(k);
+      return { out: await this.run(b, s, userName, name, input, actions), cached: false };
+    }
+    const key = `${b.id}|${name}|${JSON.stringify(input ?? {})}`;
+    const hit = this.toolCache.get(key);
+    if (hit && Date.now() - hit.at < CACHE_MS) return { out: hit.out, cached: true };
+    const out = await this.run(b, s, userName, name, input, actions);
+    if (!(out && typeof out === "object" && (out as { ok?: unknown }).ok === false)) {
+      for (const [k, v] of this.toolCache) if (Date.now() - v.at >= CACHE_MS) this.toolCache.delete(k);
+      this.toolCache.set(key, { at: Date.now(), out });
+    }
+    return { out, cached: false };
+  }
+
+  /** The voice panel just opened: fetch the overview, weather and crowd now, so the first question is quick. */
+  async warm(userId: string, userName: string, bid: string): Promise<void> {
+    const s = this.session(null, userId, bid);
+    try {
+      const b = this.s.platform.getBusiness(bid);
+      const enabled = new Set(this.tools(bid).map((t) => t.name));
+      await Promise.all([...CACHEABLE].filter((n) => enabled.has(n)).map((n) => this.runCached(b, s, userName, n, {}, []).catch(() => null)));
+    } finally {
+      this.sessions.delete(s.id);
+    }
   }
 
   private async run(b: BusinessProfile, sess: AssistantSession, userName: string, name: string, input: unknown, actions: AssistantAction[]): Promise<unknown> {

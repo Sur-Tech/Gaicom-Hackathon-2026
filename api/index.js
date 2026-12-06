@@ -6008,8 +6008,10 @@ function simulateWeek(live, bid, days = 7) {
 var formatDay = (date) => (/* @__PURE__ */ new Date(`${date}T12:00:00Z`)).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "short", day: "numeric" });
 var listWords = (xs) => xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : xs[0] ?? "";
 var MAX_ROUNDS = 8;
+var CACHEABLE = /* @__PURE__ */ new Set(["business_overview", "get_weather", "get_expected_crowd", "today_outlook"]);
+var CACHE_MS = 6e4;
 function timingOf(t) {
-  return { totalMs: t.totalMs, path: t.path, model: t.model.map((m) => m.ms), tools: t.tools.map((x) => ({ name: x.name, ms: x.ms, ok: x.ok })) };
+  return { totalMs: t.totalMs, path: t.path, model: t.model.map((m) => m.ms), tools: t.tools.map((x) => ({ name: x.name, ms: x.ms, ok: x.ok, ...x.cached ? { cached: true } : {} })) };
 }
 var YES = /\b(yes|yeah|yep|yup|sure|ok(ay)?|go ahead|do it|confirm(ed)?|please do|sounds good|absolutely|correct|that'?s right|affirmative)\b/i;
 var NO = /\b(no|nope|don'?t|do not|cancel that|stop|wait|hold on|never ?mind)\b/i;
@@ -6152,6 +6154,7 @@ var Assistant = class {
   }
   s;
   sessions = /* @__PURE__ */ new Map();
+  toolCache = /* @__PURE__ */ new Map();
   session(id2, userId, bid, carry = null) {
     const now = this.s.clock();
     for (const [k, v] of this.sessions) if (now - v.lastActivity > TTL) this.sessions.delete(k);
@@ -6684,7 +6687,8 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         const row = { name, input, ms: 0, ok: false, result: "" };
         trace.tools.push(row);
         try {
-          const out = await this.run(b, s, userName, name, input, actions);
+          const { out, cached } = await this.runCached(b, s, userName, name, input, actions);
+          if (cached) row.cached = true;
           row.ok = !(out && typeof out === "object" && out.ok === false);
           row.result = JSON.stringify(out).slice(0, 4e3);
           return out;
@@ -6951,6 +6955,36 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     if (contact) return { address: need === "email" ? contact.email : contact.phone, name: contact.name };
     const c = ws.listCustomers({ q: want, limit: 5 }).find((x) => need === "email" ? x.email : x.phone && Caller.e164(x.phone));
     return c ? { address: need === "email" ? c.email : c.phone, name: c.name } : null;
+  }
+  /**
+   * run(), but the overview, weather and crowd come from a one-minute cache. Any other tool
+   * clears this business's cache first, so a change Amicable just made shows up right away.
+   */
+  async runCached(b, s, userName, name, input, actions) {
+    if (!CACHEABLE.has(name)) {
+      for (const k of this.toolCache.keys()) if (k.startsWith(`${b.id}|`)) this.toolCache.delete(k);
+      return { out: await this.run(b, s, userName, name, input, actions), cached: false };
+    }
+    const key2 = `${b.id}|${name}|${JSON.stringify(input ?? {})}`;
+    const hit = this.toolCache.get(key2);
+    if (hit && Date.now() - hit.at < CACHE_MS) return { out: hit.out, cached: true };
+    const out = await this.run(b, s, userName, name, input, actions);
+    if (!(out && typeof out === "object" && out.ok === false)) {
+      for (const [k, v] of this.toolCache) if (Date.now() - v.at >= CACHE_MS) this.toolCache.delete(k);
+      this.toolCache.set(key2, { at: Date.now(), out });
+    }
+    return { out, cached: false };
+  }
+  /** The voice panel just opened: fetch the overview, weather and crowd now, so the first question is quick. */
+  async warm(userId, userName, bid) {
+    const s = this.session(null, userId, bid);
+    try {
+      const b = this.s.platform.getBusiness(bid);
+      const enabled = new Set(this.tools(bid).map((t) => t.name));
+      await Promise.all([...CACHEABLE].filter((n) => enabled.has(n)).map((n) => this.runCached(b, s, userName, n, {}, []).catch(() => null)));
+    } finally {
+      this.sessions.delete(s.id);
+    }
   }
   async run(b, sess, userName, name, input, actions) {
     const bid = b.id;
@@ -9406,6 +9440,12 @@ The link works once. If you didn't ask for this, ignore this email; your passwor
     return { ...out, timing: timingOf(trace), personal: assistant.personalOf(c.business.id, c.user.id) };
   });
   const timingLimit = limiter(120, 6e4);
+  app.post("/api/b/:bid/amicable/warm", async (req) => {
+    timingLimit(req, "warm");
+    const c = ctx(req);
+    await assistant.warm(c.user.id, c.user.name, c.business.id);
+    return { ok: true };
+  });
   app.post("/api/b/:bid/amicable/timing", async (req) => {
     timingLimit(req, "timing");
     const n = z2.number().int().min(0).max(6e5).nullable();
@@ -9415,6 +9455,7 @@ The link works once. If you didn't ask for this, ignore this email; your passwor
       modelMs: n,
       toolMs: n,
       networkMs: n,
+      firstTextMs: n.optional(),
       firstByteMs: n,
       playMs: n,
       totalMs: n,
@@ -9423,7 +9464,7 @@ The link works once. If you didn't ask for this, ignore this email; your passwor
       tools: z2.array(z2.string().max(60)).max(20)
     }), req.body);
     const f = (x) => x == null ? "-" : String(x);
-    console.info(`[voice-turn] total=${f(t.totalMs)} silence=${f(t.endpointMs)} server=${f(t.serverMs)} (model=${f(t.modelMs)} tools=${f(t.toolMs)}) net=${f(t.networkMs)} firstByte=${f(t.firstByteMs)} play=${f(t.playMs)} voice=${t.voice} path=${t.path ?? "-"} ${t.tools.join(",")}`);
+    console.info(`[voice-turn] total=${f(t.totalMs)} silence=${f(t.endpointMs)} server=${f(t.serverMs)} (model=${f(t.modelMs)} tools=${f(t.toolMs)}) net=${f(t.networkMs)} firstText=${f(t.firstTextMs ?? null)} firstByte=${f(t.firstByteMs)} play=${f(t.playMs)} voice=${t.voice} path=${t.path ?? "-"} ${t.tools.join(",")}`);
     return { ok: true };
   });
   app.post("/api/b/:bid/assistant/stream", async (req, reply) => {
