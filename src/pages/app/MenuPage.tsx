@@ -37,7 +37,7 @@ function ItemEditor({ item, onClose, onSaved }: { item: MenuItem; onClose: () =>
 
 export default function MenuPage() {
   const { b, can } = useBiz();
-  const { data, error, setData } = useLoad<{ menu: Menu | null; template: number }>(b("/menu"));
+  const { data, error, setData } = useLoad<{ menu: Menu | null; template: number; today?: string; specials?: { date: string; itemIds: string[]; note: string | null }[] }>(b("/menu"));
   const [editing, setEditing] = useState<MenuItem | null>(null);
   const act = useAction();
   if (error) return <ErrorNote error={error} />;
@@ -66,6 +66,21 @@ export default function MenuPage() {
       ) : (
         <>
           {menu.isDemoData && <Note tone="info">Starter prices are examples — update them to your real prices before taking orders.</Note>}
+          {!!data.specials?.length && (
+            <Card title="Specials">
+              <div className="list">
+                {data.specials.map((sp) => (
+                  <div key={sp.date} className="list-item">
+                    <div className="main">
+                      <b>{sp.date === data.today ? "Today" : new Date(`${sp.date}T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "short", day: "numeric" })}</b>
+                      <span>{sp.itemIds.map((id) => menu.items.find((m) => m.id === id)?.name ?? id).join(", ")}{sp.note ? ` · ${sp.note}` : ""}</span>
+                    </div>
+                    <Badge tone="violet">Special</Badge>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
           {groups.filter(([, l]) => l.length).map(([label, list]) => (
             <Card key={label} title={label} pad={false}>
               <div className="list">

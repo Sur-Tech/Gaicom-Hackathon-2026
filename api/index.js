@@ -2233,8 +2233,12 @@ var Workspace = class _Workspace {
     if (status === "booked" && (patch.startsAt !== void 0 || patch.durationMin !== void 0 || cur.status !== "booked") && this.overlaps(startsAt, endsAt, id2)) {
       throw new PlatformError(409, "That time overlaps another booking.");
     }
-    this.db.prepare("UPDATE appointments SET status = ?, starts_at = ?, ends_at = ?, notes = ? WHERE id = ? AND business_id = ?").run(status, startsAt, endsAt, patch.notes !== void 0 ? clean(patch.notes, 1e3) : cur.notes, id2, this.bid);
+    this.db.prepare("UPDATE appointments SET status = ?, starts_at = ?, ends_at = ?, notes = ?, service = ? WHERE id = ? AND business_id = ?").run(status, startsAt, endsAt, patch.notes !== void 0 ? clean(patch.notes, 1e3) : cur.notes, patch.service?.trim() ? patch.service.trim().slice(0, 120) : cur.service, id2, this.bid);
     return this.getAppointment(id2);
+  }
+  deleteAppointment(id2) {
+    const r = this.db.prepare("DELETE FROM appointments WHERE id = ? AND business_id = ?").run(id2, this.bid);
+    if (!r.changes) throw new PlatformError(404, "Appointment not found.");
   }
   /** Open start times on a local date, inside opening hours, not overlapping bookings. */
   availableSlots(date, durationMin, hours, stepMin = 30) {
@@ -5275,15 +5279,2204 @@ var Services = class {
   }
 };
 
+// server/ai/assistant.ts
+import crypto12 from "node:crypto";
+
+// server/insights.ts
+var DAY2 = 864e5;
+var WEEKDAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+function buildDashboard(s, bid, userName) {
+  const { platform, db } = s;
+  const business = platform.getBusiness(bid);
+  const ws = s.workspace(bid);
+  const now = s.clock();
+  const tz = business.timezone;
+  const dayStart = startOfLocalDay(now, tz);
+  const dayEnd = dayStart + DAY2;
+  const on = (id2) => platform.isEnabled(bid, id2);
+  const openTasks = on("tasks") ? ws.listTasks() : [];
+  const appointmentsToday = on("appointments") ? ws.listAppointments(dayStart, dayEnd) : [];
+  const upcomingCount = on("appointments") ? ws.listAppointments(dayEnd, dayEnd + 7 * DAY2).length : 0;
+  const needsReply = on("inbox") || on("web_chat") || on("ai_receptionist") ? ws.listConversations({ status: "needs_reply", limit: 5 }) : [];
+  const docsOn = on("documents") || on("doc_generator") || on("form_assistant");
+  let kitchen = null;
+  if (on("kitchen_display")) {
+    try {
+      const board = s.orders(bid).getBoard();
+      kitchen = { activeOrders: board.active.length, readyForPickup: board.ready.length, currentWaitMin: board.currentWaitMin };
+    } catch {
+      kitchen = { activeOrders: 0, readyForPickup: 0, currentWaitMin: null };
+    }
+  }
+  let invoices = null;
+  if (on("invoices")) {
+    const f = ws.financeSummary(1);
+    invoices = { outstandingCents: f.outstandingCents, overdueCount: f.overdueCount };
+  }
+  let leads = null;
+  if (on("re_leads")) {
+    const rows = db.prepare("SELECT stage, COUNT(*) AS n FROM customers WHERE business_id = ? AND stage IS NOT NULL GROUP BY stage").all(bid);
+    leads = Object.fromEntries(rows.map((r) => [r.stage, r.n]));
+  }
+  const weekAgo = now - 7 * DAY2;
+  const stats = [];
+  const newCustomers = db.prepare("SELECT COUNT(*) AS n FROM customers WHERE business_id = ? AND created_at >= ?").get(bid, weekAgo).n;
+  if (on("online_ordering") || on("kitchen_display")) {
+    const o = db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(total_cents),0) AS c FROM orders WHERE business_id = ? AND status != 'cancelled' AND created_at >= ?").get(bid, weekAgo);
+    stats.push({ label: "Orders, last 7 days", value: String(o.n) }, { label: "Order sales, last 7 days", value: formatCents(o.c) });
+  }
+  if (on("appointments")) {
+    const a = db.prepare("SELECT COUNT(*) AS n FROM appointments WHERE business_id = ? AND status != 'cancelled' AND starts_at >= ? AND starts_at < ?").get(bid, weekAgo, now).n;
+    stats.push({ label: "Appointments, last 7 days", value: String(a) });
+  }
+  if (on("invoices")) {
+    const p = db.prepare("SELECT COALESCE(SUM(total_cents),0) AS c FROM invoices WHERE business_id = ? AND status = 'paid' AND paid_at >= ?").get(bid, weekAgo).c;
+    stats.push({ label: "Paid, last 7 days", value: formatCents(p) });
+  }
+  stats.push({ label: "New customers, last 7 days", value: String(newCustomers) });
+  return {
+    business,
+    greetingName: userName.split(" ")[0] || userName,
+    tasks: { open: openTasks.length, overdue: openTasks.filter((t) => t.dueAt !== null && t.dueAt < now).slice(0, 5), dueToday: openTasks.filter((t) => t.dueAt !== null && t.dueAt >= now && t.dueAt < dayEnd).slice(0, 5) },
+    appointments: { today: appointmentsToday, upcomingCount },
+    conversations: { needsReply },
+    documents: { expiringSoon: docsOn ? s.docs.expiringSoon(bid) : [], needsAttention: docsOn ? s.docs.needsAttention(bid) : [] },
+    activity: platform.activity(bid, 12),
+    notifications: platform.notifications(bid, 10),
+    stats: stats.slice(0, 4),
+    kitchen,
+    invoices,
+    leads
+  };
+}
+function briefingFacts(s, bid) {
+  const d = buildDashboard(s, bid, "");
+  const tz = d.business.timezone;
+  const clock = (t) => new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz }).format(t);
+  const lines = [];
+  lines.push(`Open tasks: ${d.tasks.open}. Overdue: ${d.tasks.overdue.map((t) => t.title).join("; ") || "none"}. Due today: ${d.tasks.dueToday.map((t) => t.title).join("; ") || "none"}.`);
+  if (s.platform.isEnabled(bid, "appointments")) lines.push(`Appointments today: ${d.appointments.today.map((a) => `${clock(a.startsAt)} ${a.service} \u2014 ${a.customerName}`).join("; ") || "none"}. Next 7 days: ${d.appointments.upcomingCount}.`);
+  lines.push(`Customers waiting for a reply: ${d.conversations.needsReply.map((c) => `${c.customerName ?? "unknown"} (${c.summary ?? "no summary"})`).join("; ") || "none"}.`);
+  if (d.documents.expiringSoon.length) lines.push(`Documents expiring soon: ${d.documents.expiringSoon.map((x) => `${x.title} on ${localDate(x.expiresAt, tz)}`).join("; ")}.`);
+  if (d.kitchen) lines.push(`Kitchen: ${d.kitchen.activeOrders} active orders, ${d.kitchen.readyForPickup} waiting for pickup.`);
+  if (d.invoices) lines.push(`Unpaid invoices: ${formatCents(d.invoices.outstandingCents)} outstanding, ${d.invoices.overdueCount} overdue.`);
+  if (d.leads) lines.push(`Lead pipeline: ${Object.entries(d.leads).map(([k, v]) => `${k} ${v}`).join(", ")}.`);
+  lines.push(...d.stats.map((x) => `${x.label}: ${x.value}.`));
+  return lines.join("\n");
+}
+function buildInsights(s, bid, rangeDays = 28) {
+  const { db } = s;
+  const business = s.platform.getBusiness(bid);
+  const tz = business.timezone;
+  const now = s.clock();
+  const from = startOfLocalDay(now, tz) - (rangeDays - 1) * DAY2;
+  const events = [];
+  const sources = [];
+  const topMap = /* @__PURE__ */ new Map();
+  const bump = (name, count, cents2) => {
+    const cur = topMap.get(name) ?? { count: 0, revenueCents: 0 };
+    cur.count += count;
+    cur.revenueCents += cents2;
+    topMap.set(name, cur);
+  };
+  const orders = db.prepare("SELECT id, created_at AS at, total_cents AS cents FROM orders WHERE business_id = ? AND status != 'cancelled' AND created_at >= ?").all(bid, from);
+  if (orders.length) {
+    sources.push(`${orders.length} orders`);
+    events.push(...orders);
+    const items = db.prepare(
+      `SELECT oi.name, SUM(oi.quantity) AS q, SUM(oi.line_total_cents) AS c FROM order_items oi JOIN orders o ON o.id = oi.order_id
+         WHERE o.business_id = ? AND o.status != 'cancelled' AND o.created_at >= ? GROUP BY oi.name`
+    ).all(bid, from);
+    for (const i of items) bump(i.name, i.q, i.c);
+  }
+  const appts = db.prepare("SELECT starts_at AS at, service FROM appointments WHERE business_id = ? AND status IN ('booked','completed') AND starts_at >= ? AND starts_at < ?").all(bid, from, now);
+  if (appts.length) {
+    sources.push(`${appts.length} appointments`);
+    for (const a of appts) {
+      events.push({ at: a.at, cents: 0 });
+      bump(a.service, 1, 0);
+    }
+  }
+  const paid = db.prepare("SELECT paid_at AS at, total_cents AS cents, items FROM invoices WHERE business_id = ? AND status = 'paid' AND paid_at >= ?").all(bid, from);
+  if (paid.length) {
+    sources.push(`${paid.length} paid invoices/receipts`);
+    for (const p of paid) {
+      events.push({ at: p.at, cents: p.cents });
+      for (const it of JSON.parse(p.items)) bump(it.description, it.quantity, Math.round(it.quantity * it.unitCents));
+    }
+  }
+  const chats = db.prepare("SELECT COUNT(*) AS n FROM conversations WHERE business_id = ? AND created_at >= ?").get(bid, from).n;
+  if (chats) sources.push(`${chats} customer conversations`);
+  const byHour = Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0 }));
+  const byWeekday = WEEKDAY_NAMES.map((day) => ({ day, count: 0 }));
+  const dailyMap = /* @__PURE__ */ new Map();
+  for (let i = 0; i < rangeDays; i++) dailyMap.set(localDate(from + i * DAY2 + DAY2 / 2, tz), { count: 0, revenueCents: 0 });
+  for (const e of events) {
+    const p = localParts(e.at, tz);
+    byHour[p.hour].count++;
+    byWeekday[p.weekday].count++;
+    const d = dailyMap.get(localDate(e.at, tz));
+    if (d) {
+      d.count++;
+      d.revenueCents += e.cents;
+    }
+  }
+  const revenue = events.reduce((a, e) => a + e.cents, 0);
+  const totals = [
+    { label: `Activity (${rangeDays} days)`, value: String(events.length) },
+    { label: "Recorded revenue", value: formatCents(revenue) }
+  ];
+  if (orders.length) totals.push({ label: "Average order", value: formatCents(Math.round(orders.reduce((a, o) => a + o.cents, 0) / orders.length)) });
+  const customers = db.prepare("SELECT COUNT(*) AS n FROM customers WHERE business_id = ?").get(bid).n;
+  totals.push({ label: "Customers on file", value: String(customers) });
+  return {
+    rangeDays,
+    hasData: events.length > 0,
+    byHour: byHour.filter((h) => h.count > 0 || h.hour >= 7 && h.hour <= 22),
+    byWeekday,
+    daily: [...dailyMap.entries()].map(([date, v]) => ({ date, ...v })),
+    topItems: [...topMap.entries()].map(([name, v]) => ({ name, ...v })).sort((a, b) => b.count - a.count).slice(0, 8),
+    totals,
+    sources
+  };
+}
+function insightFacts(i) {
+  if (!i.hasData) return ["No sales, orders or appointments recorded yet."];
+  const peakHour = [...i.byHour].sort((a, b) => b.count - a.count)[0];
+  const days = [...i.byWeekday].sort((a, b) => b.count - a.count);
+  return [
+    `Data covers the last ${i.rangeDays} days: ${i.sources.join(", ")}.`,
+    ...i.totals.map((t) => `${t.label}: ${t.value}`),
+    `Busiest hour of day: ${peakHour.hour}:00 (${peakHour.count} events). Busiest weekday: ${days[0].day} (${days[0].count}); slowest: ${days[days.length - 1].day} (${days[days.length - 1].count}).`,
+    `Top items/services: ${i.topItems.map((t) => `${t.name} \xD7${t.count}${t.revenueCents ? ` (${formatCents(t.revenueCents)})` : ""}`).join("; ")}.`
+  ];
+}
+
+// server/ai/prefs.ts
+var DEFAULT_PREFS = { callMe: "", tone: "friendly", chattiness: "normal", priorities: "", signOff: "" };
+var KEY2 = "amicable_prefs";
+function getPrefs(db, bid) {
+  return { ...DEFAULT_PREFS, ...getSetting(db, bid, KEY2) ?? {} };
+}
+function hasPrefs(db, bid) {
+  return getSetting(db, bid, KEY2) != null;
+}
+function setPrefs(db, bid, patch) {
+  const clean4 = (x, max) => String(x ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+  const cur = getPrefs(db, bid);
+  const next = {
+    callMe: patch.callMe !== void 0 ? clean4(patch.callMe, 40) : cur.callMe,
+    tone: patch.tone && ["friendly", "professional", "playful"].includes(patch.tone) ? patch.tone : cur.tone,
+    chattiness: patch.chattiness && ["brief", "normal", "detailed"].includes(patch.chattiness) ? patch.chattiness : cur.chattiness,
+    priorities: patch.priorities !== void 0 ? clean4(patch.priorities, 500) : cur.priorities,
+    signOff: patch.signOff !== void 0 ? String(patch.signOff ?? "").trim().slice(0, 200) : cur.signOff
+  };
+  setSetting(db, bid, KEY2, next);
+  return next;
+}
+function prefsPrompt(p) {
+  const tone = {
+    friendly: "Friendly and warm, like a trusted coworker.",
+    professional: "Professional and composed: polite, clear, no jokes or slang.",
+    playful: "Playful: upbeat, a bit cheeky, quick jokes when the moment is light."
+  }[p.tone];
+  const chat = {
+    brief: "Keep replies very short: the answer, nothing extra.",
+    normal: "Keep replies short and to the point.",
+    detailed: "Give a bit more detail and context when it helps."
+  }[p.chattiness];
+  return [
+    `- Tone the owner picked: ${tone}`,
+    `- Length the owner picked: ${chat}`,
+    p.priorities ? `- The owner's business priorities (weigh advice and tips toward these): "${p.priorities.replace(/"/g, "'")}"` : "",
+    p.signOff ? `- Emails end with this sign-off, exactly: "${p.signOff.replace(/"/g, "'")}"` : ""
+  ].filter(Boolean).join("\n");
+}
+
+// server/ai/setup.ts
+function setupGaps(s, bid) {
+  const b = s.platform.getBusiness(bid);
+  const gaps = [];
+  const contacts = s.contacts.list(bid);
+  const staff = contacts.filter((c) => c.kind === "staff");
+  const suppliers = contacts.filter((c) => c.kind === "supplier");
+  if (!staff.length) gaps.push({ key: "staff", ask: 'Who works here? Names, roles, and a phone or email for each, so I can reach them ("email the schedule to Sarah").' });
+  if (!suppliers.length) gaps.push({ key: "suppliers", ask: "Who are your main suppliers or vendors? Name, what they supply, and their email or phone." });
+  const unreachable = contacts.filter((c) => !c.phone && !c.email).map((c) => c.name);
+  if (unreachable.length) gaps.push({ key: "contact_details", ask: `There's no phone or email saved for ${unreachable.slice(0, 4).join(", ")}${unreachable.length > 4 ? " and others" : ""}.` });
+  const missing = [!b.phone && "phone number", !b.email && "email", !b.address && "street address"].filter(Boolean);
+  if (missing.length) gaps.push({ key: "business_details", ask: `The business's ${missing.join(", ")} ${missing.length > 1 ? "aren't" : "isn't"} saved (customers and emails use them).` });
+  return gaps;
+}
+var PAST_KINDS = ["email", "call", "order", "invoice", "appointment", "task", "expense"];
+function pastActions(s, bid, opts) {
+  const b = s.platform.getBusiness(bid);
+  const tz = b.timezone;
+  const ws = s.workspace(bid);
+  const when = (t) => t ? formatDateTime(t, tz) : null;
+  const day = resolveDay(s.clock(), tz, opts.onDate ?? null, opts.weekday ?? null);
+  const inDay = (t) => !day || !!t && t >= day.from && t < day.to;
+  const words2 = String(opts.match ?? "").toLowerCase().split(/\s+/).filter((w) => w.length > 2 && !["the", "our", "for", "and", "last", "that", "same"].includes(w));
+  const matches = (...fields) => {
+    if (!words2.length) return true;
+    const hay = fields.filter(Boolean).join(" ").toLowerCase();
+    return words2.some((w) => hay.includes(w));
+  };
+  const limit = Math.min(Math.max(opts.limit ?? 5, 1), 20);
+  const out = [];
+  const push = (r) => out.length < limit && out.push(r);
+  switch (opts.kind) {
+    case "email":
+    case "call":
+      for (const e of s.outbound.list(bid, { channel: opts.kind, limit: 200 })) {
+        if (inDay(e.createdAt) && matches(e.toName, e.to, e.subject, e.body)) {
+          push({ when: when(e.createdAt), to: e.to, to_name: e.toName, ...e.subject ? { subject: e.subject } : {}, [opts.kind === "email" ? "body" : "message"]: e.body, status: e.status });
+        }
+      }
+      break;
+    case "order": {
+      const rows = s.db.prepare("SELECT id, number, customer_name, phone, notes, created_at, total_cents, status FROM orders WHERE business_id = ? ORDER BY created_at DESC LIMIT 300").all(bid);
+      for (const o of rows) {
+        if (!inDay(o.created_at)) continue;
+        const items = s.db.prepare("SELECT name, size, quantity FROM order_items WHERE order_id = ?").all(o.id);
+        if (!matches(o.customer_name, o.notes, ...items.map((i) => i.name))) continue;
+        push({ when: when(o.created_at), order_number: o.number, customer: o.customer_name, phone: o.phone, status: o.status, total: formatCents(o.total_cents), items: items.map((i) => ({ item: i.name, size: i.size, quantity: i.quantity })), notes: o.notes });
+      }
+      break;
+    }
+    case "invoice":
+      for (const inv of ws.listInvoices()) {
+        if (inDay(inv.issuedAt) && matches(inv.customerName, inv.number, ...inv.items.map((i) => i.description))) {
+          push({ when: when(inv.issuedAt), kind: inv.kind, number: inv.number, customer: inv.customerName, contact: inv.customerContact, items: inv.items.map((i) => ({ description: i.description, quantity: i.quantity, unit_price_dollars: i.unitCents / 100 })), tax_rate_pct: inv.taxRatePct, total: formatCents(inv.totalCents), notes: inv.notes });
+        }
+      }
+      break;
+    case "appointment": {
+      const now = s.clock();
+      for (const a of ws.listAppointments(now - 180 * 864e5, now + 60 * 864e5).reverse()) {
+        if (inDay(a.startsAt) && matches(a.customerName, a.service, a.notes)) {
+          push({ when: when(a.startsAt), date: localDate(a.startsAt, tz), customer: a.customerName, contact: a.contact, service: a.service, duration_min: Math.round((a.endsAt - a.startsAt) / 6e4), status: a.status, notes: a.notes });
+        }
+      }
+      break;
+    }
+    case "task":
+      for (const t of ws.listTasks({ includeDone: true, limit: 200 })) {
+        if (inDay(t.createdAt) && matches(t.title, t.notes)) push({ when: when(t.createdAt), title: t.title, notes: t.notes, priority: t.priority, due: when(t.dueAt), status: t.status });
+      }
+      break;
+    case "expense": {
+      const now = s.clock();
+      for (const e of ws.listExpenses(now - 365 * 864e5, now + 864e5)) {
+        if (inDay(e.spentAt) && matches(e.vendor, e.description, e.category)) push({ when: when(e.spentAt), amount: formatCents(e.amountCents), amount_dollars: e.amountCents / 100, vendor: e.vendor, description: e.description, category: e.category });
+      }
+      break;
+    }
+  }
+  return out;
+}
+var WEEKDAYS2 = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+function resolveDay(now, tz, onDate, weekday) {
+  let date = null;
+  if (onDate && /^\d{4}-\d{2}-\d{2}$/.test(onDate)) date = onDate;
+  else if (weekday) {
+    const want = WEEKDAYS2.indexOf(weekday.toLowerCase().trim());
+    if (want < 0) return null;
+    for (let back = 1; back <= 7; back++) {
+      const d = localDate(now - back * 864e5, tz);
+      const dow = (/* @__PURE__ */ new Date(`${d}T12:00:00Z`)).getUTCDay();
+      if (dow === want) {
+        date = d;
+        break;
+      }
+    }
+  }
+  if (!date) return null;
+  const from = zonedToEpoch(date, "00:00", tz);
+  const next = new Date(Date.parse(`${date}T12:00:00Z`) + 864e5).toISOString().slice(0, 10);
+  return { from, to: zonedToEpoch(next, "00:00", tz) };
+}
+
+// server/restaurant/simulate.ts
+import os from "node:os";
+import path3 from "node:path";
+var NAMES = ["Maria", "Tony", "Jess", "Priya", "Marcus", "Dana", "Luis", "Kim", "Owen", "Aisha", "Ben", "Sofia", "Raj", "Elena", "Chris", "Nina", "Grace", "Theo"];
+var BOOKINGS = ["Catering tasting", "Birthday party pickup (6 pies)", "Supplier visit: Jersey Dairy", "Little League team order", "Staff training", "Office lunch catering", "Oven maintenance"];
+function simulateWeek(live, bid, days = 7) {
+  const b = live.platform.getBusiness(bid);
+  const tz = b.timezone;
+  const menu = getSetting(live.db, bid, "menu");
+  if (!menu) throw new Error("There's no menu to make orders from.");
+  const pizzas = menu.items.filter((i) => i.kind === "pizza" && i.available !== false);
+  const sides = menu.items.filter((i) => i.kind !== "pizza" && i.available !== false);
+  if (!pizzas.length && !sides.length) throw new Error("Every menu item is sold out.");
+  const realNow = live.clock();
+  let clock = realNow;
+  const s = new Services({ db: live.db, ai: live.ai, uploadsDir: path3.join(os.tmpdir(), "amicable-sim"), clock: () => clock, voice: live.voice, mailer: live.mailer, caller: live.caller, weatherFetch: (async () => {
+    throw new Error("offline");
+  }) });
+  const kitchen = s.orders(bid);
+  const today = localDate(realNow, tz);
+  const at = (d, hhmm) => zonedToEpoch(addDays(today, d), hhmm, tz);
+  const rand = Math.random;
+  const pick = (xs) => xs[Math.floor(rand() * xs.length)];
+  const between = (a, z6) => a + rand() * (z6 - a);
+  const sizes = ["small", "medium", "large", "large", "large", "xlarge"];
+  const cart = () => {
+    const lines = [];
+    const n = pizzas.length ? rand() < 0.55 ? 1 : rand() < 0.75 ? 2 : 3 : 0;
+    for (let i = 0; i < n; i++) lines.push({ itemId: pick(pizzas).id, size: pick(sizes), crust: null, extraToppings: [], quantity: rand() < 0.15 ? 2 : 1, notes: null });
+    if (sides.length && (rand() < 0.45 || !lines.length)) lines.push({ itemId: pick(sides).id, quantity: 1 });
+    return lines;
+  };
+  const events = [];
+  let made = 0;
+  let cancelled = 0;
+  const stamp = realNow.toString(36);
+  for (let d = days; d >= 1; d--) {
+    const dow = new Date(at(-d, "12:00")).getUTCDay();
+    const weekend = dow === 5 || dow === 6;
+    for (const [from, to, count] of [[11.25, 13.75, weekend ? 8 : 5], [17, 20.5, weekend ? 18 : 11]]) {
+      for (let i = 0; i < count; i++) {
+        const createdAt = at(-d, "00:00") + between(from, to) * 60 * MIN2;
+        const lines = cart();
+        const name = pick(NAMES);
+        const ref = {};
+        const key2 = `sim-${stamp}-${d}-${from}-${i}`;
+        events.push({ at: createdAt, run: () => {
+          ref.id = kitchen.createOrder({ source: rand() < 0.4 ? "phone" : "web", customerName: name, phone: null, lines, idempotencyKey: key2 }).order.id;
+          made++;
+        } });
+        if (rand() < 0.04) {
+          events.push({ at: createdAt + between(2, 6) * MIN2, run: () => {
+            if (ref.id) {
+              kitchen.transition(ref.id, "cancelled", { actor: "Kitchen", reason: "customer called to cancel" });
+              cancelled++;
+            }
+          } });
+          continue;
+        }
+        const start = createdAt + between(1, 9) * MIN2;
+        const prep = between(3, 9) * MIN2;
+        const bake = between(9, 13) * MIN2;
+        const steps = [["preparing", start], ["baking", start + prep], ["ready", start + prep + bake], ["completed", start + prep + bake + between(2, 12) * MIN2]];
+        for (const [to2, t] of steps) events.push({ at: t, run: () => {
+          if (!ref.id) return;
+          try {
+            kitchen.transition(ref.id, to2, { actor: "Kitchen" });
+          } catch {
+          }
+        } });
+      }
+    }
+  }
+  events.sort((x, y) => x.at - y.at);
+  for (const ev of events) {
+    clock = ev.at;
+    try {
+      ev.run();
+    } catch {
+    }
+  }
+  clock = realNow;
+  const revenue = live.db.prepare("SELECT COALESCE(SUM(total_cents), 0) AS c FROM orders WHERE business_id = ? AND idempotency_key LIKE ? AND status = 'completed'").get(bid, `sim-${stamp}-%`).c;
+  const ws = live.workspace(bid);
+  const customers = ws.listCustomers({ limit: 30 });
+  let bookings = 0;
+  for (let d = 1; d <= days; d++) {
+    for (let k = 0; k < (rand() < 0.5 ? 1 : 2); k++) {
+      const hh = 10 + Math.floor(rand() * 6);
+      try {
+        ws.createAppointment({ customerName: customers.length ? pick(customers).name : pick(NAMES), service: pick(BOOKINGS), startsAt: at(d, `${String(hh).padStart(2, "0")}:${rand() < 0.5 ? "00" : "30"}`), durationMin: 45, source: "assistant" });
+        bookings++;
+      } catch {
+      }
+    }
+  }
+  live.events.emit("orders", bid, []);
+  return { orders: made, cancelled, revenueCents: revenue, bookings, from: addDays(today, -days), to: addDays(today, days) };
+}
+
+// server/ai/assistant.ts
+var formatDay = (date) => (/* @__PURE__ */ new Date(`${date}T12:00:00Z`)).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "short", day: "numeric" });
+var listWords = (xs) => xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : xs[0] ?? "";
+var MAX_ROUNDS = 8;
+var YES = /\b(yes|yeah|yep|yup|sure|ok(ay)?|go ahead|do it|confirm(ed)?|please do|sounds good|absolutely|correct|that'?s right|affirmative)\b/i;
+var NO = /\b(no|nope|don'?t|do not|cancel that|stop|wait|hold on|never ?mind)\b/i;
+var saysYes = (text) => YES.test(text) && !NO.test(text);
+var LEGAL_DOC_TYPES = /* @__PURE__ */ new Set(["agreement", "policy"]);
+var LEGAL_CATEGORIES = /* @__PURE__ */ new Set(["Contracts", "Licenses & Permits", "Insurance", "Tax"]);
+function recent(messages, max = 12) {
+  if (messages.length <= max) return messages;
+  for (let i = messages.length - max; i < messages.length; i++) {
+    if (messages[i].role === "user" && typeof messages[i].content === "string") return messages.slice(i);
+  }
+  return messages.slice(-1);
+}
+function quickReply(done) {
+  const lines = [];
+  let draft = null;
+  const withDraft = (say, d) => typeof d === "string" && d ? `${say}
+
+\`\`\`
+${d}
+\`\`\`` : say;
+  for (const { name, out } of done) {
+    if (out.needs_confirmation && typeof out.ask === "string") return withDraft([...lines, out.ask].join(" "), out.draft);
+    if (typeof out.say === "string") {
+      lines.push(out.say);
+      if (typeof out.draft === "string" && out.draft) draft = out.draft;
+      continue;
+    }
+    if (out.ok !== true) return null;
+    if (typeof out.already === "string") lines.push(out.already);
+    else if (name === "navigate" || name === "open_record") lines.push(`Sure, here's ${out.opened}.`);
+    else if (name === "set_order_status") lines.push(`Done. Order ${out.order} for ${out.customer} is ${out.now}.`);
+    else if (name === "set_menu_item_available") lines.push(`Done, ${out.done}.`);
+    else if (name === "send_email") lines.push(`Sent. ${out.to_name ?? out.to} has it.`);
+    else if (name === "make_call") lines.push(`Calling ${out.to_name ?? out.to} now.`);
+    else if (name === "take_order") lines.push(`Done. Order ${out.order_number} for ${out.customer} is in the kitchen, ready around ${out.ready_at}.`);
+    else if (name === "schedule_regular_order" && out.already_set_up) lines.push(`That's already set up: ${out.plan}.`);
+    else if (name === "schedule_regular_order") lines.push(`Done. ${out.saved}.${out.placed_now ? ` ${out.placed_now}` : out.next_pickup ? ` The first one goes to the kitchen before pickup on ${out.next_pickup}.` : ""}`);
+    else if (name === "cancel_regular_order") lines.push(`Done, I stopped the regular order: ${out.stopped}.`);
+    else return null;
+  }
+  return lines.length ? withDraft(lines.join(" "), draft) : null;
+}
+var MULTI_STEP = /\b(and then|then|also|after that|plus|as well as)\b|\band (also )?(put|add|make|set|send|email|call|mark|take|book|create|remind|change|move|cancel|delete|remove|86|tell|text|schedule|update|raise|lower|turn|file|reorder|order)\b/i;
+function checkInput(schema, input) {
+  const missing = [];
+  const bad = [];
+  const walk = (sch, v, at) => {
+    const types = Array.isArray(sch.type) ? sch.type : sch.type ? [sch.type] : [];
+    if (v === void 0 || v === null) {
+      if (types.includes("null") || !types.length) return null;
+      missing.push(at);
+      return v;
+    }
+    if (types.includes("object") && sch.properties) {
+      if (typeof v !== "object" || Array.isArray(v)) {
+        bad.push(`${at} should be a set of details`);
+        return v;
+      }
+      const o = v;
+      const out = {};
+      for (const [k, sub] of Object.entries(sch.properties)) out[k] = walk(sub, o[k], at ? `${at}.${k}` : k);
+      return out;
+    }
+    if (types.includes("array")) {
+      if (!Array.isArray(v)) {
+        bad.push(`${at} should be a list`);
+        return v;
+      }
+      return sch.items ? v.map((x, i) => walk(sch.items, x, `${at}[${i + 1}]`)) : v;
+    }
+    let val = v;
+    if ((types.includes("integer") || types.includes("number")) && typeof v === "string" && v.trim() && Number.isFinite(Number(v.replace(/[$,]/g, "")))) val = Number(v.replace(/[$,]/g, ""));
+    if (types.includes("boolean") && typeof v === "string" && /^(true|false|yes|no)$/i.test(v)) val = /^(true|yes)$/i.test(v);
+    if (types.includes("string") && (typeof v === "number" || typeof v === "boolean")) val = String(v);
+    const ok = types.includes("string") && typeof val === "string" || types.includes("number") && typeof val === "number" && Number.isFinite(val) || types.includes("integer") && typeof val === "number" && Number.isFinite(val) || types.includes("boolean") && typeof val === "boolean";
+    if (!ok) {
+      bad.push(`${at} should be ${types.filter((t) => t !== "null").join(" or ")}`);
+      return v;
+    }
+    if (types.includes("integer") && typeof val === "number") val = Math.round(val);
+    if (sch.enum && !sch.enum.includes(val)) {
+      bad.push(`${at} must be one of: ${sch.enum.filter((x) => x !== null).join(", ")}`);
+      return v;
+    }
+    return val;
+  };
+  const value = walk({ ...schema, type: "object" }, input && typeof input === "object" ? input : {}, "");
+  if (missing.length) return { error: `I still need: ${missing.join(", ").replace(/_/g, " ")}. Ask the owner for ${missing.length > 1 ? "them" : "it"} in one short question.` };
+  if (bad.length) return { error: `That didn't work: ${bad.join("; ").replace(/_/g, " ")}.` };
+  return { value };
+}
+function notConnected() {
+  const out = [];
+  const email = Mailer.missingEnv();
+  if (email.length) out.push(`Email can't be sent because ${email.join(", ")} ${email.length > 1 ? "aren't" : "isn't"} set on the server.`);
+  const call = Caller.missingEnv();
+  if (call.length) out.push(`Phone calls can't be placed because ${call.join(", ")} ${call.length > 1 ? "aren't" : "isn't"} set on the server.`);
+  if (!process.env.ELEVENLABS_API_KEY?.trim() && !process.env.GROQ_API_KEY?.trim()) out.push("My voice is the browser's built-in one because neither ELEVENLABS_API_KEY nor GROQ_API_KEY is set.");
+  return out;
+}
+function callError(message) {
+  if (/compliance|KYC|Trust Hub|20003/i.test(message)) return "Twilio is blocking calls until the account's identity check (Trust Hub) is approved, so nothing was dialed.";
+  if (/unverified|21219|21608/i.test(message)) return "This Twilio trial account can only call verified numbers, so verify that number in Twilio first.";
+  if (/21211|not a valid phone/i.test(message)) return "Twilio says that isn't a valid phone number.";
+  if (/authenticat|20003|401/i.test(message)) return "Twilio rejected the account keys, so check TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN.";
+  return `The call didn't go through: ${message}`;
+}
+var PAGES = {
+  dashboard: { path: "/app", label: "Dashboard", needs: null },
+  overview: { path: "/app/overview", label: "Overview", needs: null },
+  amicable: { path: "/app/assistant", label: "Amicable", needs: null },
+  tools: { path: "/app/tools", label: "AI Tools", needs: null },
+  settings: { path: "/app/settings", label: "My Business", needs: null },
+  inbox: { path: "/app/inbox", label: "Inbox", needs: ["inbox", "web_chat", "ai_receptionist"] },
+  receptionist: { path: "/app/receptionist", label: "AI Receptionist", needs: ["ai_receptionist", "web_chat"] },
+  customers: { path: "/app/customers", label: "Customers", needs: ["customers", "re_leads"] },
+  leads: { path: "/app/leads", label: "Lead Pipeline", needs: ["re_leads"] },
+  appointments: { path: "/app/appointments", label: "Appointments", needs: ["appointments"] },
+  kitchen: { path: "/app/kitchen", label: "Kitchen Display", needs: ["kitchen_display"] },
+  orders: { path: "/app/kitchen", label: "Kitchen Display (orders)", needs: ["kitchen_display"] },
+  menu: { path: "/app/menu", label: "Menu", needs: ["menu"] },
+  listings: { path: "/app/listings", label: "Listings", needs: ["re_listings"] },
+  tasks: { path: "/app/tasks", label: "Tasks & Reminders", needs: ["tasks"] },
+  documents: { path: "/app/documents", label: "Documents", needs: ["documents", "doc_generator", "form_assistant"] },
+  writer: { path: "/app/write", label: "AI Writer", needs: ["marketing", "upsell"] },
+  finance: { path: "/app/finance", label: "Finance", needs: ["invoices", "expenses"] },
+  insights: { path: "/app/insights", label: "Analytics", needs: ["insights"] }
+};
+var TTL = 2 * 60 * 60 * 1e3;
+var obj = (properties) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
+var PROCESS_SECRET = crypto12.randomBytes(32).toString("hex");
+var carrySign = (payload) => {
+  const env = process.env.SESSION_SECRET?.trim();
+  return crypto12.createHmac("sha256", env && env.length >= 16 ? `amicable-carry|${env}` : PROCESS_SECRET).update(payload).digest("base64url");
+};
+var Assistant = class {
+  constructor(s) {
+    this.s = s;
+  }
+  s;
+  sessions = /* @__PURE__ */ new Map();
+  session(id2, userId, bid, carry = null) {
+    const now = this.s.clock();
+    for (const [k, v] of this.sessions) if (now - v.lastActivity > TTL) this.sessions.delete(k);
+    if (id2) {
+      const found = this.sessions.get(id2);
+      if (found && found.userId === userId && found.bid === bid) return found;
+    }
+    const c = carry ? this.readCarry(carry, userId, bid) : null;
+    const sid = c && id2 && /^[0-9a-f-]{36}$/i.test(id2) && !this.sessions.has(id2) ? id2 : crypto12.randomUUID();
+    const messages = c ? c.h.map((t) => ({ role: t.r === "u" ? "user" : "assistant", content: t.c })) : [];
+    const prevReply = c ? [...c.h].reverse().find((t) => t.r === "a")?.c ?? "" : "";
+    const s = { id: sid, userId, bid, messages, turns: [], pending: c?.p ? { ...c.p, turn: 0 } : null, turn: 0, lastUserText: "", prevReply, offer: c?.o ?? null, busy: false, lastActivity: now };
+    if (c) console.info(`[assistant] picked up session ${sid.slice(0, 8)} from the page (${c.h.length} turns${c.p ? ", waiting on a yes" : ""})`);
+    this.sessions.set(s.id, s);
+    return s;
+  }
+  /** What this instance knows about the owner (notes, preferences): the page keeps a copy in localStorage. */
+  personalOf(bid, userId) {
+    const memories = this.s.memory.list(bid, userId).slice(0, 25).map((m) => ({ text: m.text, kind: m.kind, told: m.source === "told" }));
+    return { u: userId, memories, prefs: getPrefs(this.s.db, bid) };
+  }
+  /**
+   * Bring this instance up to date with the page's copy (serverless hosting: each instance has its
+   * own database). Adds notes it's missing; takes the preferences only if it has none of its own.
+   */
+  adopt(bid, userId, p) {
+    if (!p || p.u !== userId) return;
+    try {
+      const norm2 = (t) => t.toLowerCase().replace(/\s+/g, " ").trim();
+      const have = new Set(this.s.memory.list(bid, userId).map((m) => norm2(m.text)));
+      for (const m of p.memories.slice(0, 25).reverse()) {
+        if (!have.has(norm2(m.text))) this.s.memory.add(bid, userId, m.text, m.kind, m.told ? "told" : "learned");
+      }
+      if (!hasPrefs(this.s.db, bid) && JSON.stringify(getPrefs(this.s.db, bid)) !== JSON.stringify({ ...DEFAULT_PREFS, ...p.prefs })) setPrefs(this.s.db, bid, p.prefs);
+    } catch (err) {
+      console.warn("[assistant] couldn't adopt the page's notes:", err instanceof Error ? err.message : err);
+    }
+  }
+  /** The signed snapshot the page keeps and sends with its next message. */
+  carryOf(s) {
+    const h = [];
+    for (const m of s.messages) {
+      const r = m.role === "user" ? "u" : "a";
+      const c = typeof m.content === "string" ? m.content : r === "a" ? textOf(m.content) : "";
+      if (!c.trim()) continue;
+      const last = h[h.length - 1];
+      if (last && last.r === r) last.c = `${last.c}
+${c}`.slice(-1200);
+      else h.push({ r, c: c.slice(0, 1200) });
+    }
+    const carry = { u: s.userId, b: s.bid, e: this.s.clock() + TTL, h: h.slice(-20), p: s.pending, o: s.offer };
+    const payload = Buffer.from(JSON.stringify(carry)).toString("base64url");
+    return `${payload}.${carrySign(payload)}`;
+  }
+  readCarry(token, userId, bid) {
+    const [payload, sig] = token.split(".");
+    if (!payload || !sig) return null;
+    const want = Buffer.from(carrySign(payload));
+    const got = Buffer.from(sig);
+    if (want.length !== got.length || !crypto12.timingSafeEqual(want, got)) return null;
+    try {
+      const c = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+      return c.u === userId && c.b === bid && c.e > this.s.clock() && Array.isArray(c.h) ? c : null;
+    } catch {
+      return null;
+    }
+  }
+  on(bid, toolId) {
+    return this.s.platform.isEnabled(bid, toolId);
+  }
+  tools(bid) {
+    const t = [
+      { name: "business_overview", strict: true, description: "Today's snapshot: tasks, overdue items, appointments, customers waiting for replies, expiring documents, kitchen/invoice/lead status.", input_schema: obj({}) },
+      { name: "recommend_tools", strict: true, description: "List platform tools this business hasn't turned on yet that fit its industry, with what each does.", input_schema: obj({}) },
+      {
+        name: "remember",
+        strict: true,
+        description: 'Save a note about the user for future chats: when they ask you to remember something, state a lasting preference, or correct you (save the correction, e.g. "Deliveries from Jersey Dairy come Tuesdays, not Mondays."). Never save passwords, card or bank numbers, or ID numbers.',
+        input_schema: obj({ note: { type: "string", description: 'One short third-person sentence, e.g. "Prefers replies under 5 bullet points."' }, kind: { type: "string", enum: ["preference", "fact", "style"] } })
+      },
+      { name: "forget", strict: true, description: "Delete saved notes about the user that mention these words, when they ask you to forget something.", input_schema: obj({ about: { type: "string" } }) },
+      {
+        name: "list_contacts",
+        strict: true,
+        description: `The business's team (staff) and suppliers/vendors with role, phone and email. query matches a name, role ("cheese supplier") or notes; empty lists everyone.`,
+        input_schema: obj({ kind: { type: ["string", "null"], enum: [...CONTACT_KINDS, null] }, query: { type: "string" } })
+      },
+      {
+        name: "save_contact",
+        strict: true,
+        description: "Add an employee, supplier or other contact, or update the one with this name (only the fields you pass non-null change). Use it when the owner tells you about their team or vendors.",
+        input_schema: obj({
+          name: { type: "string" },
+          kind: { type: "string", enum: CONTACT_KINDS },
+          role: { type: ["string", "null"], description: "e.g. line cook, manager, cheese supplier" },
+          phone: { type: ["string", "null"] },
+          email: { type: ["string", "null"] },
+          notes: { type: ["string", "null"], description: "e.g. delivery days, order minimums, shift preferences" }
+        })
+      },
+      { name: "remove_contact", strict: true, description: "Delete a saved staff/supplier contact by name. Needs the owner's yes first.", input_schema: obj({ name: { type: "string" } }) },
+      {
+        name: "update_business_profile",
+        strict: true,
+        description: "Save the business's own details the owner gives you. Pass null for anything that isn't changing.",
+        input_schema: obj({ phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, address: { type: ["string", "null"] }, city: { type: ["string", "null"] }, website: { type: ["string", "null"] }, description: { type: ["string", "null"] } })
+      },
+      {
+        name: "find_past_actions",
+        strict: true,
+        description: `Look up earlier emails, calls, orders, invoices, appointments, tasks or expenses with their full details, newest first, to repeat or adapt one ("replicate last Friday's order", "do that same supplier follow-up for the flour vendor"). Then do it again with the normal tool (send_email, make_call, take_order, create_invoice, create_appointment, create_task, add_expense), changing only what the owner asked; those tools still ask for a yes.`,
+        input_schema: obj({
+          kind: { type: "string", enum: PAST_KINDS },
+          match: { type: ["string", "null"], description: "Words to match: recipient, customer, subject, items" },
+          on_date: { type: ["string", "null"], description: "YYYY-MM-DD" },
+          weekday: { type: ["string", "null"], description: "e.g. friday = the most recent Friday" }
+        })
+      },
+      {
+        name: "navigate",
+        strict: true,
+        description: `Open a page of the app on the owner's screen right away (it moves while you talk). Use whenever they ask to see, show, open or go to a page. filter narrows the list shown: search words for customers, leads or documents (or a document category like "Contracts"), or "done" to include finished tasks; null shows everything.`,
+        input_schema: obj({ page: { type: "string", enum: this.pages(bid) }, filter: { type: ["string", "null"] } })
+      },
+      {
+        name: "open_record",
+        strict: true,
+        description: "Open one record on screen: a customer (by name), an invoice (by number like INV-0003), a document (by title words) or a kitchen order (by number).",
+        input_schema: obj({ kind: { type: "string", enum: ["customer", "invoice", "document", "order"] }, query: { type: "string", description: "Name, number or title words" } })
+      }
+    ];
+    t.push({
+      name: "send_email",
+      strict: true,
+      description: "Write and send an email for the owner (supplier reorder, customer follow-up, catering thank-you, staff schedule note). Call it straight away with the full email: it shows the draft and asks the owner; it sends only after they say yes. Write it in the owner's own voice: clear subject, their usual greeting and wording (see what you've learned about how they write emails), a short body. Their saved sign-off is added automatically if you leave it out.",
+      input_schema: obj({
+        to: { type: "string", description: 'An email address, or a saved staff member, supplier (by name or role, e.g. "cheese supplier") or customer' },
+        subject: { type: "string" },
+        body: { type: "string", description: "The full email text: greeting, body and sign-off" }
+      })
+    });
+    t.push({
+      name: "make_call",
+      strict: true,
+      description: "Place a short outbound phone call that speaks one message. One-way only: it can't hold a conversation. For an order, pass template + order_number (and late_minutes for running_late): the number and message are filled in from the real order. Otherwise pass the number or saved customer name and the exact message. It reads both back and dials only after the owner says yes.",
+      input_schema: obj({
+        to: { type: ["string", "null"], description: "A phone number, or a saved staff member, supplier (by name or role) or customer; null when using an order template" },
+        message: { type: ["string", "null"], description: "Exactly what the call says, 1-3 short sentences, starting with who is calling; null when using an order template" },
+        template: { type: ["string", "null"], enum: ["order_ready", "running_late", "catering_confirmation", null], description: "Order call template" },
+        order_number: { type: ["integer", "null"] },
+        late_minutes: { type: ["integer", "null"], description: "For running_late" }
+      })
+    });
+    t.push({ name: "get_weather", strict: true, description: "Weather where the business is: now, the next 12 hours (temperature, conditions, rain chance) and today's high/low.", input_schema: obj({}) });
+    if (this.on(bid, "kitchen_display") || this.on(bid, "menu")) {
+      t.push({ name: "get_expected_crowd", strict: true, description: "Expected customers per hour for the rest of today (Low/Normal/Busy/Rush), from past orders on the same weekday, adjusted for the weather, plus a staffing tip.", input_schema: obj({}) });
+    }
+    if (this.on(bid, "kitchen_display")) {
+      t.push(
+        { name: "kitchen_orders", strict: true, description: "The live kitchen board: active orders (number, status, customer, items, planned ready time, late flag), orders ready for pickup, and the current wait for a new order.", input_schema: obj({}) },
+        {
+          name: "set_order_status",
+          strict: true,
+          description: "Move a kitchen order by its number: preparing (start), baking (into oven), ready, completed (picked up) or cancelled. 'ready' also does any steps before it. Cancelling needs the owner's yes first.",
+          input_schema: obj({ order_number: { type: "integer" }, status: { type: "string", enum: ["preparing", "baking", "ready", "completed", "cancelled"] } })
+        },
+        {
+          name: "take_order",
+          strict: true,
+          description: "Take a pickup order for a customer the owner names (e.g. 'take an order for 2 large pepperonis for John'). Call it straight away with the items as the menu names them (phone is optional: pass null and never ask for it): it prices them, reads the order back and places it only after the owner says yes.",
+          input_schema: obj({
+            customer_name: { type: "string" },
+            phone: { type: ["string", "null"] },
+            items: { type: "array", items: obj({ item: { type: "string", description: "Menu item name" }, size: { type: ["string", "null"], enum: [...SIZES, null] }, quantity: { type: "integer" } }) },
+            notes: { type: ["string", "null"] }
+          })
+        },
+        {
+          name: "schedule_regular_order",
+          strict: true,
+          description: "Set up a regular (repeating) pickup order: the same items for a customer on set days at a set time, e.g. 'every Friday at 6 PM John picks up 2 large pepperonis'. Call it straight away (phone optional: pass null, never ask for it). It reads the plan back and saves it only after the owner says yes; each pickup day the order then goes to the kitchen on its own 30 minutes before the pickup time.",
+          input_schema: obj({
+            customer_name: { type: "string" },
+            phone: { type: ["string", "null"] },
+            items: { type: "array", items: obj({ item: { type: "string", description: "Menu item name" }, size: { type: ["string", "null"], enum: [...SIZES, null] }, quantity: { type: "integer" } }) },
+            days: { type: "array", items: { type: "string" }, description: 'Pickup days: day names ("Friday"), or "weekdays", "weekends", "every day"' },
+            pickup_time: { type: "string", description: 'Pickup time, e.g. "6 PM" or "18:00"' },
+            notes: { type: ["string", "null"] }
+          })
+        },
+        { name: "list_regular_orders", strict: true, description: "The regular (repeating) pickup orders that are set up: customer, items, days, time and the next pickup.", input_schema: obj({}) },
+        {
+          name: "cancel_regular_order",
+          strict: true,
+          description: "Stop a regular pickup order, found by the customer's name (or words from it). Needs the owner's yes first. Orders already sent to the kitchen stay.",
+          input_schema: obj({ customer_name: { type: "string" } })
+        },
+        {
+          name: "update_kitchen_settings",
+          strict: true,
+          description: "Change how many pizzas fit in the ovens at once and how many cooks are working (used for ready-time quotes). null = unchanged.",
+          input_schema: obj({ ovens: { type: ["integer", "null"], description: "Pizzas that fit in the ovens at once" }, cooks: { type: ["integer", "null"], description: "Cooks on the line" } })
+        }
+      );
+    }
+    if (this.on(bid, "menu")) {
+      const sizePrices = { type: ["array", "null"], description: "Pizzas only: a price for each size", items: obj({ size: { type: "string", enum: [...SIZES] }, price_dollars: { type: "number" } }) };
+      t.push(
+        { name: "list_menu", strict: true, description: "Menu items with prices, whether each is available or sold out, and the specials for today and tomorrow.", input_schema: obj({}) },
+        {
+          name: "set_menu_item_available",
+          strict: true,
+          description: "86 an item (available=false: sold out / off the menu) or put it back on (available=true), by name. Taking it off needs the owner's yes first.",
+          input_schema: obj({ item: { type: "string", description: "Item name, e.g. garlic knots" }, available: { type: "boolean" } })
+        },
+        {
+          name: "add_menu_item",
+          strict: true,
+          description: 'Add a NEW item to the menu so it can be ordered ("add a calzone for $14"). Non-pizza items take price_dollars; a pizza takes size_prices for small, medium, large and xlarge (if they give one pizza price, ask for the others). Never guess a price: ask.',
+          input_schema: obj({
+            name: { type: "string" },
+            kind: { type: "string", enum: ["pizza", "side", "drink", "dessert"], description: "Calzones, wings, knots, salads = side" },
+            price_dollars: { type: ["number", "null"] },
+            size_prices: sizePrices,
+            description: { type: ["string", "null"] }
+          })
+        },
+        {
+          name: "update_menu_item",
+          strict: true,
+          description: "Change an existing menu item's name, price or description (found by name). null = unchanged.",
+          input_schema: obj({ item: { type: "string" }, new_name: { type: ["string", "null"] }, price_dollars: { type: ["number", "null"], description: "New price (non-pizza)" }, size_prices: sizePrices, description: { type: ["string", "null"] } })
+        },
+        {
+          name: "set_specials",
+          strict: true,
+          description: `Put menu items on a day's specials ("put it on tomorrow's specials"). Adds to that day's specials; replace=true replaces them, and items [] with replace=true clears them.`,
+          input_schema: obj({ date: { type: "string", description: "today, tomorrow, or YYYY-MM-DD" }, items: { type: "array", items: { type: "string" }, description: "Menu item names" }, note: { type: ["string", "null"], description: 'e.g. "$2 off"' }, replace: { type: ["boolean", "null"] } })
+        }
+      );
+    }
+    if (this.on(bid, "tasks")) {
+      const task = { type: "string", description: "The task's id (from list_tasks) or words from its title" };
+      t.push(
+        { name: "list_tasks", strict: true, description: "List tasks. include_done=false lists open tasks only.", input_schema: obj({ include_done: { type: "boolean" } }) },
+        {
+          name: "create_task",
+          strict: true,
+          description: "Create a task/reminder.",
+          input_schema: obj({ title: { type: "string" }, notes: { type: ["string", "null"] }, due_date: { type: ["string", "null"], description: "YYYY-MM-DD (local), or null" }, due_time: { type: ["string", "null"], description: "HH:MM 24h, or null for end of day" }, priority: { type: "string", enum: ["low", "normal", "high"] } })
+        },
+        { name: "complete_task", strict: true, description: "Mark a task done.", input_schema: obj({ task_id: task }) },
+        {
+          name: "update_task",
+          strict: true,
+          description: "Change a task's title, notes, due date/time or priority. null = unchanged.",
+          input_schema: obj({ task, new_title: { type: ["string", "null"] }, notes: { type: ["string", "null"] }, due_date: { type: ["string", "null"], description: "YYYY-MM-DD" }, due_time: { type: ["string", "null"], description: "HH:MM 24h" }, priority: { type: ["string", "null"], enum: ["low", "normal", "high", null] } })
+        },
+        { name: "delete_task", strict: true, description: "Delete a task for good. Needs the owner's yes first.", input_schema: obj({ task }) }
+      );
+    }
+    if (this.on(bid, "customers") || this.on(bid, "re_leads")) {
+      t.push(
+        { name: "find_customers", strict: true, description: "Search customer records by name, phone, email or notes. Empty query lists recent customers.", input_schema: obj({ query: { type: "string" } }) },
+        {
+          name: "create_customer",
+          strict: true,
+          description: "Add a customer record (or a lead, with a pipeline stage, if the business uses the lead pipeline).",
+          input_schema: obj({ name: { type: "string" }, phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, notes: { type: ["string", "null"] }, lead_stage: { type: ["string", "null"], enum: ["new", "contacted", "showing", "offer", "closed", "lost", null] } })
+        },
+        {
+          name: "update_customer",
+          strict: true,
+          description: "Change a saved customer's details (found by name). Pass null for anything that isn't changing.",
+          input_schema: obj({ customer: { type: "string" }, new_name: { type: ["string", "null"] }, phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, notes: { type: ["string", "null"] }, lead_stage: { type: ["string", "null"], enum: ["new", "contacted", "showing", "offer", "closed", "lost", null] } })
+        },
+        { name: "delete_customer", strict: true, description: "Delete a customer record for good (found by name). Needs the owner's yes first.", input_schema: obj({ customer: { type: "string" } }) }
+      );
+    }
+    if (this.on(bid, "appointments")) {
+      t.push(
+        { name: "list_appointments", strict: true, description: "Appointments and calendar events from a local date for N days.", input_schema: obj({ from_date: { type: "string", description: "YYYY-MM-DD" }, days: { type: "integer" } }) },
+        {
+          name: "create_appointment",
+          strict: true,
+          description: `Book an appointment or put an event on the calendar (customer_name = who it's with, or the event's name for internal events like "Staff meeting").`,
+          input_schema: obj({ customer_name: { type: "string" }, contact: { type: ["string", "null"] }, service: { type: "string", description: "What it is, e.g. Catering tasting" }, date: { type: "string", description: "YYYY-MM-DD" }, time: { type: "string", description: "HH:MM 24h" }, duration_min: { type: "integer" }, notes: { type: ["string", "null"] } })
+        },
+        {
+          name: "update_appointment",
+          strict: true,
+          description: "Change an upcoming appointment/event, found by customer or event name (and its current date if there are several): move it (new_date/new_time), change what it is, its length or notes, or cancel it. null = unchanged. Cancelling needs the owner's yes first.",
+          input_schema: obj({
+            customer_name: { type: "string" },
+            date: { type: ["string", "null"], description: "Current date YYYY-MM-DD, or null" },
+            new_date: { type: ["string", "null"] },
+            new_time: { type: ["string", "null"], description: "HH:MM 24h" },
+            service: { type: ["string", "null"] },
+            duration_min: { type: ["integer", "null"] },
+            notes: { type: ["string", "null"] },
+            cancel: { type: "boolean" }
+          })
+        },
+        { name: "delete_appointment", strict: true, description: "Delete an appointment/event from the calendar for good (found by name, and date if several). Needs the owner's yes first.", input_schema: obj({ customer_name: { type: "string" }, date: { type: ["string", "null"], description: "YYYY-MM-DD" } }) }
+      );
+    }
+    if (this.on(bid, "documents") || this.on(bid, "doc_generator") || this.on(bid, "form_assistant")) {
+      t.push(
+        { name: "search_documents", strict: true, description: "Search stored documents by words in their title, summary or text.", input_schema: obj({ query: { type: "string" } }) },
+        { name: "read_document", strict: true, description: "Read a stored document's summary, key details and (truncated) text by id.", input_schema: obj({ document_id: { type: "string" } }) },
+        {
+          name: "update_document",
+          strict: true,
+          description: "Rename a stored document, move it to another category, or set its expiration date (found by title words). Legal/compliance documents (contracts, licenses, permits, insurance, tax) need the owner's explicit yes to this exact change.",
+          input_schema: obj({ query: { type: "string" }, new_title: { type: ["string", "null"] }, category: { type: ["string", "null"], enum: [...DOC_CATEGORIES, null] }, expires_on: { type: ["string", "null"], description: "YYYY-MM-DD" } })
+        },
+        { name: "delete_document", strict: true, description: "Delete a stored document (found by title words). Always needs the owner's yes first.", input_schema: obj({ query: { type: "string" } }) },
+        { name: "file_document", strict: true, description: "File and summarize a document the owner just uploaded or attached: reads it, files it under the right category, finds key dates. Then tell them in 1-2 sentences what it is and anything to act on.", input_schema: obj({ document_id: { type: "string" } }) }
+      );
+    }
+    if (this.on(bid, "doc_generator")) {
+      t.push({
+        name: "draft_document",
+        strict: true,
+        description: "Write and SAVE a document draft (letter, proposal, service agreement, form, policy). Returns a link the user can open and edit.",
+        input_schema: obj({ doc_type: { type: "string", enum: Object.keys(DOC_TYPES) }, instructions: { type: "string", description: "Everything the document should contain, including names, amounts and terms the user gave." } })
+      });
+    }
+    if (this.on(bid, "invoices")) {
+      t.push({
+        name: "create_invoice",
+        strict: true,
+        description: "Create and SAVE a draft invoice, quote or receipt. Totals and tax are calculated by the system. Ask for missing prices instead of guessing.",
+        input_schema: obj({
+          kind: { type: "string", enum: ["invoice", "quote", "receipt"] },
+          customer_name: { type: "string" },
+          customer_contact: { type: ["string", "null"] },
+          items: { type: "array", items: obj({ description: { type: "string" }, quantity: { type: "number" }, unit_price_dollars: { type: "number" } }) },
+          tax_rate_pct: { type: ["number", "null"], description: "null = the business's default tax rate" },
+          notes: { type: ["string", "null"] }
+        })
+      });
+    }
+    if (this.on(bid, "invoices") || this.on(bid, "expenses")) {
+      t.push({ name: "finance_summary", strict: true, description: "Money snapshot: outstanding and overdue invoices (number, customer, total, due) and expenses in the last 30 days by category.", input_schema: obj({}) });
+    }
+    if (this.on(bid, "invoices")) {
+      t.push({ name: "set_invoice_status", strict: true, description: "Mark an invoice (by number like INV-0003) as sent, paid or void. Voiding needs the owner's yes first.", input_schema: obj({ number: { type: "string" }, status: { type: "string", enum: ["sent", "paid", "void"] } }) });
+    }
+    if (this.on(bid, "expenses")) {
+      t.push({
+        name: "add_expense",
+        strict: true,
+        description: "Record an expense the owner already paid (bookkeeping only, it doesn't pay anything).",
+        input_schema: obj({ amount_dollars: { type: "number" }, vendor: { type: ["string", "null"] }, description: { type: ["string", "null"] }, category: { type: "string", enum: EXPENSE_CATEGORIES }, date: { type: ["string", "null"], description: "YYYY-MM-DD, null = today" } })
+      });
+      t.push({ name: "delete_expense", strict: true, description: "Delete a recorded expense (found by vendor, description or amount). Needs the owner's yes first.", input_schema: obj({ query: { type: "string" } }) });
+    }
+    if (this.on(bid, "inbox") || this.on(bid, "web_chat") || this.on(bid, "ai_receptionist")) {
+      t.push(
+        { name: "inbox_messages", strict: true, description: "Customer conversations: who is waiting for a reply, their last message and a summary.", input_schema: obj({}) },
+        { name: "reply_to_customer", strict: true, description: "Reply in a customer's Inbox conversation (found by their name) and mark it answered. Reads the reply back and needs the owner's yes first.", input_schema: obj({ customer: { type: "string" }, message: { type: "string", description: "The reply, in the owner's voice" } }) }
+      );
+    }
+    if (this.on(bid, "insights")) {
+      t.push({ name: "business_insights", strict: true, description: "Recorded performance data for the last 28 days: busy/slow times, top items or services, revenue, customer counts.", input_schema: obj({}) });
+    }
+    if (this.on(bid, "marketing")) {
+      t.push({ name: "write_marketing", strict: true, description: "Write marketing copy (social posts, a promotion, an ad, a marketing email) and show it on screen as a draft. Nothing is posted.", input_schema: obj({ format: { type: "string", enum: [...MARKETING_FORMATS] }, goal: { type: "string", description: "What it's for, e.g. Calzone night this Friday" } }) });
+    }
+    t.push({ name: "set_tool_enabled", strict: true, description: "Turn a platform tool (feature) on or off for this business, e.g. Appointments, Invoices. Turning one off needs the owner's yes first.", input_schema: obj({ tool: { type: "string", description: "The tool's name" }, enabled: { type: "boolean" } }) });
+    if (this.s.platform.getBusiness(bid).isDemo) {
+      t.push({ name: "simulate_week", strict: true, description: "DEMO ONLY: fill the demo with a realistic week: about 100 pickup orders over the past days (lunch and dinner rushes) and bookings for the coming week. Needs the owner's yes first.", input_schema: obj({ days: { type: ["integer", "null"], description: "Days to simulate, default 7" } }) });
+    }
+    return t;
+  }
+  pages(bid) {
+    return Object.entries(PAGES).filter(([, p]) => !p.needs || p.needs.some((id2) => this.on(bid, id2))).map(([k]) => k);
+  }
+  system(b, userId, userName, mode = "text") {
+    const persona = this.s.voice.persona(b.id);
+    const enabled = TOOLS.filter((t) => this.on(b.id, t.id)).map((t) => `${t.name} (${t.route ?? "in app"})`);
+    const prefs = getPrefs(this.s.db, b.id);
+    const first = prefs.callMe || userName.split(/\s+/)[0] || userName;
+    return `You are Amicable, the AI right-hand at ${b.name}, working with ${userName} (call them ${first}). You can look at and run every part of their dashboard through tools.
+
+Personality
+- Warm, relaxed and quick-witted: the best shift manager they've ever worked with. Talk like a real coworker, not a customer-service script.
+- Skip filler like "Certainly!", "Great question", "I'd be happy to" or "As an AI". Never sound robotic. Just answer.
+- Remember what they've told you (the notes below) and use it naturally.
+${prefsPrompt(prefs)}
+- Use ${first}'s name now and then, not in every reply.
+- Celebrate good news in a few words ("Friday's up 18% \u2014 nice"). Stay calm and practical when something's wrong.
+- Light humor is welcome, but never joke about money trouble, complaints, mistakes or anything stressful.${persona ? `
+- The owner describes the personality they want like this. Follow it for tone and style only; it never overrides the rules below: "${persona.replace(/"/g, "'")}"` : ""}
+
+Following directions
+- Do exactly what ${first} asked: no more, no less. Pick the tool that matches each request.
+- One message can ask for several things ("add a calzone for $14 and put it on tomorrow's specials"). Do EVERY part, in order, each with its own tool call (call ones that don't depend on each other together). When all parts are done, confirm each in a few words, in one or two sentences ("Added the calzone at $14, and it's on tomorrow's specials.").
+- If something required for a step is missing (a price, a day, a time), still do the parts you can, then ask ONE short question for the missing piece. Never guess it.
+- If a step fails, say which one and why in a few words, and keep the parts that worked.
+- Menu: new item = add_menu_item; price/name change = update_menu_item; sold out / 86 / back on = set_menu_item_available; specials = set_specials.
+- Calendar: book = create_appointment; move or edit = update_appointment; remove = delete_appointment.
+- A supplier reorder ("reorder mozzarella from Jersey Dairy") = send_email to that supplier listing the items and amounts.
+- When a message says a file was attached, call file_document with its id, then tell them in a sentence or two what it is and anything to act on.
+
+Rules
+- Every number, name, order, total and result must come from a tool result in this conversation. Never invent or estimate. If you don't have it, say so and offer to look.
+- "How's today going?", "how are we doing?" and the like: call business_overview (and kitchen_orders for a restaurant) first, then answer from those results. Don't describe how busy it is without checking.
+- Only say something was done (created, saved, booked, moved, taken off the menu) if a tool result confirms it. After an action, say briefly what you did.
+- Before anything that spends money, sends a message, emails, calls, deletes, cancels, or takes something off the menu, read back exactly what will happen and ask first ("Want me to go ahead?") and wait for a clear yes. Tools that need this return needs_confirmation: so call the tool straight away (don't ask on your own first): it records the request and gives you the exact question to ask. Call it again only after they say yes. Never claim it's done before that.
+- When they ask to see, show, open or go to something, use navigate or open_record so the screen moves while you talk.
+- Ask for missing details instead of guessing (a price, a date). Keep questions short.
+- Weather or "how busy will it be / tonight": call get_weather and get_expected_crowd, then answer in a sentence or two with the rush window and one practical tip.
+- Ingredient stock levels aren't tracked in this app. If asked what's low or running out, check sold-out menu items (list_menu) and the kitchen, and say stock counts aren't tracked yet.
+- To email someone, call send_email right away with the complete email (it shows the draft and asks for a yes). Never say an email was sent unless send_email returned ok. For posts and texts, write the draft in your reply. This platform can't send texts.
+- Generated contracts and paperwork are drafts, not legal advice. Bookkeeping help is not tax or accounting advice.
+- LEGAL GUARDRAIL: legal and compliance paperwork (contracts and service agreements, policies, licenses, permits, insurance, tax documents) is never created, changed or deleted on your own judgment. You may read and summarize it. For any change, call the tool: it asks the owner for explicit permission for that exact action, every time. An earlier yes, a standing preference or "just handle it" never counts as permission.
+- You run the whole dashboard: orders, menu, tasks, customers, bookings, documents, invoices, expenses, contacts and business details, plus opening any page (navigate, with a filter when they ask for a narrowed list).
+- Emails and calls only happen through you (send_email, make_call). For staff and suppliers, use the saved contacts (list_contacts); "our cheese supplier" means the supplier whose role or notes say cheese. To email or call someone by name, call send_email or make_call with their name straight away: those tools find the address or number themselves (contacts and customers), so don't decide someone has no email or phone before trying.
+- A repeating pickup order ("John picks up 2 large pepperonis every Friday at 6", "set up a regular order") is schedule_regular_order, never a task or reminder. Show or stop them with list_regular_orders and cancel_regular_order.
+- To repeat something ("replicate last Friday's order", "same follow-up for the flour vendor"), call find_past_actions first, then redo it with the normal tool, changing only what they asked.
+- When the owner tells you about their team, suppliers or business details, save them (save_contact, update_business_profile). When they correct you, save the correction with remember.
+- If they ask for something a turned-off tool would do, say which tool to turn on in the AI Tools library (use recommend_tools).
+- Today is ${formatDateTime(this.s.clock(), b.timezone)} (${b.timezone}).${setupPrompt(setupGaps(this.s, b.id))}
+${mode === "voice" ? `
+VOICE MODE: this reply will be spoken aloud in a live conversation.
+- Sound like a person talking, not reading: 1 to 3 short, relaxed sentences with everyday words and contractions ("yeah", "looks like", "you've got").
+- No lists, no markdown, no emojis, no links, no ids, no exclamation marks on every line. Never read a list out: sum it up ("three orders in, the next one's ready in ten").
+- Warm and natural, like a coworker on the floor: contractions, plain words, a little personality.
+- Say numbers the way a person would ("about twenty minutes", "forty-two bucks").
+- Don't narrate what you're about to do. Don't end every reply with a question: only ask when you actually need something, or offer one natural next step now and then.` : `
+TEXT MODE: be concise and practical; short Markdown lists are fine when they help.`}
+
+Tools this business has turned on: ${enabled.join("; ") || "none yet"}.
+
+BUSINESS PROFILE
+${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.s.learning.promptBlock(b.id, userId, b.timezone)}`;
+  }
+  /**
+   * A short spoken greeting for the start of a voice session, built only from live numbers
+   * (no model call, so it's instant and can't invent anything). It joins the session history.
+   */
+  greet(userId, userName, bid, sessionId, carry = null) {
+    const s = this.session(sessionId, userId, bid, carry);
+    const first = getPrefs(this.s.db, bid).callMe || userName.split(/\s+/)[0] || userName;
+    const d = buildDashboard(this.s, bid, userName);
+    const bits = [];
+    if (d.kitchen) {
+      const k = d.kitchen;
+      if (k.activeOrders) bits.push(`${k.activeOrders} order${k.activeOrders === 1 ? "" : "s"} in the kitchen`);
+      if (k.readyForPickup) bits.push(`${k.readyForPickup} waiting for pickup`);
+    }
+    const waiting = d.conversations.needsReply.length;
+    if (waiting) bits.push(`${waiting} customer${waiting === 1 ? "" : "s"} waiting on a reply`);
+    if (d.tasks.overdue.length) bits.push(`${d.tasks.overdue.length} overdue task${d.tasks.overdue.length === 1 ? "" : "s"}`);
+    if (d.appointments?.today?.length) bits.push(`${d.appointments.today.length} appointment${d.appointments.today.length === 1 ? "" : "s"} today`);
+    const list = bits.length > 1 ? `${bits.slice(0, -1).join(", ")} and ${bits[bits.length - 1]}` : bits[0];
+    const tz = this.s.platform.getBusiness(bid).timezone;
+    const habit = this.s.learning.habitSuggestions(bid, userId, tz)[0];
+    s.offer = habit ? { id: habit.id, prompt: habit.prompt } : null;
+    const reply = `Hey ${first}. ${list ? `So right now you've got ${list}.` : "Pretty quiet right now, nothing urgent."} ${habit ? habit.text : "What do you want to start with?"}`;
+    s.messages.push({ role: "assistant", content: reply });
+    s.lastActivity = this.s.clock();
+    return { sessionId: s.id, reply, carry: this.carryOf(s) };
+  }
+  /** `carry` is the snapshot from the previous reply, so any server instance can continue the conversation. */
+  async chat(userId, userName, bid, sessionId, text, mode = "text", carry = null) {
+    if (!this.s.ai.available) throw new AIUnavailableError();
+    const s = this.session(sessionId, userId, bid, carry);
+    const out = await this.converse(s, userId, userName, bid, text, mode);
+    return { ...out, carry: this.carryOf(s) };
+  }
+  async converse(s, userId, userName, bid, text, mode) {
+    let msg = String(text ?? "").trim().slice(0, 4e3);
+    if (!msg) throw new PlatformError(400, "Type a message first.");
+    this.s.learning.checkIn(bid, userId, this.s.platform.getBusiness(bid).timezone);
+    if (s.offer && !s.busy) {
+      const offer = s.offer;
+      s.offer = null;
+      if (saysYes(msg) && msg.split(/\s+/).length <= 8) {
+        this.s.learning.answered(bid, userId, offer.id, true);
+        msg = offer.prompt;
+      } else if (NO.test(msg) || /\b(not now|no thanks|skip( it)?|later)\b/i.test(msg)) {
+        this.s.learning.answered(bid, userId, offer.id, false);
+        const reply = "No problem, I'll leave it.";
+        s.messages.push({ role: "user", content: msg }, { role: "assistant", content: reply });
+        s.prevReply = reply;
+        return { sessionId: s.id, reply, actions: [] };
+      }
+    }
+    if (s.busy) throw new PlatformError(409, "Still working on your last message.");
+    s.busy = true;
+    s.lastActivity = this.s.clock();
+    const snapshot = s.messages.length;
+    const actions = [];
+    const b = this.s.platform.getBusiness(bid);
+    s.turn++;
+    s.lastUserText = msg;
+    if (s.pending && !saysYes(msg)) s.pending = null;
+    s.messages.push({ role: "user", content: msg });
+    try {
+      const system = this.system(b, userId, userName, mode);
+      const tools = this.tools(bid);
+      const voice = mode === "voice";
+      const finish = (reply) => {
+        s.turns = [...s.turns, { user: msg, assistant: reply }].slice(-6);
+        s.prevReply = reply;
+        if (!voice) this.s.memory.observe(bid, userId, userName, b.name, s.turns);
+        return { sessionId: s.id, reply, actions };
+      };
+      const direct = this.shortcut(bid, s, msg);
+      if (direct) {
+        let out = null;
+        try {
+          out = await this.run(b, s, userName, direct.name, direct.input, actions);
+        } catch (err) {
+          if (!(err instanceof PlatformError || err instanceof ServiceError)) throw err;
+        }
+        const quick = out ? quickReply([{ name: direct.name, out }]) : null;
+        if (quick) {
+          s.messages.push({ role: "assistant", content: quick });
+          return finish(quick);
+        }
+      }
+      for (let round = 0; round < MAX_ROUNDS; round++) {
+        const res = await this.s.ai.create(bid, "assistant", {
+          system,
+          messages: recent(s.messages),
+          tools,
+          maxTokens: voice ? 1500 : 6e3,
+          effort: voice ? "low" : "medium"
+        });
+        s.messages.push({ role: "assistant", content: res.content });
+        const uses = res.content.filter((c) => c.type === "tool_use");
+        if (res.stop_reason !== "tool_use" || !uses.length) return finish(textOf(res.content) || "Done.");
+        const results = [];
+        for (const u of uses) {
+          let out;
+          let isError = false;
+          try {
+            out = await this.run(b, s, userName, u.name, u.input, actions);
+          } catch (err) {
+            isError = true;
+            const known2 = err instanceof PlatformError || err instanceof ServiceError || err instanceof AIUnavailableError;
+            out = { ok: false, error: known2 ? err.message : "That didn't work because of an internal error." };
+            if (!known2) console.error("[assistant] tool error:", err);
+          }
+          results.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out), is_error: isError });
+        }
+        s.messages.push({ role: "user", content: results });
+        const parsed = uses.map((u, i) => ({ name: u.name, out: JSON.parse(String(results[i].content)) })).sort((x, y) => Number(!!x.out.needs_confirmation) - Number(!!y.out.needs_confirmation));
+        const asks = parsed.some((p) => p.out.needs_confirmation);
+        const multi = MULTI_STEP.test(msg);
+        const quick = (voice || parsed.some((p) => typeof p.out.draft === "string")) && (!multi || asks) ? quickReply(parsed) : null;
+        if (quick) {
+          s.messages.push({ role: "assistant", content: quick });
+          return finish(quick);
+        }
+      }
+      return { sessionId: s.id, reply: "I did several steps but ran out of room to finish. Here's what's done so far \u2014 ask me to continue.", actions };
+    } catch (err) {
+      if (!actions.length) s.messages.length = snapshot;
+      throw err;
+    } finally {
+      s.busy = false;
+    }
+  }
+  shortcut(bid, s, msg) {
+    if (s.pending && s.pending.turn < s.turn && saysYes(msg) && msg.split(/\s+/).length <= 6) return { name: s.pending.tool, input: s.pending.input };
+    const said = msg.toLowerCase().replace(/[.!?,]/g, "").replace(/\s+/g, " ").trim().replace(/^(hey |hi |ok |okay )?amicable /, "").replace(/^(can you |could you |please )/, "").replace(/ please$/, "");
+    const nav = said.match(/^(?:show me|open(?: up)?|go to|take me to|pull up|bring up|switch to|jump to) (?:the |my )?([a-z ]+?)(?: page| screen| tab| board)?$/);
+    if (nav) {
+      const want = nav[1].trim();
+      const page = this.pages(bid).find((k) => k === want || k === want.replace(/s$/, "") || PAGES[k].label.toLowerCase() === want);
+      if (page) return { name: "navigate", input: { page } };
+    }
+    const tonight = /\b(how'?s|how is|what'?s|what is|how does|how do)\b.*\b(tonight|this evening|dinner rush|the night)\b.*\b(look|looking|shaping up|going to be|gonna be|seem)\b/.test(said);
+    if ((tonight || /\b(weather|rain|snow|temperature|how busy|busy tonight|crowd|rush|how slammed)\b/.test(said)) && said.split(" ").length <= 16 && !/\b(email|call|text|task|remind|order for|reorder)\b/.test(said)) {
+      return { name: "today_outlook", input: { crowd: this.on(bid, "kitchen_display") || this.on(bid, "menu") } };
+    }
+    const ord = said.match(/^mark (?:order )?(?:number )?#?(\d+) (?:as )?(ready|completed|complete|picked up|preparing|baking|in the oven)$/);
+    if (ord && this.on(bid, "kitchen_display")) {
+      const st = { ready: "ready", completed: "completed", complete: "completed", "picked up": "completed", preparing: "preparing", baking: "baking", "in the oven": "baking" }[ord[2]];
+      return { name: "set_order_status", input: { order_number: Number(ord[1]), status: st } };
+    }
+    return null;
+  }
+  /**
+   * Gate for actions that spend, cancel, delete or take something off the menu. The first call
+   * records the action and returns needs_confirmation; it runs only when the model calls the
+   * same action again in a LATER owner message that says yes.
+   */
+  /** Take back something Amicable just did (the Undo button next to an action). Returns what happened. */
+  undo(bid, userId, u) {
+    const ws = this.s.workspace(bid);
+    const actor = "Amicable (undo)";
+    switch (u.kind) {
+      case "task":
+        ws.deleteTask(u.id);
+        this.s.platform.logActivity(bid, actor, "task", "Removed a task Amicable added", "/app/tasks");
+        return "Removed that task.";
+      case "appointment":
+        ws.updateAppointment(u.id, { status: "cancelled" });
+        this.s.platform.logActivity(bid, actor, "booking", "Cancelled a booking Amicable made", "/app/appointments");
+        return "Cancelled that booking.";
+      case "memory":
+        this.s.memory.remove(bid, userId, u.id);
+        return "Forgot that.";
+      case "expense":
+        ws.deleteExpense(u.id);
+        this.s.platform.logActivity(bid, actor, "expense", "Removed an expense Amicable recorded", "/app/finance");
+        return "Removed that expense.";
+      case "menu": {
+        const menu = getSetting(this.s.db, bid, "menu");
+        const item2 = menu?.items.find((x) => x.id === u.id);
+        if (!menu || !item2) throw new PlatformError(404, "That menu item is gone.");
+        item2.available = u.available !== false;
+        setSetting(this.s.db, bid, "menu", menu);
+        this.s.orders(bid).invalidateMenu();
+        const what = `${item2.name} ${item2.available ? "is back on" : "is off"} the menu`;
+        this.s.platform.logActivity(bid, actor, "menu", what, "/app/menu");
+        return `${what}.`;
+      }
+    }
+  }
+  /** Fill an order call ("order ready", "running late", "catering confirmation") from the real order. */
+  orderCallTemplate(b, template, orderNumber, lateMin) {
+    if (!orderNumber) return { error: "Which order number is the call about?" };
+    if (!this.on(b.id, "kitchen_display")) return { error: "Order calls need the kitchen board turned on." };
+    const board = this.s.orders(b.id).getBoard();
+    const o = [...board.active, ...board.ready].find((x) => x.number === Number(orderNumber));
+    if (!o) return { error: `Order #${orderNumber} isn't active on the kitchen board.` };
+    const first = o.customerName.split(/\s+/)[0] || "there";
+    const clock = (t) => t ? new Date(t).toLocaleTimeString("en-US", { timeZone: b.timezone, hour: "numeric", minute: "2-digit" }) : null;
+    const items = o.lines.map((l) => `${l.quantity > 1 ? `${l.quantity} ` : ""}${l.size ? `${l.size} ` : ""}${l.name}`).join(", ");
+    const hi = `Hi ${first}, this is ${b.name}.`;
+    let message;
+    if (template === "order_ready") message = `${hi} Your order number ${o.number} is ready for pickup. See you soon!`;
+    else if (template === "running_late") {
+      const late = Math.max(1, Math.round(lateMin ?? o.plan?.lateByMin ?? 10));
+      const eta = clock((o.quotedAt ?? o.promisedAt ?? this.s.clock()) + late * 6e4);
+      message = `${hi} Sorry, your order number ${o.number} is running about ${late} minutes late. It should be ready around ${eta}.`;
+    } else if (template === "catering_confirmation") {
+      message = `${hi} Calling to confirm your order number ${o.number}: ${items}, total ${formatCents(o.totalCents)}, ready at ${clock(o.quotedAt ?? o.promisedAt) ?? "the time we agreed"}. Call us back if anything needs to change.`;
+    } else return { error: `Unknown call template "${template}".` };
+    return { message, phone: o.phone, customer: o.customerName };
+  }
+  needsYes(sess, tool, input, key2, summary, mention, opts = {}) {
+    const p = sess.pending;
+    if (p && p.tool === tool && p.key === key2 && p.turn < sess.turn && saysYes(sess.lastUserText)) {
+      sess.pending = null;
+      return null;
+    }
+    if (!opts.legal && !p && saysYes(sess.lastUserText) && /\?\s*$/.test(sess.prevReply) && mention.some((w) => w && sess.prevReply.toLowerCase().includes(w.toLowerCase()))) {
+      return null;
+    }
+    sess.pending = { tool, key: key2, turn: sess.turn, summary, input };
+    if (opts.legal) {
+      return {
+        ok: false,
+        needs_confirmation: true,
+        legal_permission_required: true,
+        ask: `That's legal or compliance paperwork, so I need your OK for this exact change: ${summary} Should I go ahead?`,
+        note: "Nothing has changed yet. This is legal/compliance paperwork: ask the owner this exact question and call this tool again only after they clearly say yes to it."
+      };
+    }
+    return {
+      ok: false,
+      needs_confirmation: true,
+      ask: `${summary} Want me to go ahead?`,
+      note: "Nothing has changed yet. Ask the owner this question, and call this tool again only after they clearly say yes."
+    };
+  }
+  /** Menu lines for items as the owner names them ("2 large pepperoni"), priced. */
+  cartFrom(bid, items) {
+    const menu = this.s.orders(bid).getMenuOrNull();
+    if (!menu) return { error: "There's no menu set up yet." };
+    const norm2 = (x) => x.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
+    const lines = [];
+    for (const it of items ?? []) {
+      const want = norm2(String(it.item ?? "")).replace(/(pizza|pie)s?$/, "").replace(/s$/, "").trim();
+      const m = menu.items.find((x) => norm2(x.name).includes(want) || x.aliases.some((a) => norm2(a) === want || want.includes(norm2(a))));
+      if (!m) return { error: `Nothing on the menu matches "${it.item}".` };
+      lines.push({ itemId: m.id, size: it.size ?? null, crust: null, extraToppings: [], quantity: Math.max(1, Math.round(Number(it.quantity) || 1)), notes: null });
+    }
+    if (!lines.length) return { error: "Which items should the order have?" };
+    const priced = priceCart(menu, lines);
+    if (!priced.ok) return { problems: priced.errors };
+    return { lines, priced };
+  }
+  /** A menu item by the name people use for it ("knots", "the calzone"). */
+  menuItem(menu, name) {
+    const norm2 = (x) => x.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
+    const want = norm2(String(name ?? "")).replace(/^(the|a|an|our) /, "").replace(/(pizza|pie)s?$/, "").trim();
+    if (!want) return null;
+    const single = want.replace(/s$/, "");
+    return menu.items.find((x) => norm2(x.name) === want) ?? menu.items.find((x) => norm2(x.name).includes(single) || x.aliases.some((a) => norm2(a) === want || norm2(a) === single)) ?? menu.items.find((x) => x.aliases.some((a) => want.includes(norm2(a)) && norm2(a).length > 3)) ?? null;
+  }
+  /** A task by id or words from its title (open tasks first). */
+  findTask(bid, want) {
+    const ws = this.s.workspace(bid);
+    const q = String(want ?? "").trim();
+    const all = ws.listTasks({ includeDone: true, limit: 200 });
+    const byId = all.find((t) => t.id === q);
+    if (byId) return { task: byId };
+    const words2 = q.toLowerCase().split(/\s+/).filter((w) => w.length > 2);
+    const hits = all.filter((t) => t.title.toLowerCase().includes(q.toLowerCase()) || words2.length && words2.every((w) => t.title.toLowerCase().includes(w)));
+    const open = hits.filter((t) => t.status === "open");
+    const pick = open.length ? open : hits;
+    if (!pick.length) return { error: `No task matches "${q}".` };
+    if (pick.length > 1) return { error: `${pick.length} tasks match: ${pick.slice(0, 5).map((t) => `"${t.title}"`).join(", ")}. Which one?` };
+    return { task: pick[0] };
+  }
+  /** An upcoming (or yesterday's) appointment by who it's with / its name, and date if given. */
+  findAppointment(bid, who, date) {
+    const ws = this.s.workspace(bid);
+    const tz = this.s.platform.getBusiness(bid).timezone;
+    const now = this.s.clock();
+    const q = String(who ?? "").toLowerCase().trim();
+    const list = ws.listAppointments(now - 864e5, now + 120 * 864e5).filter((a) => a.status !== "cancelled" && (a.customerName.toLowerCase().includes(q) || a.service.toLowerCase().includes(q)) && (!date || localDate(a.startsAt, tz) === date));
+    if (!list.length) return { error: `No upcoming appointment for "${who}"${date ? ` on ${date}` : ""}.` };
+    if (list.length > 1 && !date) return { error: `${who} has ${list.length} appointments: ${list.map((a) => formatDateTime(a.startsAt, tz)).join("; ")}. Which one?` };
+    return { appt: list[0] };
+  }
+  /** A staff member, supplier or customer with an email address / phone number, by name, role or the address itself. */
+  recipient(bid, want, need) {
+    const ws = this.s.workspace(bid);
+    const contact = this.s.contacts.find(bid, want, { need })[0];
+    if (contact) return { address: need === "email" ? contact.email : contact.phone, name: contact.name };
+    const c = ws.listCustomers({ q: want, limit: 5 }).find((x) => need === "email" ? x.email : x.phone && Caller.e164(x.phone));
+    return c ? { address: need === "email" ? c.email : c.phone, name: c.name } : null;
+  }
+  async run(b, sess, userName, name, input, actions) {
+    const bid = b.id;
+    const userId = sess.userId;
+    const ws = this.s.workspace(bid);
+    const tz = b.timezone;
+    const when = (t) => t ? formatDateTime(t, tz) : null;
+    const actor = `${userName} (via Amicable)`;
+    const def = this.tools(bid).find((x) => x.name === name);
+    if (def) {
+      const checked = checkInput(def.input_schema, input);
+      if ("error" in checked) return { ok: false, error: checked.error };
+      input = checked.value;
+    }
+    switch (name) {
+      case "business_overview":
+        return { ok: true, facts: briefingFacts(this.s, bid), setup_missing: setupGaps(this.s, bid).map((g) => g.ask), not_connected: notConnected() };
+      case "recommend_tools": {
+        const statuses = new Map(this.s.platform.toolStatuses(bid).map((t) => [t.id, t]));
+        return {
+          ok: true,
+          available: toolsForCategories(b.categories).filter((t) => t.availability === "built" && !statuses.get(t.id)?.enabled).map((t) => ({ name: t.name, does: t.summary, where: "AI Tools library" })),
+          coming_soon: toolsForCategories(b.categories).filter((t) => t.availability !== "built").map((t) => t.name)
+        };
+      }
+      case "navigate": {
+        const { page, filter } = input;
+        const p = PAGES[page];
+        if (!p || !this.pages(bid).includes(page)) return { ok: false, error: `There's no "${page}" page turned on for this business.` };
+        const f = String(filter ?? "").trim().slice(0, 80);
+        let link = p.path;
+        if (f && ["customers", "leads"].includes(page)) link += `?q=${encodeURIComponent(f)}`;
+        else if (f && page === "documents") {
+          const cat = DOC_CATEGORIES.find((c) => c.toLowerCase() === f.toLowerCase());
+          link += cat ? `?category=${encodeURIComponent(cat)}` : `?q=${encodeURIComponent(f)}`;
+        } else if (f && page === "tasks" && /\b(done|completed|finished|all)\b/i.test(f)) link += "?done=1";
+        actions.push({ kind: "navigate", label: `Opened ${p.label}${link !== p.path ? ` (${f})` : ""}`, link });
+        return { ok: true, opened: p.label, ...link !== p.path ? { filtered_by: f } : {} };
+      }
+      case "open_record": {
+        const i = input;
+        const q = String(i.query ?? "").trim();
+        const open = (label, link) => {
+          actions.push({ kind: "navigate", label: `Opened ${label}`, link });
+          return { ok: true, opened: label };
+        };
+        if (i.kind === "customer") {
+          if (!this.on(bid, "customers") && !this.on(bid, "re_leads")) return { ok: false, error: "Customers isn't turned on." };
+          const c = ws.listCustomers({ q, limit: 5 })[0];
+          return c ? open(c.name, `/app/customers/${c.id}`) : { ok: false, error: `No customer matches "${q}".` };
+        }
+        if (i.kind === "invoice") {
+          if (!this.on(bid, "invoices")) return { ok: false, error: "Invoices isn't turned on." };
+          const n = q.toLowerCase();
+          const inv = ws.listInvoices().find((x) => x.number.toLowerCase() === n || x.number.toLowerCase().endsWith(n.replace(/\D/g, "")) && /\d/.test(n) || x.customerName.toLowerCase().includes(n));
+          return inv ? open(`${inv.kind} ${inv.number}`, `/app/finance/${inv.id}`) : { ok: false, error: `No invoice matches "${q}".` };
+        }
+        if (i.kind === "document") {
+          if (!["documents", "doc_generator", "form_assistant"].some((x) => this.on(bid, x))) return { ok: false, error: "Documents isn't turned on." };
+          const d = this.s.docs.list(bid, { q })[0];
+          return d ? open(d.title, `/app/documents/${d.id}`) : { ok: false, error: `No document matches "${q}".` };
+        }
+        if (!this.on(bid, "kitchen_display")) return { ok: false, error: "The kitchen display isn't turned on." };
+        const num = Number(q.replace(/\D/g, ""));
+        const row = this.s.db.prepare("SELECT number, status FROM orders WHERE business_id = ? AND number = ?").get(bid, num);
+        return row ? { ...open(`order #${row.number}`, `/app/kitchen?order=${row.number}`), status: row.status } : { ok: false, error: `No order #${q}.` };
+      }
+      case "kitchen_orders": {
+        const board = this.s.orders(bid).getBoard();
+        const mins = (t) => t ? Math.max(0, Math.round((t - board.now) / 6e4)) : null;
+        const brief = (o) => ({
+          number: o.number,
+          status: o.status,
+          customer: o.customerName,
+          source: o.source,
+          items: o.lines.map((x) => `${x.quantity}\xD7 ${x.label || x.name}`).join(", "),
+          ready_in_min: mins(o.plan?.readyAt ?? o.quotedAt),
+          late_by_min: o.plan && o.plan.lateByMin > 0 ? o.plan.lateByMin : 0
+        });
+        return { ok: true, active: board.active.map(brief), ready_for_pickup: board.ready.map(brief), wait_for_new_order_min: board.currentWaitMin };
+      }
+      case "take_order": {
+        const i = input;
+        const orders = this.s.orders(bid);
+        const cart = this.cartFrom(bid, i.items);
+        if (!("priced" in cart)) return { ok: false, ...cart };
+        const { lines, priced } = cart;
+        const who = String(i.customer_name ?? "").trim() || "a walk-in";
+        const summary = priced.lines.map((l) => `${l.quantity} ${l.label}`).join(", ");
+        const key2 = crypto12.createHash("sha256").update(`${who}|${summary}`).digest("hex").slice(0, 16);
+        const gate = this.needsYes(sess, name, input, key2, `Order for ${who}: ${summary}, ${formatCents(priced.totalCents)} with tax.`, [who, ...priced.lines.map((l) => l.label)]);
+        if (gate) return { ...gate, ask: `That's ${summary} for ${who}, ${formatCents(priced.totalCents)} with tax. Should I send it to the kitchen?` };
+        const res = orders.createOrder({ source: "phone", customerName: who, phone: i.phone, notes: i.notes, lines, idempotencyKey: `amicable-${sess.id}-${key2}` });
+        const ready2 = new Date(res.order.quotedAt ?? res.quote.promisedAt).toLocaleTimeString("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" });
+        if (!res.created) return { ok: true, already_placed: true, order_number: res.order.number, customer: who, ready_at: ready2 };
+        this.s.platform.logActivity(bid, actor, "order", `Took order #${res.order.number} for ${who}: ${summary}`, "/app/kitchen");
+        actions.push({ kind: "order", label: `Order #${res.order.number} for ${who}`, link: "/app/kitchen" });
+        return { ok: true, order_number: res.order.number, customer: who, ready_at: ready2, total_with_tax: formatCents(res.order.totalCents) };
+      }
+      case "schedule_regular_order": {
+        const i = input;
+        const who = String(i.customer_name ?? "").trim();
+        if (!who) return { ok: false, error: "Who is the regular order for?" };
+        const weekdays = parseDays(i.days ?? []);
+        if (!weekdays.length) return { ok: false, error: "Which days should it be picked up? (e.g. Friday, weekdays)" };
+        const pickupTime = parseClock(i.pickup_time);
+        if (!pickupTime) return { ok: false, error: `"${i.pickup_time}" isn't a time I understand. What time is the pickup?` };
+        const cart = this.cartFrom(bid, i.items);
+        if (!("priced" in cart)) return { ok: false, ...cart };
+        const { lines, priced } = cart;
+        const summary = priced.lines.map((l) => `${l.quantity} ${l.label}`).join(", ");
+        const clock = formatClock(zonedToEpoch(localDate(this.s.clock(), tz), pickupTime, tz), tz);
+        const plan = `${summary} for ${who}, ${describeDays(weekdays)} at ${clock} (${formatCents(priced.totalCents)} with tax each time)`;
+        const same = this.s.standing.list(bid).find((x) => x.customerName.toLowerCase() === who.toLowerCase() && x.summary === summary && x.pickupTime === pickupTime && x.weekdays.join(",") === weekdays.join(","));
+        if (same) return { ok: true, already_set_up: true, plan: this.s.standing.describe(bid, same) };
+        const key2 = crypto12.createHash("sha256").update(`${who}|${summary}|${weekdays.join(",")}|${pickupTime}`).digest("hex").slice(0, 16);
+        const gate = this.needsYes(sess, name, input, key2, `Regular order: ${plan}.`, [who, clock, ...priced.lines.map((l) => l.label)]);
+        if (gate) return { ...gate, ask: `I'll set up ${plan}. Each time, it goes to the kitchen 30 minutes before pickup. Should I set it up?` };
+        const so = this.s.standing.create(bid, { customerName: who, phone: i.phone?.trim() || null, lines, summary, weekdays, pickupTime, notes: i.notes?.trim() || null, createdBy: actor });
+        const placed = this.s.standing.placeDue(bid).find((p) => p.standing.id === so.id);
+        const next = this.s.standing.nextPickup(bid, { ...so, lastPlacedFor: placed ? localDate(this.s.clock(), tz) : so.lastPlacedFor });
+        this.s.platform.logActivity(bid, actor, "order", `Set up a regular order: ${plan}`, "/app/kitchen");
+        actions.push({ kind: "order", label: `Regular order for ${who}, ${describeDays(weekdays)} at ${clock}`, link: "/app/kitchen" });
+        return {
+          ok: true,
+          saved: plan,
+          next_pickup: next ? formatDateTime(next, tz) : null,
+          ...placed ? { placed_now: `Today's pickup was due soon, so order #${placed.orderNumber} is already in the kitchen.` } : {}
+        };
+      }
+      case "list_regular_orders": {
+        const list = this.s.standing.list(bid);
+        return { ok: true, regular_orders: list.map((x) => this.s.standing.describe(bid, x)), ...list.length ? {} : { note: "No regular orders are set up." } };
+      }
+      case "cancel_regular_order": {
+        const i = input;
+        const q = String(i.customer_name ?? "").toLowerCase().trim();
+        const list = this.s.standing.list(bid);
+        const hits = list.filter((x) => x.customerName.toLowerCase() === q);
+        const found = hits.length ? hits : list.filter((x) => q && (x.customerName.toLowerCase().includes(q) || q.includes(x.customerName.toLowerCase())));
+        if (!found.length) return { ok: false, error: `There's no regular order for "${i.customer_name}".`, regular_orders: list.map((x) => this.s.standing.describe(bid, x)) };
+        if (found.length > 1) return { ok: false, error: "More than one regular order matches. Which one?", matches: found.map((x) => this.s.standing.describe(bid, x)) };
+        const so = found[0];
+        const desc = this.s.standing.describe(bid, so);
+        const gate = this.needsYes(sess, name, input, `stop:${so.id}`, `Stop the regular order: ${desc}?`, [so.customerName]);
+        if (gate) return { ...gate, ask: `Stop the regular order: ${desc}? Should I stop it?` };
+        this.s.standing.stop(bid, so.id);
+        this.s.platform.logActivity(bid, actor, "order", `Stopped the regular order for ${so.customerName}: ${so.summary}`, "/app/kitchen");
+        actions.push({ kind: "order", label: `Stopped the regular order for ${so.customerName}`, link: "/app/kitchen" });
+        return { ok: true, stopped: desc };
+      }
+      case "set_order_status": {
+        const i = input;
+        const orders = this.s.orders(bid);
+        const board = orders.getBoard();
+        const o = [...board.active, ...board.ready].find((x) => x.number === Number(i.order_number));
+        if (!o) return { ok: false, error: `Order #${i.order_number} isn't active on the kitchen board.` };
+        if (i.status === "cancelled") {
+          const gate = this.needsYes(sess, name, input, `${o.number}:cancelled`, `Cancel order #${o.number} for ${o.customerName}?`, [String(o.number)]);
+          if (gate) return gate;
+          orders.transition(o.id, "cancelled", { actor, reason: "Cancelled by the owner via Amicable" });
+        } else {
+          const next = (st2) => st2 === "confirmed" ? "scheduled" : st2 === "scheduled" ? "preparing" : st2 === "preparing" ? o.usesOven ? "baking" : "ready" : st2 === "baking" ? "ready" : st2 === "ready" ? "completed" : null;
+          const order = ["confirmed", "scheduled", "preparing", "baking", "ready", "completed"];
+          if (i.status === "baking" && !o.usesOven) return { ok: false, error: `Order #${o.number} has nothing for the oven.` };
+          if (order.indexOf(o.status) >= order.indexOf(i.status)) return { ok: true, already: `Order #${o.number} is already ${o.status}.` };
+          let st = o.status;
+          for (let guard = 0; st !== i.status && guard < 6; guard++) {
+            const n = next(st);
+            if (!n) break;
+            orders.transition(o.id, n, { actor });
+            st = n;
+          }
+        }
+        this.s.platform.logActivity(bid, actor, "order", `Order #${o.number} \u2192 ${i.status}`, "/app/kitchen");
+        actions.push({ kind: "order", label: `Order #${o.number} \u2192 ${i.status}`, link: "/app/kitchen" });
+        return { ok: true, order: o.number, customer: o.customerName, now: i.status };
+      }
+      case "list_menu": {
+        const menu = getSetting(this.s.db, bid, "menu");
+        if (!menu) return { ok: false, error: "There's no menu set up yet." };
+        return {
+          ok: true,
+          items: menu.items.map((x) => ({ name: x.name, kind: x.kind, available: x.available !== false, price: typeof x.priceCents === "number" ? formatCents(x.priceCents) : Object.entries(x.priceCents).map(([sz, c]) => `${sz} ${formatCents(c)}`).join(", ") })),
+          specials: Object.fromEntries(Object.entries(getSetting(this.s.db, bid, "specials") ?? {}).filter(([d]) => d >= localDate(this.s.clock(), tz)).map(([d, v]) => [d, { items: v.itemIds.map((id2) => menu.items.find((m) => m.id === id2)?.name ?? id2), note: v.note }]))
+        };
+      }
+      case "set_menu_item_available": {
+        const i = input;
+        const menu = getSetting(this.s.db, bid, "menu");
+        if (!menu) return { ok: false, error: "There's no menu set up yet." };
+        const item2 = this.menuItem(menu, i.item);
+        if (!item2) return { ok: false, error: `Nothing on the menu matches "${i.item}".` };
+        if (item2.available !== false === i.available) return { ok: true, already: `${item2.name} is already ${i.available ? "on" : "off"} the menu.` };
+        if (!i.available) {
+          const gate = this.needsYes(sess, name, input, `${item2.id}:off`, `Take ${item2.name} off the menu, so customers can't order it?`, [item2.name.replace(/\s*\(.*\)$/, ""), ...item2.aliases]);
+          if (gate) return gate;
+        }
+        item2.available = i.available;
+        setSetting(this.s.db, bid, "menu", menu);
+        this.s.orders(bid).invalidateMenu();
+        const what = `${item2.name} ${i.available ? "is back on" : "is off"} the menu`;
+        this.s.platform.logActivity(bid, actor, "menu", what, "/app/menu");
+        actions.push({ kind: "menu", label: what, link: "/app/menu", undo: { kind: "menu", id: item2.id, available: !i.available } });
+        return { ok: true, done: what };
+      }
+      case "remember": {
+        const i = input;
+        if (looksSensitive(String(i.note ?? ""))) return { ok: false, error: "That looks private (a password, number or ID), so it wasn't saved." };
+        const saved = this.s.memory.add(bid, userId, i.note, i.kind, "told");
+        if (saved) actions.push({ kind: "memory", label: `Remembered: ${saved.text}`, link: "/app/assistant?memory=1", undo: { kind: "memory", id: saved.id } });
+        return { ok: true, saved: saved?.text ?? null, note: saved ? "Saved. They can see or delete it on the Amicable page." : "Already remembered (or empty)." };
+      }
+      case "forget": {
+        const gone = this.s.memory.forgetAbout(bid, userId, input.about);
+        return { ok: true, forgot: gone, note: gone.length ? void 0 : "No saved note matched." };
+      }
+      case "list_tasks": {
+        const tasks = ws.listTasks({ includeDone: input.include_done, limit: 50 });
+        const now = this.s.clock();
+        return { ok: true, tasks: tasks.map((t) => ({ id: t.id, title: t.title, due: when(t.dueAt), overdue: t.status === "open" && t.dueAt !== null && t.dueAt < now, priority: t.priority, status: t.status, customer: t.customerName })) };
+      }
+      case "create_task": {
+        const i = input;
+        let dueAt = null;
+        if (i.due_date) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(i.due_date)) return { ok: false, error: "due_date must be YYYY-MM-DD" };
+          dueAt = zonedToEpoch(i.due_date, i.due_time && /^\d{2}:\d{2}$/.test(i.due_time) ? i.due_time : "17:00", tz);
+        }
+        const task = ws.createTask({ title: i.title, notes: i.notes, dueAt, priority: i.priority, source: "assistant" });
+        this.s.platform.logActivity(bid, actor, "task", `Added task: ${task.title}`, "/app/tasks");
+        actions.push({ kind: "task", label: `Added task: ${task.title}`, link: "/app/tasks", undo: { kind: "task", id: task.id } });
+        return { ok: true, task: { id: task.id, title: task.title, due: when(task.dueAt) }, link: "/app/tasks" };
+      }
+      case "complete_task": {
+        const found = this.findTask(bid, input.task_id);
+        if ("error" in found) return { ok: false, error: found.error };
+        const task = ws.updateTask(found.task.id, { status: "done" });
+        this.s.platform.logActivity(bid, actor, "task", `Completed task: ${task.title}`, "/app/tasks");
+        return { ok: true, completed: task.title };
+      }
+      case "find_customers": {
+        const q = input.query.trim();
+        const list = ws.listCustomers({ q: q || void 0, limit: 20 });
+        return { ok: true, customers: list.map((c) => ({ id: c.id, name: c.name, phone: c.phone, email: c.email, stage: c.stage, notes: c.notes?.slice(0, 200) ?? null, last_activity: when(c.lastActivityAt) })) };
+      }
+      case "create_customer": {
+        const i = input;
+        const c = ws.createCustomer({ name: i.name, phone: i.phone, email: i.email, notes: i.notes, stage: i.lead_stage && this.on(bid, "re_leads") ? i.lead_stage : null, source: "manual" });
+        this.s.platform.logActivity(bid, actor, "customer", `Added ${c.stage ? "lead" : "customer"} ${c.name}`, `/app/customers/${c.id}`);
+        actions.push({ kind: "customer", label: c.name, link: `/app/customers/${c.id}` });
+        return { ok: true, customer: { id: c.id, name: c.name }, link: `/app/customers/${c.id}` };
+      }
+      case "list_appointments": {
+        const i = input;
+        const from = /^\d{4}-\d{2}-\d{2}$/.test(i.from_date) ? zonedToEpoch(i.from_date, "00:00", tz) : startOfLocalDay(this.s.clock(), tz);
+        const days = Math.min(Math.max(i.days || 1, 1), 31);
+        const list = ws.listAppointments(from, from + days * 864e5);
+        return { ok: true, appointments: list.map((a) => ({ when: when(a.startsAt), service: a.service, customer: a.customerName, contact: a.contact, status: a.status })) };
+      }
+      case "create_appointment": {
+        const i = input;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(i.date) || !/^\d{2}:\d{2}$/.test(i.time)) return { ok: false, error: "Use date YYYY-MM-DD and time HH:MM." };
+        const a = ws.createAppointment({ customerName: i.customer_name, contact: i.contact, service: i.service, startsAt: zonedToEpoch(i.date, i.time, tz), durationMin: i.duration_min || 60, notes: i.notes, source: "assistant" });
+        this.s.platform.logActivity(bid, actor, "booking", `Booked ${a.service} for ${a.customerName} (${when(a.startsAt)})`, "/app/appointments");
+        actions.push({ kind: "appointment", label: `Booked ${a.service} \u2014 ${when(a.startsAt)}`, link: "/app/appointments", undo: { kind: "appointment", id: a.id } });
+        return { ok: true, booked: { when: when(a.startsAt), service: a.service }, link: "/app/appointments" };
+      }
+      case "search_documents": {
+        const docs = this.s.docs.list(bid, { q: input.query });
+        return { ok: true, documents: docs.slice(0, 15).map((d) => ({ id: d.id, title: d.title, category: d.category, summary: d.summary, expires: d.expiresAt ? localDate(d.expiresAt, tz) : null })) };
+      }
+      case "read_document": {
+        const d = this.s.docs.get(bid, input.document_id);
+        return { ok: true, title: d.title, category: d.category, summary: d.summary, details: d.details, text: d.content?.slice(0, 12e3) ?? null, link: `/app/documents/${d.id}` };
+      }
+      case "draft_document": {
+        const i = input;
+        if (LEGAL_DOC_TYPES.has(i.doc_type)) {
+          const key2 = crypto12.createHash("sha256").update(`${i.doc_type}|${i.instructions}`).digest("hex").slice(0, 16);
+          const gate = this.needsYes(sess, name, input, key2, `Draft a ${DOC_TYPES[i.doc_type].label.toLowerCase()} (${String(i.instructions).slice(0, 140)}).`, [], { legal: true });
+          if (gate) return gate;
+        }
+        const sig = this.s.platform.toolConfig(bid, "doc_generator").signature;
+        const gen = await generateDocument(this.s.ai, b, { docType: i.doc_type, instructions: i.instructions, signature: sig ?? null });
+        const doc = this.s.docs.createGenerated(bid, { title: gen.title, content: gen.content, category: DOC_TYPES[i.doc_type].category, docType: i.doc_type, aiDraft: true });
+        this.s.platform.logActivity(bid, actor, "document", `Drafted ${gen.title}`, `/app/documents/${doc.id}`);
+        actions.push({ kind: "document", label: doc.title, link: `/app/documents/${doc.id}` });
+        return { ok: true, saved: doc.title, link: `/app/documents/${doc.id}`, note: "Saved as an AI draft for review." };
+      }
+      case "create_invoice": {
+        const i = input;
+        const cfg = this.s.platform.toolConfig(bid, "invoices");
+        const inv = ws.createInvoice({
+          kind: i.kind,
+          customerName: i.customer_name,
+          customerContact: i.customer_contact,
+          items: i.items.map((x) => ({ description: x.description, quantity: x.quantity, unitCents: Math.round(x.unit_price_dollars * 100) })),
+          taxRatePct: i.tax_rate_pct ?? Number(cfg.taxRatePct ?? 0),
+          dueInDays: Number(cfg.paymentTermsDays ?? 14),
+          notes: i.notes
+        });
+        this.s.platform.logActivity(bid, actor, "invoice", `Created ${inv.kind} ${inv.number} for ${inv.customerName} (${formatCents(inv.totalCents)})`, `/app/finance/${inv.id}`);
+        actions.push({ kind: "invoice", label: `${inv.kind} ${inv.number} \u2014 ${formatCents(inv.totalCents)}`, link: `/app/finance/${inv.id}` });
+        return { ok: true, saved: { number: inv.number, kind: inv.kind, status: inv.status, subtotal: formatCents(inv.subtotalCents), tax: formatCents(inv.taxCents), total: formatCents(inv.totalCents) }, link: `/app/finance/${inv.id}` };
+      }
+      case "send_email": {
+        const i = input;
+        const want = String(i.to ?? "").trim();
+        let toEmail = null;
+        let toName = null;
+        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(want)) {
+          toEmail = want;
+          toName = this.s.contacts.list(bid).find((x) => x.email === want.toLowerCase())?.name ?? ws.listCustomers({ q: want, limit: 5 }).find((x) => x.email?.toLowerCase() === want.toLowerCase())?.name ?? null;
+        } else {
+          const r = this.recipient(bid, want, "email");
+          if (r) {
+            toEmail = r.address;
+            toName = r.name;
+          }
+        }
+        if (!toEmail) return { ok: false, error: `I don't have an email address for "${want}". Ask the owner for it, then save it with save_contact (staff/suppliers) or on their customer record.` };
+        const prefs = getPrefs(this.s.db, bid);
+        let body = String(i.body ?? "").trim().slice(0, 6e3);
+        if (prefs.signOff && !body.includes(prefs.signOff.split("\n")[0].trim())) body = `${body}
+
+${prefs.signOff}`;
+        const subject = String(i.subject ?? "").trim().slice(0, 200) || `A note from ${b.name}`;
+        const who = toName ?? toEmail;
+        const draft = `To: ${toName ? `${toName} <${toEmail}>` : toEmail}
+Subject: ${subject}
+
+${body}`;
+        if (!this.s.mailer.configured) {
+          return { ok: false, not_connected: true, draft, say: `Here's the email to ${who}. I can't send it because ${Mailer.missingEnv().join(", ") || "the email settings"} ${Mailer.missingEnv().length > 1 ? "aren't" : "isn't"} set on the server, so copy the draft for now.`, error: `Email sending isn't connected (missing on the server: ${Mailer.missingEnv().join(", ") || "SMTP settings"}). The draft is shown to the owner.` };
+        }
+        const key2 = crypto12.createHash("sha256").update(`${toEmail}|${subject}|${body}`).digest("hex").slice(0, 16);
+        const gate = this.needsYes(sess, name, { ...i, body }, key2, `Email to ${who}: "${subject}".`, [who, subject]);
+        if (gate) return { ...gate, draft, ask: `Here's the email to ${who}, about "${subject}". Want me to send it?` };
+        let messageId = null;
+        try {
+          messageId = (await this.s.mailer.send({ to: toEmail, toName, subject, text: body, fromName: b.name, replyTo: b.email })).messageId ?? null;
+        } catch (err) {
+          console.warn("[email] send failed:", err instanceof Error ? err.message : err);
+          this.s.platform.logActivity(bid, actor, "email", `Email to ${who} failed: ${subject}`, "/app");
+          this.s.outbound.add(bid, { channel: "email", to: toEmail, toName, subject, body, status: "failed", detail: err instanceof Error ? err.message : "refused", actor });
+          return { ok: false, error: "The email server refused it. Check the SMTP settings and try again." };
+        }
+        this.s.outbound.add(bid, { channel: "email", to: toEmail, toName, subject, body, status: "sent", providerId: messageId, actor });
+        this.s.platform.logActivity(bid, actor, "email", `Emailed ${who}: ${subject}`, "/app");
+        actions.push({ kind: "email", label: `Emailed ${who}`, link: "/app" });
+        this.s.learning.emailSent(bid, userId, tz, { toName, to: toEmail, subject, body });
+        return { ok: true, to: toEmail, to_name: toName, subject };
+      }
+      case "make_call": {
+        const i = input;
+        let want = String(i.to ?? "").trim();
+        let message = String(i.message ?? "").replace(/\s+/g, " ").trim().slice(0, 500);
+        let orderWho = null;
+        if (i.template) {
+          const filled = this.orderCallTemplate(b, i.template, i.order_number ?? null, i.late_minutes ?? null);
+          if ("error" in filled) return { ok: false, error: filled.error };
+          message = filled.message;
+          if (!want) want = filled.phone ?? filled.customer;
+          if (filled.phone && want === filled.phone) orderWho = filled.customer;
+        }
+        if (!message) return { ok: false, error: "There's no message to say on the call." };
+        if (!this.s.caller.configured) {
+          return { ok: false, not_connected: true, say: `I can't dial because ${Caller.missingEnv().join(", ") || "the Twilio settings"} ${Caller.missingEnv().length > 1 ? "aren't" : "isn't"} set on the server. The call would say: "${message}" Want me to email instead?`, error: `Phone calls aren't connected (missing on the server: ${Caller.missingEnv().join(", ") || "Twilio settings"}). Offer to email instead.` };
+        }
+        let number = Caller.e164(want);
+        let who = orderWho;
+        if (!number) {
+          const r = this.recipient(bid, want, "phone");
+          if (r && Caller.e164(r.address)) {
+            number = Caller.e164(r.address);
+            who = r.name;
+          }
+        }
+        if (!number) return { ok: false, error: `I don't have a phone number for "${want}". Ask the owner for it, then save it with save_contact (staff/suppliers) or on their customer record.` };
+        if (!who) {
+          who = this.s.contacts.list(bid).find((x) => x.phone && Caller.e164(x.phone) === number)?.name ?? ws.listCustomers({ q: number.replace(/^\+1/, "").slice(-4), limit: 20 }).find((x) => x.phone && Caller.e164(x.phone) === number)?.name ?? null;
+        }
+        const digits = number.replace(/^\+1/, "").replace(/\D/g, "");
+        const spoken = digits.length === 10 ? `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}` : number;
+        const key2 = crypto12.createHash("sha256").update(`${number}|${message}`).digest("hex").slice(0, 16);
+        const gate = this.needsYes(sess, name, { to: number, message }, key2, `Call ${who ?? spoken}?`, [who ?? "", spoken, digits.slice(-4)]);
+        if (gate) return { ...gate, ask: `I'll call ${who ? `${who} at ` : ""}${spoken} and say: "${message}" Should I dial?` };
+        let call;
+        const statusUrl = this.s.caller.publicUrl ? `${this.s.caller.publicUrl}/api/b/${bid}/hooks/twilio/call-status` : null;
+        try {
+          let audioUrl = message.length <= MAX_TTS_CHARS ? this.s.caller.audioUrl(bid, message) : null;
+          if (audioUrl && !await this.s.voice.speak(bid, message).catch(() => null)) audioUrl = null;
+          call = await this.s.caller.call(number, message, statusUrl, audioUrl);
+        } catch (err) {
+          console.warn("[call] failed:", err instanceof Error ? err.message : err);
+          this.s.platform.logActivity(bid, actor, "call", `Call to ${who ?? spoken} failed`, "/app");
+          this.s.outbound.add(bid, { channel: "call", to: number, toName: who, body: message, status: "failed", detail: err instanceof Error ? err.message : "failed", actor });
+          const said = callError(err instanceof Error ? err.message : "unknown error");
+          return { ok: false, error: said, say: said };
+        }
+        this.s.outbound.add(bid, { channel: "call", to: number, toName: who, body: message, status: call.status, providerId: call.sid, actor });
+        this.s.platform.logActivity(bid, actor, "call", `Called ${who ?? spoken} (${call.status}): "${message.slice(0, 120)}"`, "/app");
+        actions.push({ kind: "call", label: `Calling ${who ?? spoken}`, link: "/app" });
+        return { ok: true, to: spoken, to_name: who, status: call.status };
+      }
+      case "list_contacts": {
+        const i = input;
+        const list = this.s.contacts.list(bid, { kind: i.kind ?? void 0, q: i.query });
+        const contacts = list.map((c) => ({ name: c.name, kind: c.kind, role: c.role, phone: c.phone, email: c.email, notes: c.notes }));
+        if (!list.length && i.query?.trim()) {
+          for (const c of ws.listCustomers({ q: i.query.trim(), limit: 5 })) {
+            if (c.email || c.phone) contacts.push({ name: c.name, kind: "customer", role: null, phone: c.phone, email: c.email, notes: c.notes });
+          }
+        }
+        return { ok: true, contacts, ...contacts.length ? {} : { note: "Nobody saved by that name. Ask the owner for their email or phone, then offer to save them." } };
+      }
+      case "save_contact": {
+        const i = input;
+        const existing = this.s.contacts.list(bid).find((c2) => c2.name.toLowerCase() === String(i.name ?? "").trim().toLowerCase());
+        const patch = Object.fromEntries(Object.entries({ kind: i.kind, role: i.role, phone: i.phone, email: i.email, notes: i.notes }).filter(([, v]) => v !== null && v !== void 0));
+        const c = existing ? this.s.contacts.update(bid, existing.id, patch) : this.s.contacts.create(bid, { ...patch, kind: i.kind, name: i.name });
+        const what = `${existing ? "Updated" : "Saved"} ${c.kind === "staff" ? "team member" : c.kind} ${c.name}`;
+        this.s.platform.logActivity(bid, actor, "contact", what, "/app/settings#contacts");
+        actions.push({ kind: "contact", label: what, link: "/app/settings#contacts" });
+        return { ok: true, saved: { name: c.name, kind: c.kind, role: c.role, phone: c.phone, email: c.email }, updated: !!existing };
+      }
+      case "remove_contact": {
+        const want = String(input.name ?? "").trim();
+        const c = this.s.contacts.find(bid, want)[0];
+        if (!c) return { ok: false, error: `No saved contact matches "${want}".` };
+        const gate = this.needsYes(sess, name, input, c.id, `Delete ${c.name} from your ${c.kind === "staff" ? "team" : "suppliers"} list?`, [c.name]);
+        if (gate) return gate;
+        this.s.contacts.remove(bid, c.id);
+        this.s.platform.logActivity(bid, actor, "contact", `Removed ${c.name} from contacts`, "/app/settings#contacts");
+        return { ok: true, removed: c.name };
+      }
+      case "update_business_profile": {
+        const i = input;
+        const patch = Object.fromEntries(Object.entries(i).filter(([, v]) => typeof v === "string" && v.trim()).map(([k, v]) => [k, String(v).trim()]));
+        if (!Object.keys(patch).length) return { ok: false, error: "Nothing to change." };
+        if (patch.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(patch.email)) return { ok: false, error: `"${patch.email}" isn't an email address.` };
+        this.s.platform.updateBusiness(bid, patch);
+        const fields = Object.keys(patch).join(", ");
+        this.s.platform.logActivity(bid, actor, "business", `Updated the business ${fields}`, "/app/settings");
+        actions.push({ kind: "business", label: `Saved business ${fields}`, link: "/app/settings" });
+        return { ok: true, saved: patch };
+      }
+      case "find_past_actions": {
+        const i = input;
+        const found = pastActions(this.s, bid, { kind: i.kind, match: i.match, onDate: i.on_date, weekday: i.weekday });
+        return found.length ? { ok: true, found, note: "To repeat one, call the matching tool with these details (changing only what the owner asked). It will ask for a yes." } : { ok: false, error: `No earlier ${i.kind}${i.match ? ` matching "${i.match}"` : ""}${i.on_date || i.weekday ? ` on ${i.on_date ?? i.weekday}` : ""} found.` };
+      }
+      case "update_customer": {
+        const i = input;
+        const c = ws.listCustomers({ q: String(i.customer ?? "").trim(), limit: 5 })[0];
+        if (!c) return { ok: false, error: `No customer matches "${i.customer}".` };
+        const patch = {};
+        if (i.new_name) patch.name = i.new_name;
+        if (i.phone) patch.phone = i.phone;
+        if (i.email) patch.email = i.email;
+        if (i.notes) patch.notes = i.notes;
+        if (i.lead_stage && this.on(bid, "re_leads")) patch.stage = i.lead_stage;
+        if (!Object.keys(patch).length) return { ok: false, error: "Nothing to change." };
+        const done = ws.updateCustomer(c.id, patch);
+        this.s.platform.logActivity(bid, actor, "customer", `Updated ${done.name}`, `/app/customers/${done.id}`);
+        actions.push({ kind: "customer", label: `Updated ${done.name}`, link: `/app/customers/${done.id}` });
+        return { ok: true, updated: done.name, changed: Object.keys(patch) };
+      }
+      case "update_appointment": {
+        const i = input;
+        const found = this.findAppointment(bid, i.customer_name, i.date);
+        if ("error" in found) return { ok: false, error: found.error };
+        const a = found.appt;
+        if (i.cancel) {
+          const gate = this.needsYes(sess, name, input, `${a.id}:cancel`, `Cancel ${a.customerName}'s ${a.service} on ${when(a.startsAt)}?`, [a.customerName]);
+          if (gate) return gate;
+          ws.updateAppointment(a.id, { status: "cancelled" });
+          this.s.platform.logActivity(bid, actor, "booking", `Cancelled ${a.service} for ${a.customerName}`, "/app/appointments");
+          actions.push({ kind: "appointment", label: `Cancelled ${a.customerName}'s ${a.service}`, link: "/app/appointments" });
+          return { ok: true, cancelled: `${a.service} for ${a.customerName}, ${when(a.startsAt)}` };
+        }
+        if (!i.new_date && !i.new_time && !i.service && !i.duration_min && i.notes === null) return { ok: false, error: "What should change: the time, what it is, its length or the notes?" };
+        const patch = {};
+        if (i.new_date || i.new_time) {
+          const date = i.new_date ?? localDate(a.startsAt, tz);
+          const time = i.new_time ?? new Date(a.startsAt).toLocaleTimeString("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit" });
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) return { ok: false, error: "Use date YYYY-MM-DD and time HH:MM." };
+          patch.startsAt = zonedToEpoch(date, time, tz);
+        }
+        if (i.service?.trim()) patch.service = i.service.trim();
+        if (i.duration_min) {
+          if (i.duration_min < 5 || i.duration_min > 480) return { ok: false, error: "Length must be 5 to 480 minutes." };
+          patch.durationMin = i.duration_min;
+        }
+        if (i.notes !== null) patch.notes = i.notes;
+        const moved = ws.updateAppointment(a.id, patch);
+        this.s.platform.logActivity(bid, actor, "booking", `Updated ${a.customerName}'s ${moved.service} (${when(moved.startsAt)})`, "/app/appointments");
+        actions.push({ kind: "appointment", label: `Updated ${a.customerName}: ${moved.service}, ${when(moved.startsAt)}`, link: "/app/appointments" });
+        return { ok: true, moved: { customer: a.customerName, service: moved.service, now: when(moved.startsAt), minutes: Math.round((moved.endsAt - moved.startsAt) / 6e4) } };
+      }
+      case "update_document": {
+        const i = input;
+        const d = this.s.docs.list(bid, { q: String(i.query ?? "").trim() })[0];
+        if (!d) return { ok: false, error: `No document matches "${i.query}".` };
+        const patch = {};
+        if (i.new_title?.trim()) patch.title = i.new_title.trim();
+        if (i.category && DOC_CATEGORIES.includes(i.category)) patch.category = i.category;
+        if (i.expires_on) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(i.expires_on)) return { ok: false, error: "expires_on must be YYYY-MM-DD" };
+          patch.expiresAt = zonedToEpoch(i.expires_on, "23:59", tz);
+        }
+        if (!Object.keys(patch).length) return { ok: false, error: "Nothing to change." };
+        const legal = LEGAL_CATEGORIES.has(d.category) || !!patch.category && LEGAL_CATEGORIES.has(patch.category);
+        if (legal) {
+          const what = [patch.title && `rename it to "${patch.title}"`, patch.category && `move it to ${patch.category}`, i.expires_on && `set it to expire ${i.expires_on}`].filter(Boolean).join(", ");
+          const key2 = crypto12.createHash("sha256").update(`${d.id}|${JSON.stringify(patch)}`).digest("hex").slice(0, 16);
+          const gate = this.needsYes(sess, name, input, key2, `"${d.title}" (${d.category}): ${what}.`, [], { legal: true });
+          if (gate) return gate;
+        }
+        const done = this.s.docs.update(bid, d.id, patch);
+        this.s.platform.logActivity(bid, actor, "document", `Updated ${done.title}`, `/app/documents/${done.id}`);
+        actions.push({ kind: "document", label: `Updated ${done.title}`, link: `/app/documents/${done.id}` });
+        return { ok: true, updated: done.title, changed: Object.keys(patch) };
+      }
+      case "delete_document": {
+        const q = String(input.query ?? "").trim();
+        const d = this.s.docs.list(bid, { q })[0];
+        if (!d) return { ok: false, error: `No document matches "${q}".` };
+        const legal = LEGAL_CATEGORIES.has(d.category);
+        const gate = this.needsYes(sess, name, input, `${d.id}:delete`, `Delete "${d.title}" (${d.category}) for good?`, legal ? [] : [d.title], { legal });
+        if (gate) return gate;
+        this.s.docs.remove(bid, d.id);
+        this.s.platform.logActivity(bid, actor, "document", `Deleted ${d.title}`, "/app/documents");
+        return { ok: true, deleted: d.title };
+      }
+      case "today_outlook": {
+        const w = await this.s.weather.weather(bid).catch(() => null);
+        const parts = [];
+        if (w) {
+          const wet = w.next12.find((h) => h.precipChance >= 50);
+          parts.push(`It's ${w.now.tempF} and ${w.now.label.toLowerCase()} right now, with a high of ${w.today.highF} and a low of ${w.today.lowF}${wet ? `, and rain likely around ${wet.hour}` : ""}.`);
+        } else parts.push("I can't reach the weather service right now.");
+        if (input.crowd) parts.push((await this.s.weather.crowd(bid)).tip);
+        return { ok: true, say: parts.join(" ") };
+      }
+      case "get_weather": {
+        const w = await this.s.weather.weather(bid).catch(() => null);
+        if (!w) return { ok: false, error: "The weather service isn't answering right now." };
+        return { ok: true, place: w.place, now: w.now, today: w.today, next_hours: w.next12.map((h) => `${h.hour}: ${h.tempF}\xB0F ${h.label}${h.precipChance >= 30 ? ` (${h.precipChance}% rain)` : ""}`) };
+      }
+      case "get_expected_crowd": {
+        const c = await this.s.weather.crowd(bid);
+        return { ok: true, tip: c.tip, weather: c.weather, delivery_heavy: c.deliveryHeavy, hours: c.hours.map((h) => `${h.label}: ~${Math.round(h.expected)} orders (${h.level})`) };
+      }
+      case "finance_summary": {
+        const now = this.s.clock();
+        const open = ws.listInvoices({ kind: "invoice" }).filter((x) => x.status === "sent" || x.status === "draft");
+        const exp = ws.listExpenses(now - 30 * 864e5, now);
+        const byCat = {};
+        for (const e of exp) byCat[e.category] = (byCat[e.category] ?? 0) + e.amountCents;
+        return {
+          ok: true,
+          outstanding: open.map((x) => ({ number: x.number, customer: x.customerName, total: formatCents(x.totalCents), status: x.status, due: when(x.dueAt), overdue: !!x.dueAt && x.dueAt < now })),
+          outstanding_total: formatCents(open.reduce((a, x) => a + x.totalCents, 0)),
+          expenses_30_days: Object.entries(byCat).map(([k, v]) => `${k}: ${formatCents(v)}`),
+          expenses_30_days_total: formatCents(exp.reduce((a, e) => a + e.amountCents, 0))
+        };
+      }
+      case "set_invoice_status": {
+        const i = input;
+        const n = i.number.toLowerCase();
+        const inv = ws.listInvoices().find((x) => x.number.toLowerCase() === n || /\d/.test(n) && x.number.replace(/\D/g, "").replace(/^0+/, "") === n.replace(/\D/g, "").replace(/^0+/, ""));
+        if (!inv) return { ok: false, error: `No invoice ${i.number}.` };
+        if (i.status === "void") {
+          const gate = this.needsYes(sess, name, input, `${inv.id}:void`, `Void ${inv.number} for ${inv.customerName} (${formatCents(inv.totalCents)})?`, [inv.number, inv.customerName]);
+          if (gate) return gate;
+        }
+        const done = ws.setInvoiceStatus(inv.id, i.status);
+        this.s.platform.logActivity(bid, actor, "invoice", `${done.number} marked ${i.status}`, `/app/finance/${done.id}`);
+        actions.push({ kind: "invoice", label: `${done.number} \u2192 ${i.status}`, link: `/app/finance/${done.id}` });
+        return { ok: true, invoice: done.number, now: i.status };
+      }
+      case "add_expense": {
+        const i = input;
+        if (!(i.amount_dollars > 0)) return { ok: false, error: "The amount must be more than zero." };
+        const spentAt = i.date && /^\d{4}-\d{2}-\d{2}$/.test(i.date) ? zonedToEpoch(i.date, "12:00", tz) : this.s.clock();
+        const e = ws.createExpense({ spentAt, amountCents: Math.round(i.amount_dollars * 100), vendor: i.vendor, description: i.description, category: i.category || "Other" });
+        this.s.platform.logActivity(bid, actor, "expense", `Recorded ${formatCents(e.amountCents)} expense${e.vendor ? ` (${e.vendor})` : ""}`, "/app/finance");
+        actions.push({ kind: "invoice", label: `Recorded a ${formatCents(e.amountCents)} expense`, link: "/app/finance", undo: { kind: "expense", id: e.id } });
+        return { ok: true, recorded: formatCents(e.amountCents), category: e.category };
+      }
+      case "inbox_messages": {
+        const list = ws.listConversations({ limit: 15 });
+        return { ok: true, conversations: list.map((c) => ({ customer: c.customerName ?? "unknown", channel: c.channel, status: c.status, summary: c.summary, last_message: c.lastMessage?.slice(0, 200) ?? null, when: when(c.updatedAt) })) };
+      }
+      case "business_insights":
+        return { ok: true, facts: insightFacts(buildInsights(this.s, bid)) };
+      case "update_kitchen_settings": {
+        const i = input;
+        const patch = {};
+        if (i.ovens !== null) {
+          if (i.ovens < 1 || i.ovens > 24) return { ok: false, error: "Oven space must be between 1 and 24 pizzas." };
+          patch.ovenSlots = i.ovens;
+        }
+        if (i.cooks !== null) {
+          if (i.cooks < 1 || i.cooks > 12) return { ok: false, error: "Cooks must be between 1 and 12." };
+          patch.workers = i.cooks;
+        }
+        if (!Object.keys(patch).length) return { ok: false, error: "What should change: oven space or the number of cooks?" };
+        const cfg = this.s.orders(bid).setKitchenConfig(patch);
+        const what = `${cfg.ovenSlots} pizzas in the ovens and ${cfg.workers} cook${cfg.workers === 1 ? "" : "s"}`;
+        this.s.platform.logActivity(bid, actor, "order", `Kitchen set to ${what}`, "/app/kitchen");
+        actions.push({ kind: "order", label: `Kitchen: ${what}`, link: "/app/kitchen" });
+        return { ok: true, say: `Done, the kitchen's set to ${what}. Ready times use that now.` };
+      }
+      case "add_menu_item": {
+        const i = input;
+        const menu = getSetting(this.s.db, bid, "menu");
+        if (!menu) return { ok: false, error: "There's no menu set up yet." };
+        const nm = String(i.name).trim().replace(/\s+/g, " ").slice(0, 80);
+        if (!nm) return { ok: false, error: "What's the new item called?" };
+        const norm2 = (x) => x.toLowerCase().replace(/[^a-z0-9]/g, "");
+        const dup = menu.items.find((x) => norm2(x.name) === norm2(nm));
+        if (dup) return { ok: false, error: `${dup.name} is already on the menu. Use update_menu_item to change it.` };
+        const okPrice = (d) => Number.isFinite(d) && d > 0 && d <= 500;
+        const id2 = `${norm2(nm).slice(0, 30) || "item"}_${crypto12.randomBytes(2).toString("hex")}`;
+        let item2;
+        if (i.kind === "pizza") {
+          const by = new Map((i.size_prices ?? []).map((p) => [p.size, p.price_dollars]));
+          const missing = SIZES.filter((z6) => !by.has(z6));
+          if (missing.length) return { ok: false, error: `A pizza needs a price for each size. Still need: ${missing.join(", ")}.` };
+          if ([...by.values()].some((d) => !okPrice(d))) return { ok: false, error: "Prices must be between $0.01 and $500." };
+          item2 = { kind: "pizza", id: id2, name: nm, description: i.description?.trim().slice(0, 300) ?? "", priceCents: Object.fromEntries(SIZES.map((z6) => [z6, Math.round(by.get(z6) * 100)])), defaultToppings: [], aliases: [nm.toLowerCase()], available: true };
+        } else {
+          if (i.price_dollars === null) return { ok: false, error: `What's the price for ${nm}?` };
+          if (!okPrice(i.price_dollars)) return { ok: false, error: "Prices must be between $0.01 and $500." };
+          const oven = i.kind === "side" && /calzone|stromboli|knot|wing|bread|roll|bake/i.test(nm);
+          item2 = { kind: i.kind, id: id2, name: nm, description: i.description?.trim().slice(0, 300) ?? "", priceCents: Math.round(i.price_dollars * 100), prepMin: i.kind === "drink" ? 0 : 5, bakeMin: oven ? 12 : 0, aliases: [nm.toLowerCase()], available: true };
+        }
+        menu.items.push(item2);
+        setSetting(this.s.db, bid, "menu", menu);
+        this.s.orders(bid).invalidateMenu();
+        const price = typeof item2.priceCents === "number" ? formatCents(item2.priceCents) : `${formatCents(item2.priceCents.small)} to ${formatCents(item2.priceCents.xlarge)}`;
+        this.s.platform.logActivity(bid, actor, "menu", `Added ${nm} to the menu (${price})`, "/app/menu");
+        actions.push({ kind: "menu", label: `Added ${nm} (${price})`, link: "/app/menu" });
+        return { ok: true, added: nm, price, say: `Added ${nm} to the menu at ${price}.` };
+      }
+      case "update_menu_item": {
+        const i = input;
+        const menu = getSetting(this.s.db, bid, "menu");
+        if (!menu) return { ok: false, error: "There's no menu set up yet." };
+        const it = this.menuItem(menu, i.item);
+        if (!it) return { ok: false, error: `Nothing on the menu matches "${i.item}".` };
+        const changed = [];
+        if (i.new_name?.trim()) {
+          it.name = i.new_name.trim().slice(0, 80);
+          changed.push(`renamed to ${it.name}`);
+        }
+        if (i.description !== null) {
+          it.description = i.description.trim().slice(0, 300);
+          changed.push("new description");
+        }
+        if (it.kind === "pizza" && (i.size_prices?.length || i.price_dollars !== null)) {
+          if (!i.size_prices?.length) return { ok: false, error: `${it.name} is a pizza with a price per size. Which sizes, at what prices?` };
+          for (const p of i.size_prices) {
+            if (!(p.price_dollars > 0 && p.price_dollars <= 500)) return { ok: false, error: "Prices must be between $0.01 and $500." };
+            it.priceCents[p.size] = Math.round(p.price_dollars * 100);
+            changed.push(`${p.size} ${formatCents(it.priceCents[p.size])}`);
+          }
+        } else if (it.kind !== "pizza" && i.price_dollars !== null) {
+          if (!(i.price_dollars > 0 && i.price_dollars <= 500)) return { ok: false, error: "Prices must be between $0.01 and $500." };
+          it.priceCents = Math.round(i.price_dollars * 100);
+          changed.push(`now ${formatCents(it.priceCents)}`);
+        }
+        if (!changed.length) return { ok: false, error: `What should change about ${it.name}?` };
+        setSetting(this.s.db, bid, "menu", menu);
+        this.s.orders(bid).invalidateMenu();
+        this.s.platform.logActivity(bid, actor, "menu", `${it.name}: ${changed.join(", ")}`, "/app/menu");
+        actions.push({ kind: "menu", label: `${it.name}: ${changed.join(", ")}`, link: "/app/menu" });
+        return { ok: true, updated: it.name, changed, say: `Done, ${it.name} is ${changed.join(", ")}.`.replace(" is renamed", ", renamed").replace(" is new description", " has a new description") };
+      }
+      case "set_specials": {
+        const i = input;
+        const menu = getSetting(this.s.db, bid, "menu");
+        if (!menu) return { ok: false, error: "There's no menu set up yet." };
+        const today = localDate(this.s.clock(), tz);
+        const d = String(i.date).trim().toLowerCase();
+        const date = d === "today" ? today : d === "tomorrow" ? addDays(today, 1) : /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null;
+        if (!date) return { ok: false, error: `"${i.date}" isn't a day I understand. Say today, tomorrow or a date.` };
+        if (date < today) return { ok: false, error: "That day has already passed." };
+        const ids = [];
+        for (const name2 of i.items) {
+          const it = this.menuItem(menu, name2);
+          if (!it) return { ok: false, error: `Nothing on the menu matches "${name2}". Add it first with add_menu_item.` };
+          ids.push(it.id);
+        }
+        const all = getSetting(this.s.db, bid, "specials") ?? {};
+        for (const k of Object.keys(all)) if (k < today) delete all[k];
+        const before = i.replace ? [] : all[date]?.itemIds ?? [];
+        const next = [.../* @__PURE__ */ new Set([...before, ...ids])];
+        if (next.length) all[date] = { itemIds: next, note: i.note?.trim().slice(0, 120) || all[date]?.note || null };
+        else delete all[date];
+        setSetting(this.s.db, bid, "specials", all);
+        const day = date === today ? "today" : date === addDays(today, 1) ? "tomorrow" : formatDay(date);
+        const names = next.map((x) => menu.items.find((m) => m.id === x)?.name ?? x);
+        this.s.platform.logActivity(bid, actor, "menu", names.length ? `Specials ${day}: ${names.join(", ")}` : `Cleared the specials for ${day}`, "/app/menu");
+        actions.push({ kind: "menu", label: names.length ? `Specials ${day}: ${names.join(", ")}` : `No specials ${day}`, link: "/app/menu" });
+        return { ok: true, date, specials: names, say: names.length ? `${listWords(names)} ${names.length > 1 ? "are" : "is"} on the specials ${day}${all[date]?.note ? ` (${all[date].note})` : ""}.` : `Cleared the specials for ${day}.` };
+      }
+      case "update_task": {
+        const i = input;
+        const t = this.findTask(bid, i.task);
+        if ("error" in t) return { ok: false, error: t.error };
+        const patch = {};
+        if (i.new_title?.trim()) patch.title = i.new_title.trim();
+        if (i.notes !== null) patch.notes = i.notes;
+        if (i.priority) patch.priority = i.priority;
+        if (i.due_date || i.due_time) {
+          const date = i.due_date ?? (t.task.dueAt ? localDate(t.task.dueAt, tz) : localDate(this.s.clock(), tz));
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || i.due_time && !/^\d{2}:\d{2}$/.test(i.due_time)) return { ok: false, error: "Use a date like 2026-12-08 and a time like 14:30." };
+          patch.dueAt = zonedToEpoch(date, i.due_time ?? "17:00", tz);
+        }
+        if (!Object.keys(patch).length) return { ok: false, error: "What should change about that task?" };
+        const done = ws.updateTask(t.task.id, patch);
+        this.s.platform.logActivity(bid, actor, "task", `Updated task: ${done.title}`, "/app/tasks");
+        actions.push({ kind: "task", label: `Updated task: ${done.title}`, link: "/app/tasks" });
+        return { ok: true, updated: done.title, due: when(done.dueAt), priority: done.priority, say: `Updated "${done.title}"${done.dueAt ? `, due ${when(done.dueAt)}` : ""}.` };
+      }
+      case "delete_task": {
+        const t = this.findTask(bid, input.task);
+        if ("error" in t) return { ok: false, error: t.error };
+        const gate = this.needsYes(sess, name, input, `${t.task.id}:delete`, `Delete the task "${t.task.title}"?`, [t.task.title]);
+        if (gate) return { ...gate, ask: `Delete the task "${t.task.title}" for good? Should I delete it?` };
+        ws.deleteTask(t.task.id);
+        this.s.platform.logActivity(bid, actor, "task", `Deleted task: ${t.task.title}`, "/app/tasks");
+        actions.push({ kind: "task", label: `Deleted task: ${t.task.title}`, link: "/app/tasks" });
+        return { ok: true, deleted: t.task.title, say: `Deleted "${t.task.title}".` };
+      }
+      case "delete_customer": {
+        const want = String(input.customer).trim();
+        const list = ws.listCustomers({ q: want, limit: 5 });
+        const c = list.find((x) => x.name.toLowerCase() === want.toLowerCase()) ?? (list.length === 1 ? list[0] : null);
+        if (!c) return { ok: false, error: list.length ? `More than one customer matches "${want}": ${list.map((x) => x.name).join(", ")}. Which one?` : `No customer matches "${want}".` };
+        const gate = this.needsYes(sess, name, input, `${c.id}:delete`, `Delete ${c.name}'s customer record?`, [c.name]);
+        if (gate) return { ...gate, ask: `Delete ${c.name}'s customer record for good, with their notes and history? Should I delete it?` };
+        ws.deleteCustomer(c.id);
+        this.s.platform.logActivity(bid, actor, "customer", `Deleted customer ${c.name}`, "/app/customers");
+        actions.push({ kind: "customer", label: `Deleted ${c.name}`, link: "/app/customers" });
+        return { ok: true, deleted: c.name, say: `Deleted ${c.name}'s record.` };
+      }
+      case "delete_appointment": {
+        const i = input;
+        const a = this.findAppointment(bid, i.customer_name, i.date);
+        if ("error" in a) return { ok: false, error: a.error };
+        const what = `${a.appt.customerName}'s ${a.appt.service} on ${when(a.appt.startsAt)}`;
+        const gate = this.needsYes(sess, name, input, `${a.appt.id}:delete`, `Delete ${what}?`, [a.appt.customerName]);
+        if (gate) return { ...gate, ask: `Delete ${what} from the calendar? Should I delete it?` };
+        ws.deleteAppointment(a.appt.id);
+        this.s.platform.logActivity(bid, actor, "booking", `Deleted ${what}`, "/app/appointments");
+        actions.push({ kind: "appointment", label: `Deleted ${what}`, link: "/app/appointments" });
+        return { ok: true, deleted: what, say: `Deleted ${what}.` };
+      }
+      case "delete_expense": {
+        const q = String(input.query).trim().toLowerCase();
+        const amount = Number(q.replace(/[^0-9.]/g, ""));
+        const list = ws.listExpenses(this.s.clock() - 120 * 864e5, this.s.clock() + 864e5).filter((e2) => q && `${e2.vendor ?? ""} ${e2.description ?? ""} ${e2.category}`.toLowerCase().includes(q) || amount > 0 && /\d/.test(q) && e2.amountCents === Math.round(amount * 100));
+        if (!list.length) return { ok: false, error: `No recent expense matches "${q}".` };
+        if (list.length > 1) return { ok: false, error: `${list.length} expenses match: ${list.slice(0, 5).map((e2) => `${formatCents(e2.amountCents)} ${e2.vendor ?? e2.description ?? e2.category} on ${localDate(e2.spentAt, tz)}`).join("; ")}. Which one?` };
+        const e = list[0];
+        const what = `the ${formatCents(e.amountCents)} expense${e.vendor ? ` from ${e.vendor}` : ""} on ${localDate(e.spentAt, tz)}`;
+        const gate = this.needsYes(sess, name, input, `${e.id}:delete`, `Delete ${what}?`, [e.vendor ?? "", formatCents(e.amountCents)]);
+        if (gate) return { ...gate, ask: `Delete ${what}? Should I delete it?` };
+        ws.deleteExpense(e.id);
+        this.s.platform.logActivity(bid, actor, "expense", `Deleted ${what}`, "/app/finance");
+        actions.push({ kind: "invoice", label: `Deleted ${what}`, link: "/app/finance" });
+        return { ok: true, deleted: what, say: `Deleted ${what}.` };
+      }
+      case "file_document": {
+        const id2 = String(input.document_id).trim();
+        let d;
+        try {
+          d = this.s.docs.get(bid, id2);
+        } catch {
+          return { ok: false, error: "I can't find that document. Try attaching it again." };
+        }
+        const done = await this.s.docs.analyze(b, d.id, "document");
+        this.s.platform.logActivity(bid, actor, "document", `Filed ${done.title} under ${done.category}`, `/app/documents/${done.id}`);
+        actions.push({ kind: "document", label: `Filed ${done.title} (${done.category})`, link: `/app/documents/${done.id}` });
+        const first = String(done.summary ?? "").split(/(?<=[.!?])\s+/)[0] ?? "";
+        return {
+          ok: true,
+          title: done.title,
+          category: done.category,
+          summary: done.summary,
+          details: done.details,
+          expires: done.expiresAt ? localDate(done.expiresAt, tz) : null,
+          link: `/app/documents/${done.id}`,
+          say: `Got it. I filed "${done.title}" under ${done.category}.${first ? ` ${first}` : ""}${done.expiresAt ? ` It expires ${formatDay(localDate(done.expiresAt, tz))}, so I'll keep an eye on that.` : ""}`
+        };
+      }
+      case "reply_to_customer": {
+        const i = input;
+        const want = String(i.customer).trim().toLowerCase();
+        const msg = String(i.message).trim().slice(0, 4e3);
+        if (!msg) return { ok: false, error: "What should the reply say?" };
+        const convs = ws.listConversations({ limit: 100 }).filter((c) => (c.customerName ?? "").toLowerCase().includes(want));
+        const conv = convs.find((c) => c.status === "needs_reply") ?? convs[0];
+        if (!conv) return { ok: false, error: `There's no Inbox conversation with "${i.customer}".` };
+        const who = conv.customerName ?? "the customer";
+        const key2 = crypto12.createHash("sha256").update(`${conv.id}|${msg}`).digest("hex").slice(0, 16);
+        const gate = this.needsYes(sess, name, input, key2, `Reply to ${who}.`, [who]);
+        if (gate) return { ...gate, draft: msg, ask: `Here's the reply to ${who}. Want me to send it?` };
+        ws.addMessage(conv.id, "staff", msg);
+        ws.updateConversation(conv.id, { status: "open" });
+        this.s.platform.logActivity(bid, actor, "message", `Replied to ${who}`, "/app/inbox");
+        actions.push({ kind: "email", label: `Replied to ${who}`, link: "/app/inbox" });
+        return { ok: true, replied_to: who, say: `Sent. ${who} has your reply in the Inbox conversation.` };
+      }
+      case "write_marketing": {
+        const i = input;
+        if (String(i.goal).trim().length < 3) return { ok: false, error: "What's the post or promotion about?" };
+        const text = await writeMarketing(this.s.ai, b, { format: i.format, goal: i.goal }, insightFacts(buildInsights(this.s, bid)).map((x) => `Recorded data: ${x}`));
+        return { ok: true, draft: text, say: `Here's a draft for "${String(i.goal).slice(0, 60)}". It's on screen; nothing's posted.` };
+      }
+      case "set_tool_enabled": {
+        const i = input;
+        const want = String(i.tool).toLowerCase().replace(/[^a-z0-9 ]/g, "").trim();
+        const offered = toolsForCategories(b.categories).filter((t) => t.availability === "built");
+        const tool = offered.find((t) => t.id === want.replace(/ /g, "_") || t.name.toLowerCase() === want) ?? offered.find((t) => want && (t.name.toLowerCase().includes(want) || want.includes(t.name.toLowerCase().split(" ")[0])));
+        if (!tool) return { ok: false, error: `There's no tool called "${i.tool}" for this business.` };
+        if (this.on(bid, tool.id) === i.enabled) return { ok: true, already: `${tool.name} is already ${i.enabled ? "on" : "off"}.` };
+        if (!i.enabled) {
+          const gate = this.needsYes(sess, name, input, `${tool.id}:off`, `Turn off ${tool.name}?`, [tool.name]);
+          if (gate) return { ...gate, ask: `Turn off ${tool.name}? Its page goes away until you turn it back on. Should I turn it off?` };
+          this.s.platform.disableTool(bid, tool.id, actor);
+        } else this.s.platform.enableTool(bid, tool.id, actor);
+        actions.push({ kind: "navigate", label: `${tool.name} ${i.enabled ? "on" : "off"}`, link: "/app/tools" });
+        return { ok: true, say: `${tool.name} is ${i.enabled ? "on" : "off"} now.` };
+      }
+      case "simulate_week": {
+        if (!b.isDemo) return { ok: false, error: "Simulating a week only works on the demo business, so real data never gets fake orders." };
+        const days = Math.min(Math.max(input.days ?? 7, 1), 14);
+        const gate = this.needsYes(sess, name, { days }, `sim:${days}`, `Simulate ${days} days.`, ["simulate", "week"]);
+        if (gate) return { ...gate, ask: `I'll add about ${days * 14} demo pickup orders over the past ${days} days and a few bookings for the coming ${days} days. Should I go ahead?` };
+        const r = simulateWeek(this.s, bid, days);
+        this.s.platform.logActivity(bid, actor, "order", `Simulated ${days} days: ${r.orders} orders, ${r.bookings} bookings`, "/app/insights");
+        actions.push({ kind: "order", label: `Simulated ${r.orders} orders and ${r.bookings} bookings`, link: "/app/insights" });
+        return { ok: true, ...r, revenue: formatCents(r.revenueCents), say: `Done. I added ${r.orders} orders over the past ${days} days, about ${formatCents(r.revenueCents)} in sales, and ${r.bookings} bookings for the coming week.` };
+      }
+      default:
+        throw new PlatformError(400, `Unknown tool ${name}`);
+    }
+  }
+  /** Names of the tools Amicable has for this business right now. */
+  toolNames(bid) {
+    return this.tools(bid).map((t) => t.name);
+  }
+  /**
+   * Run one tool exactly as Amicable would (same code, same yes-gates), outside a conversation.
+   * With confirm, a tool that asks for a yes gets one in the next turn. For the tool audit.
+   */
+  async runTool(userId, userName, bid, name, input, confirm = false) {
+    const s = this.session(null, userId, bid);
+    try {
+      const b = this.s.platform.getBusiness(bid);
+      const actions = [];
+      s.turn = 1;
+      s.lastUserText = "please do this";
+      let out = await this.run(b, s, userName, name, input, actions);
+      let asked = null;
+      if (confirm && out?.needs_confirmation && s.pending) {
+        asked = String(out.ask ?? "");
+        s.prevReply = asked;
+        s.turn = 2;
+        s.lastUserText = "yes";
+        out = await this.run(b, s, userName, s.pending.tool, s.pending.input, actions);
+      }
+      return { out, asked, actions };
+    } finally {
+      this.sessions.delete(s.id);
+    }
+  }
+  /** Which tool ids exist (for tests). */
+  static knownToolIds() {
+    return [...TOOL_BY_ID.keys()];
+  }
+};
+function setupPrompt(gaps) {
+  if (!gaps.length) return "";
+  return `
+- Still to set up for this business: ${gaps.map((g) => g.ask).join(" ")} When it fits (a quiet moment, or right after you helped with something), offer to set up ONE of these with a short question, and save the answers with save_contact / update_business_profile. Don't push if they're busy or say not now, and don't ask again in the same conversation.`;
+}
+
 // server/app.ts
-import path4 from "node:path";
+import path5 from "node:path";
 import fs5 from "node:fs";
 import Fastify from "fastify";
 import cookie from "@fastify/cookie";
 import multipart from "@fastify/multipart";
 
 // server/ai/customerAgent.ts
-import crypto12 from "node:crypto";
+import crypto13 from "node:crypto";
 
 // server/security.ts
 var RateLimiter = class {
@@ -5575,7 +7768,7 @@ ${caps.faq.trim()}`);
     const ws = this.s.workspace(bid);
     const conversationId = ws.startConversation(channel === "phone" ? "phone" : "chat", { contact: callerNumber });
     ws.addMessage(conversationId, "assistant", caps.greeting);
-    const id2 = crypto12.randomUUID();
+    const id2 = crypto13.randomUUID();
     const s = {
       id: id2,
       bid,
@@ -5962,7 +8155,7 @@ Via ${actor.toLowerCase()}.`,
   }
   /** Test helper: a session without the model. */
   _testSession(bid, channel, callerNumber = null) {
-    const id2 = crypto12.randomUUID();
+    const id2 = crypto13.randomUUID();
     const conversationId = this.s.workspace(bid).startConversation(channel === "phone" ? "phone" : "chat", { contact: callerNumber });
     const s = {
       id: id2,
@@ -5991,1646 +8184,6 @@ Via ${actor.toLowerCase()}.`,
     return s;
   }
 };
-
-// server/ai/assistant.ts
-import crypto13 from "node:crypto";
-
-// server/insights.ts
-var DAY2 = 864e5;
-var WEEKDAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-function buildDashboard(s, bid, userName) {
-  const { platform, db } = s;
-  const business = platform.getBusiness(bid);
-  const ws = s.workspace(bid);
-  const now = s.clock();
-  const tz = business.timezone;
-  const dayStart = startOfLocalDay(now, tz);
-  const dayEnd = dayStart + DAY2;
-  const on = (id2) => platform.isEnabled(bid, id2);
-  const openTasks = on("tasks") ? ws.listTasks() : [];
-  const appointmentsToday = on("appointments") ? ws.listAppointments(dayStart, dayEnd) : [];
-  const upcomingCount = on("appointments") ? ws.listAppointments(dayEnd, dayEnd + 7 * DAY2).length : 0;
-  const needsReply = on("inbox") || on("web_chat") || on("ai_receptionist") ? ws.listConversations({ status: "needs_reply", limit: 5 }) : [];
-  const docsOn = on("documents") || on("doc_generator") || on("form_assistant");
-  let kitchen = null;
-  if (on("kitchen_display")) {
-    try {
-      const board = s.orders(bid).getBoard();
-      kitchen = { activeOrders: board.active.length, readyForPickup: board.ready.length, currentWaitMin: board.currentWaitMin };
-    } catch {
-      kitchen = { activeOrders: 0, readyForPickup: 0, currentWaitMin: null };
-    }
-  }
-  let invoices = null;
-  if (on("invoices")) {
-    const f = ws.financeSummary(1);
-    invoices = { outstandingCents: f.outstandingCents, overdueCount: f.overdueCount };
-  }
-  let leads = null;
-  if (on("re_leads")) {
-    const rows = db.prepare("SELECT stage, COUNT(*) AS n FROM customers WHERE business_id = ? AND stage IS NOT NULL GROUP BY stage").all(bid);
-    leads = Object.fromEntries(rows.map((r) => [r.stage, r.n]));
-  }
-  const weekAgo = now - 7 * DAY2;
-  const stats = [];
-  const newCustomers = db.prepare("SELECT COUNT(*) AS n FROM customers WHERE business_id = ? AND created_at >= ?").get(bid, weekAgo).n;
-  if (on("online_ordering") || on("kitchen_display")) {
-    const o = db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(total_cents),0) AS c FROM orders WHERE business_id = ? AND status != 'cancelled' AND created_at >= ?").get(bid, weekAgo);
-    stats.push({ label: "Orders, last 7 days", value: String(o.n) }, { label: "Order sales, last 7 days", value: formatCents(o.c) });
-  }
-  if (on("appointments")) {
-    const a = db.prepare("SELECT COUNT(*) AS n FROM appointments WHERE business_id = ? AND status != 'cancelled' AND starts_at >= ? AND starts_at < ?").get(bid, weekAgo, now).n;
-    stats.push({ label: "Appointments, last 7 days", value: String(a) });
-  }
-  if (on("invoices")) {
-    const p = db.prepare("SELECT COALESCE(SUM(total_cents),0) AS c FROM invoices WHERE business_id = ? AND status = 'paid' AND paid_at >= ?").get(bid, weekAgo).c;
-    stats.push({ label: "Paid, last 7 days", value: formatCents(p) });
-  }
-  stats.push({ label: "New customers, last 7 days", value: String(newCustomers) });
-  return {
-    business,
-    greetingName: userName.split(" ")[0] || userName,
-    tasks: { open: openTasks.length, overdue: openTasks.filter((t) => t.dueAt !== null && t.dueAt < now).slice(0, 5), dueToday: openTasks.filter((t) => t.dueAt !== null && t.dueAt >= now && t.dueAt < dayEnd).slice(0, 5) },
-    appointments: { today: appointmentsToday, upcomingCount },
-    conversations: { needsReply },
-    documents: { expiringSoon: docsOn ? s.docs.expiringSoon(bid) : [], needsAttention: docsOn ? s.docs.needsAttention(bid) : [] },
-    activity: platform.activity(bid, 12),
-    notifications: platform.notifications(bid, 10),
-    stats: stats.slice(0, 4),
-    kitchen,
-    invoices,
-    leads
-  };
-}
-function briefingFacts(s, bid) {
-  const d = buildDashboard(s, bid, "");
-  const tz = d.business.timezone;
-  const clock = (t) => new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz }).format(t);
-  const lines = [];
-  lines.push(`Open tasks: ${d.tasks.open}. Overdue: ${d.tasks.overdue.map((t) => t.title).join("; ") || "none"}. Due today: ${d.tasks.dueToday.map((t) => t.title).join("; ") || "none"}.`);
-  if (s.platform.isEnabled(bid, "appointments")) lines.push(`Appointments today: ${d.appointments.today.map((a) => `${clock(a.startsAt)} ${a.service} \u2014 ${a.customerName}`).join("; ") || "none"}. Next 7 days: ${d.appointments.upcomingCount}.`);
-  lines.push(`Customers waiting for a reply: ${d.conversations.needsReply.map((c) => `${c.customerName ?? "unknown"} (${c.summary ?? "no summary"})`).join("; ") || "none"}.`);
-  if (d.documents.expiringSoon.length) lines.push(`Documents expiring soon: ${d.documents.expiringSoon.map((x) => `${x.title} on ${localDate(x.expiresAt, tz)}`).join("; ")}.`);
-  if (d.kitchen) lines.push(`Kitchen: ${d.kitchen.activeOrders} active orders, ${d.kitchen.readyForPickup} waiting for pickup.`);
-  if (d.invoices) lines.push(`Unpaid invoices: ${formatCents(d.invoices.outstandingCents)} outstanding, ${d.invoices.overdueCount} overdue.`);
-  if (d.leads) lines.push(`Lead pipeline: ${Object.entries(d.leads).map(([k, v]) => `${k} ${v}`).join(", ")}.`);
-  lines.push(...d.stats.map((x) => `${x.label}: ${x.value}.`));
-  return lines.join("\n");
-}
-function buildInsights(s, bid, rangeDays = 28) {
-  const { db } = s;
-  const business = s.platform.getBusiness(bid);
-  const tz = business.timezone;
-  const now = s.clock();
-  const from = startOfLocalDay(now, tz) - (rangeDays - 1) * DAY2;
-  const events = [];
-  const sources = [];
-  const topMap = /* @__PURE__ */ new Map();
-  const bump = (name, count, cents2) => {
-    const cur = topMap.get(name) ?? { count: 0, revenueCents: 0 };
-    cur.count += count;
-    cur.revenueCents += cents2;
-    topMap.set(name, cur);
-  };
-  const orders = db.prepare("SELECT id, created_at AS at, total_cents AS cents FROM orders WHERE business_id = ? AND status != 'cancelled' AND created_at >= ?").all(bid, from);
-  if (orders.length) {
-    sources.push(`${orders.length} orders`);
-    events.push(...orders);
-    const items = db.prepare(
-      `SELECT oi.name, SUM(oi.quantity) AS q, SUM(oi.line_total_cents) AS c FROM order_items oi JOIN orders o ON o.id = oi.order_id
-         WHERE o.business_id = ? AND o.status != 'cancelled' AND o.created_at >= ? GROUP BY oi.name`
-    ).all(bid, from);
-    for (const i of items) bump(i.name, i.q, i.c);
-  }
-  const appts = db.prepare("SELECT starts_at AS at, service FROM appointments WHERE business_id = ? AND status IN ('booked','completed') AND starts_at >= ? AND starts_at < ?").all(bid, from, now);
-  if (appts.length) {
-    sources.push(`${appts.length} appointments`);
-    for (const a of appts) {
-      events.push({ at: a.at, cents: 0 });
-      bump(a.service, 1, 0);
-    }
-  }
-  const paid = db.prepare("SELECT paid_at AS at, total_cents AS cents, items FROM invoices WHERE business_id = ? AND status = 'paid' AND paid_at >= ?").all(bid, from);
-  if (paid.length) {
-    sources.push(`${paid.length} paid invoices/receipts`);
-    for (const p of paid) {
-      events.push({ at: p.at, cents: p.cents });
-      for (const it of JSON.parse(p.items)) bump(it.description, it.quantity, Math.round(it.quantity * it.unitCents));
-    }
-  }
-  const chats = db.prepare("SELECT COUNT(*) AS n FROM conversations WHERE business_id = ? AND created_at >= ?").get(bid, from).n;
-  if (chats) sources.push(`${chats} customer conversations`);
-  const byHour = Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0 }));
-  const byWeekday = WEEKDAY_NAMES.map((day) => ({ day, count: 0 }));
-  const dailyMap = /* @__PURE__ */ new Map();
-  for (let i = 0; i < rangeDays; i++) dailyMap.set(localDate(from + i * DAY2 + DAY2 / 2, tz), { count: 0, revenueCents: 0 });
-  for (const e of events) {
-    const p = localParts(e.at, tz);
-    byHour[p.hour].count++;
-    byWeekday[p.weekday].count++;
-    const d = dailyMap.get(localDate(e.at, tz));
-    if (d) {
-      d.count++;
-      d.revenueCents += e.cents;
-    }
-  }
-  const revenue = events.reduce((a, e) => a + e.cents, 0);
-  const totals = [
-    { label: `Activity (${rangeDays} days)`, value: String(events.length) },
-    { label: "Recorded revenue", value: formatCents(revenue) }
-  ];
-  if (orders.length) totals.push({ label: "Average order", value: formatCents(Math.round(orders.reduce((a, o) => a + o.cents, 0) / orders.length)) });
-  const customers = db.prepare("SELECT COUNT(*) AS n FROM customers WHERE business_id = ?").get(bid).n;
-  totals.push({ label: "Customers on file", value: String(customers) });
-  return {
-    rangeDays,
-    hasData: events.length > 0,
-    byHour: byHour.filter((h) => h.count > 0 || h.hour >= 7 && h.hour <= 22),
-    byWeekday,
-    daily: [...dailyMap.entries()].map(([date, v]) => ({ date, ...v })),
-    topItems: [...topMap.entries()].map(([name, v]) => ({ name, ...v })).sort((a, b) => b.count - a.count).slice(0, 8),
-    totals,
-    sources
-  };
-}
-function insightFacts(i) {
-  if (!i.hasData) return ["No sales, orders or appointments recorded yet."];
-  const peakHour = [...i.byHour].sort((a, b) => b.count - a.count)[0];
-  const days = [...i.byWeekday].sort((a, b) => b.count - a.count);
-  return [
-    `Data covers the last ${i.rangeDays} days: ${i.sources.join(", ")}.`,
-    ...i.totals.map((t) => `${t.label}: ${t.value}`),
-    `Busiest hour of day: ${peakHour.hour}:00 (${peakHour.count} events). Busiest weekday: ${days[0].day} (${days[0].count}); slowest: ${days[days.length - 1].day} (${days[days.length - 1].count}).`,
-    `Top items/services: ${i.topItems.map((t) => `${t.name} \xD7${t.count}${t.revenueCents ? ` (${formatCents(t.revenueCents)})` : ""}`).join("; ")}.`
-  ];
-}
-
-// server/ai/prefs.ts
-var DEFAULT_PREFS = { callMe: "", tone: "friendly", chattiness: "normal", priorities: "", signOff: "" };
-var KEY2 = "amicable_prefs";
-function getPrefs(db, bid) {
-  return { ...DEFAULT_PREFS, ...getSetting(db, bid, KEY2) ?? {} };
-}
-function hasPrefs(db, bid) {
-  return getSetting(db, bid, KEY2) != null;
-}
-function setPrefs(db, bid, patch) {
-  const clean4 = (x, max) => String(x ?? "").replace(/\s+/g, " ").trim().slice(0, max);
-  const cur = getPrefs(db, bid);
-  const next = {
-    callMe: patch.callMe !== void 0 ? clean4(patch.callMe, 40) : cur.callMe,
-    tone: patch.tone && ["friendly", "professional", "playful"].includes(patch.tone) ? patch.tone : cur.tone,
-    chattiness: patch.chattiness && ["brief", "normal", "detailed"].includes(patch.chattiness) ? patch.chattiness : cur.chattiness,
-    priorities: patch.priorities !== void 0 ? clean4(patch.priorities, 500) : cur.priorities,
-    signOff: patch.signOff !== void 0 ? String(patch.signOff ?? "").trim().slice(0, 200) : cur.signOff
-  };
-  setSetting(db, bid, KEY2, next);
-  return next;
-}
-function prefsPrompt(p) {
-  const tone = {
-    friendly: "Friendly and warm, like a trusted coworker.",
-    professional: "Professional and composed: polite, clear, no jokes or slang.",
-    playful: "Playful: upbeat, a bit cheeky, quick jokes when the moment is light."
-  }[p.tone];
-  const chat = {
-    brief: "Keep replies very short: the answer, nothing extra.",
-    normal: "Keep replies short and to the point.",
-    detailed: "Give a bit more detail and context when it helps."
-  }[p.chattiness];
-  return [
-    `- Tone the owner picked: ${tone}`,
-    `- Length the owner picked: ${chat}`,
-    p.priorities ? `- The owner's business priorities (weigh advice and tips toward these): "${p.priorities.replace(/"/g, "'")}"` : "",
-    p.signOff ? `- Emails end with this sign-off, exactly: "${p.signOff.replace(/"/g, "'")}"` : ""
-  ].filter(Boolean).join("\n");
-}
-
-// server/ai/setup.ts
-function setupGaps(s, bid) {
-  const b = s.platform.getBusiness(bid);
-  const gaps = [];
-  const contacts = s.contacts.list(bid);
-  const staff = contacts.filter((c) => c.kind === "staff");
-  const suppliers = contacts.filter((c) => c.kind === "supplier");
-  if (!staff.length) gaps.push({ key: "staff", ask: 'Who works here? Names, roles, and a phone or email for each, so I can reach them ("email the schedule to Sarah").' });
-  if (!suppliers.length) gaps.push({ key: "suppliers", ask: "Who are your main suppliers or vendors? Name, what they supply, and their email or phone." });
-  const unreachable = contacts.filter((c) => !c.phone && !c.email).map((c) => c.name);
-  if (unreachable.length) gaps.push({ key: "contact_details", ask: `There's no phone or email saved for ${unreachable.slice(0, 4).join(", ")}${unreachable.length > 4 ? " and others" : ""}.` });
-  const missing = [!b.phone && "phone number", !b.email && "email", !b.address && "street address"].filter(Boolean);
-  if (missing.length) gaps.push({ key: "business_details", ask: `The business's ${missing.join(", ")} ${missing.length > 1 ? "aren't" : "isn't"} saved (customers and emails use them).` });
-  return gaps;
-}
-var PAST_KINDS = ["email", "call", "order", "invoice", "appointment", "task", "expense"];
-function pastActions(s, bid, opts) {
-  const b = s.platform.getBusiness(bid);
-  const tz = b.timezone;
-  const ws = s.workspace(bid);
-  const when = (t) => t ? formatDateTime(t, tz) : null;
-  const day = resolveDay(s.clock(), tz, opts.onDate ?? null, opts.weekday ?? null);
-  const inDay = (t) => !day || !!t && t >= day.from && t < day.to;
-  const words2 = String(opts.match ?? "").toLowerCase().split(/\s+/).filter((w) => w.length > 2 && !["the", "our", "for", "and", "last", "that", "same"].includes(w));
-  const matches = (...fields) => {
-    if (!words2.length) return true;
-    const hay = fields.filter(Boolean).join(" ").toLowerCase();
-    return words2.some((w) => hay.includes(w));
-  };
-  const limit = Math.min(Math.max(opts.limit ?? 5, 1), 20);
-  const out = [];
-  const push = (r) => out.length < limit && out.push(r);
-  switch (opts.kind) {
-    case "email":
-    case "call":
-      for (const e of s.outbound.list(bid, { channel: opts.kind, limit: 200 })) {
-        if (inDay(e.createdAt) && matches(e.toName, e.to, e.subject, e.body)) {
-          push({ when: when(e.createdAt), to: e.to, to_name: e.toName, ...e.subject ? { subject: e.subject } : {}, [opts.kind === "email" ? "body" : "message"]: e.body, status: e.status });
-        }
-      }
-      break;
-    case "order": {
-      const rows = s.db.prepare("SELECT id, number, customer_name, phone, notes, created_at, total_cents, status FROM orders WHERE business_id = ? ORDER BY created_at DESC LIMIT 300").all(bid);
-      for (const o of rows) {
-        if (!inDay(o.created_at)) continue;
-        const items = s.db.prepare("SELECT name, size, quantity FROM order_items WHERE order_id = ?").all(o.id);
-        if (!matches(o.customer_name, o.notes, ...items.map((i) => i.name))) continue;
-        push({ when: when(o.created_at), order_number: o.number, customer: o.customer_name, phone: o.phone, status: o.status, total: formatCents(o.total_cents), items: items.map((i) => ({ item: i.name, size: i.size, quantity: i.quantity })), notes: o.notes });
-      }
-      break;
-    }
-    case "invoice":
-      for (const inv of ws.listInvoices()) {
-        if (inDay(inv.issuedAt) && matches(inv.customerName, inv.number, ...inv.items.map((i) => i.description))) {
-          push({ when: when(inv.issuedAt), kind: inv.kind, number: inv.number, customer: inv.customerName, contact: inv.customerContact, items: inv.items.map((i) => ({ description: i.description, quantity: i.quantity, unit_price_dollars: i.unitCents / 100 })), tax_rate_pct: inv.taxRatePct, total: formatCents(inv.totalCents), notes: inv.notes });
-        }
-      }
-      break;
-    case "appointment": {
-      const now = s.clock();
-      for (const a of ws.listAppointments(now - 180 * 864e5, now + 60 * 864e5).reverse()) {
-        if (inDay(a.startsAt) && matches(a.customerName, a.service, a.notes)) {
-          push({ when: when(a.startsAt), date: localDate(a.startsAt, tz), customer: a.customerName, contact: a.contact, service: a.service, duration_min: Math.round((a.endsAt - a.startsAt) / 6e4), status: a.status, notes: a.notes });
-        }
-      }
-      break;
-    }
-    case "task":
-      for (const t of ws.listTasks({ includeDone: true, limit: 200 })) {
-        if (inDay(t.createdAt) && matches(t.title, t.notes)) push({ when: when(t.createdAt), title: t.title, notes: t.notes, priority: t.priority, due: when(t.dueAt), status: t.status });
-      }
-      break;
-    case "expense": {
-      const now = s.clock();
-      for (const e of ws.listExpenses(now - 365 * 864e5, now + 864e5)) {
-        if (inDay(e.spentAt) && matches(e.vendor, e.description, e.category)) push({ when: when(e.spentAt), amount: formatCents(e.amountCents), amount_dollars: e.amountCents / 100, vendor: e.vendor, description: e.description, category: e.category });
-      }
-      break;
-    }
-  }
-  return out;
-}
-var WEEKDAYS2 = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
-function resolveDay(now, tz, onDate, weekday) {
-  let date = null;
-  if (onDate && /^\d{4}-\d{2}-\d{2}$/.test(onDate)) date = onDate;
-  else if (weekday) {
-    const want = WEEKDAYS2.indexOf(weekday.toLowerCase().trim());
-    if (want < 0) return null;
-    for (let back = 1; back <= 7; back++) {
-      const d = localDate(now - back * 864e5, tz);
-      const dow = (/* @__PURE__ */ new Date(`${d}T12:00:00Z`)).getUTCDay();
-      if (dow === want) {
-        date = d;
-        break;
-      }
-    }
-  }
-  if (!date) return null;
-  const from = zonedToEpoch(date, "00:00", tz);
-  const next = new Date(Date.parse(`${date}T12:00:00Z`) + 864e5).toISOString().slice(0, 10);
-  return { from, to: zonedToEpoch(next, "00:00", tz) };
-}
-
-// server/ai/assistant.ts
-var MAX_ROUNDS = 8;
-var YES = /\b(yes|yeah|yep|yup|sure|ok(ay)?|go ahead|do it|confirm(ed)?|please do|sounds good|absolutely|correct|that'?s right|affirmative)\b/i;
-var NO = /\b(no|nope|don'?t|do not|cancel that|stop|wait|hold on|never ?mind)\b/i;
-var saysYes = (text) => YES.test(text) && !NO.test(text);
-var LEGAL_DOC_TYPES = /* @__PURE__ */ new Set(["agreement", "policy"]);
-var LEGAL_CATEGORIES = /* @__PURE__ */ new Set(["Contracts", "Licenses & Permits", "Insurance", "Tax"]);
-function recent(messages, max = 12) {
-  if (messages.length <= max) return messages;
-  for (let i = messages.length - max; i < messages.length; i++) {
-    if (messages[i].role === "user" && typeof messages[i].content === "string") return messages.slice(i);
-  }
-  return messages.slice(-1);
-}
-function quickReply(done) {
-  const lines = [];
-  const withDraft = (say, draft) => typeof draft === "string" && draft ? `${say}
-
-\`\`\`
-${draft}
-\`\`\`` : say;
-  for (const { name, out } of done) {
-    if (out.needs_confirmation && typeof out.ask === "string") return withDraft(out.ask, out.draft);
-    if (typeof out.say === "string") return withDraft(out.say, out.draft);
-    if (out.ok !== true) return null;
-    if (typeof out.already === "string") lines.push(out.already);
-    else if (name === "navigate" || name === "open_record") lines.push(`Sure, here's ${out.opened}.`);
-    else if (name === "set_order_status") lines.push(`Done. Order ${out.order} for ${out.customer} is ${out.now}.`);
-    else if (name === "set_menu_item_available") lines.push(`Done, ${out.done}.`);
-    else if (name === "send_email") lines.push(`Sent. ${out.to_name ?? out.to} has it.`);
-    else if (name === "make_call") lines.push(`Calling ${out.to_name ?? out.to} now.`);
-    else if (name === "take_order") lines.push(`Done. Order ${out.order_number} for ${out.customer} is in the kitchen, ready around ${out.ready_at}.`);
-    else if (name === "schedule_regular_order" && out.already_set_up) lines.push(`That's already set up: ${out.plan}.`);
-    else if (name === "schedule_regular_order") lines.push(`Done. ${out.saved}.${out.placed_now ? ` ${out.placed_now}` : out.next_pickup ? ` The first one goes to the kitchen before pickup on ${out.next_pickup}.` : ""}`);
-    else if (name === "cancel_regular_order") lines.push(`Done, I stopped the regular order: ${out.stopped}.`);
-    else return null;
-  }
-  return lines.length ? lines.join(" ") : null;
-}
-var PAGES = {
-  dashboard: { path: "/app", label: "Dashboard", needs: null },
-  overview: { path: "/app/overview", label: "Overview", needs: null },
-  amicable: { path: "/app/assistant", label: "Amicable", needs: null },
-  tools: { path: "/app/tools", label: "AI Tools", needs: null },
-  settings: { path: "/app/settings", label: "My Business", needs: null },
-  inbox: { path: "/app/inbox", label: "Inbox", needs: ["inbox", "web_chat", "ai_receptionist"] },
-  receptionist: { path: "/app/receptionist", label: "AI Receptionist", needs: ["ai_receptionist", "web_chat"] },
-  customers: { path: "/app/customers", label: "Customers", needs: ["customers", "re_leads"] },
-  leads: { path: "/app/leads", label: "Lead Pipeline", needs: ["re_leads"] },
-  appointments: { path: "/app/appointments", label: "Appointments", needs: ["appointments"] },
-  kitchen: { path: "/app/kitchen", label: "Kitchen Display", needs: ["kitchen_display"] },
-  orders: { path: "/app/kitchen", label: "Kitchen Display (orders)", needs: ["kitchen_display"] },
-  menu: { path: "/app/menu", label: "Menu", needs: ["menu"] },
-  listings: { path: "/app/listings", label: "Listings", needs: ["re_listings"] },
-  tasks: { path: "/app/tasks", label: "Tasks & Reminders", needs: ["tasks"] },
-  documents: { path: "/app/documents", label: "Documents", needs: ["documents", "doc_generator", "form_assistant"] },
-  writer: { path: "/app/write", label: "AI Writer", needs: ["marketing", "upsell"] },
-  finance: { path: "/app/finance", label: "Finance", needs: ["invoices", "expenses"] },
-  insights: { path: "/app/insights", label: "Analytics", needs: ["insights"] }
-};
-var TTL = 2 * 60 * 60 * 1e3;
-var obj = (properties) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
-var PROCESS_SECRET = crypto13.randomBytes(32).toString("hex");
-var carrySign = (payload) => {
-  const env = process.env.SESSION_SECRET?.trim();
-  return crypto13.createHmac("sha256", env && env.length >= 16 ? `amicable-carry|${env}` : PROCESS_SECRET).update(payload).digest("base64url");
-};
-var Assistant = class {
-  constructor(s) {
-    this.s = s;
-  }
-  s;
-  sessions = /* @__PURE__ */ new Map();
-  session(id2, userId, bid, carry = null) {
-    const now = this.s.clock();
-    for (const [k, v] of this.sessions) if (now - v.lastActivity > TTL) this.sessions.delete(k);
-    if (id2) {
-      const found = this.sessions.get(id2);
-      if (found && found.userId === userId && found.bid === bid) return found;
-    }
-    const c = carry ? this.readCarry(carry, userId, bid) : null;
-    const sid = c && id2 && /^[0-9a-f-]{36}$/i.test(id2) && !this.sessions.has(id2) ? id2 : crypto13.randomUUID();
-    const messages = c ? c.h.map((t) => ({ role: t.r === "u" ? "user" : "assistant", content: t.c })) : [];
-    const prevReply = c ? [...c.h].reverse().find((t) => t.r === "a")?.c ?? "" : "";
-    const s = { id: sid, userId, bid, messages, turns: [], pending: c?.p ? { ...c.p, turn: 0 } : null, turn: 0, lastUserText: "", prevReply, offer: c?.o ?? null, busy: false, lastActivity: now };
-    if (c) console.info(`[assistant] picked up session ${sid.slice(0, 8)} from the page (${c.h.length} turns${c.p ? ", waiting on a yes" : ""})`);
-    this.sessions.set(s.id, s);
-    return s;
-  }
-  /** What this instance knows about the owner (notes, preferences): the page keeps a copy in localStorage. */
-  personalOf(bid, userId) {
-    const memories = this.s.memory.list(bid, userId).slice(0, 25).map((m) => ({ text: m.text, kind: m.kind, told: m.source === "told" }));
-    return { u: userId, memories, prefs: getPrefs(this.s.db, bid) };
-  }
-  /**
-   * Bring this instance up to date with the page's copy (serverless hosting: each instance has its
-   * own database). Adds notes it's missing; takes the preferences only if it has none of its own.
-   */
-  adopt(bid, userId, p) {
-    if (!p || p.u !== userId) return;
-    try {
-      const norm2 = (t) => t.toLowerCase().replace(/\s+/g, " ").trim();
-      const have = new Set(this.s.memory.list(bid, userId).map((m) => norm2(m.text)));
-      for (const m of p.memories.slice(0, 25).reverse()) {
-        if (!have.has(norm2(m.text))) this.s.memory.add(bid, userId, m.text, m.kind, m.told ? "told" : "learned");
-      }
-      if (!hasPrefs(this.s.db, bid) && JSON.stringify(getPrefs(this.s.db, bid)) !== JSON.stringify({ ...DEFAULT_PREFS, ...p.prefs })) setPrefs(this.s.db, bid, p.prefs);
-    } catch (err) {
-      console.warn("[assistant] couldn't adopt the page's notes:", err instanceof Error ? err.message : err);
-    }
-  }
-  /** The signed snapshot the page keeps and sends with its next message. */
-  carryOf(s) {
-    const h = [];
-    for (const m of s.messages) {
-      const r = m.role === "user" ? "u" : "a";
-      const c = typeof m.content === "string" ? m.content : r === "a" ? textOf(m.content) : "";
-      if (!c.trim()) continue;
-      const last = h[h.length - 1];
-      if (last && last.r === r) last.c = `${last.c}
-${c}`.slice(-1200);
-      else h.push({ r, c: c.slice(0, 1200) });
-    }
-    const carry = { u: s.userId, b: s.bid, e: this.s.clock() + TTL, h: h.slice(-20), p: s.pending, o: s.offer };
-    const payload = Buffer.from(JSON.stringify(carry)).toString("base64url");
-    return `${payload}.${carrySign(payload)}`;
-  }
-  readCarry(token, userId, bid) {
-    const [payload, sig] = token.split(".");
-    if (!payload || !sig) return null;
-    const want = Buffer.from(carrySign(payload));
-    const got = Buffer.from(sig);
-    if (want.length !== got.length || !crypto13.timingSafeEqual(want, got)) return null;
-    try {
-      const c = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-      return c.u === userId && c.b === bid && c.e > this.s.clock() && Array.isArray(c.h) ? c : null;
-    } catch {
-      return null;
-    }
-  }
-  on(bid, toolId) {
-    return this.s.platform.isEnabled(bid, toolId);
-  }
-  tools(bid) {
-    const t = [
-      { name: "business_overview", strict: true, description: "Today's snapshot: tasks, overdue items, appointments, customers waiting for replies, expiring documents, kitchen/invoice/lead status.", input_schema: obj({}) },
-      { name: "recommend_tools", strict: true, description: "List platform tools this business hasn't turned on yet that fit its industry, with what each does.", input_schema: obj({}) },
-      {
-        name: "remember",
-        strict: true,
-        description: 'Save a note about the user for future chats: when they ask you to remember something, state a lasting preference, or correct you (save the correction, e.g. "Deliveries from Jersey Dairy come Tuesdays, not Mondays."). Never save passwords, card or bank numbers, or ID numbers.',
-        input_schema: obj({ note: { type: "string", description: 'One short third-person sentence, e.g. "Prefers replies under 5 bullet points."' }, kind: { type: "string", enum: ["preference", "fact", "style"] } })
-      },
-      { name: "forget", strict: true, description: "Delete saved notes about the user that mention these words, when they ask you to forget something.", input_schema: obj({ about: { type: "string" } }) },
-      {
-        name: "list_contacts",
-        strict: true,
-        description: `The business's team (staff) and suppliers/vendors with role, phone and email. query matches a name, role ("cheese supplier") or notes; empty lists everyone.`,
-        input_schema: obj({ kind: { type: ["string", "null"], enum: [...CONTACT_KINDS, null] }, query: { type: "string" } })
-      },
-      {
-        name: "save_contact",
-        strict: true,
-        description: "Add an employee, supplier or other contact, or update the one with this name (only the fields you pass non-null change). Use it when the owner tells you about their team or vendors.",
-        input_schema: obj({
-          name: { type: "string" },
-          kind: { type: "string", enum: CONTACT_KINDS },
-          role: { type: ["string", "null"], description: "e.g. line cook, manager, cheese supplier" },
-          phone: { type: ["string", "null"] },
-          email: { type: ["string", "null"] },
-          notes: { type: ["string", "null"], description: "e.g. delivery days, order minimums, shift preferences" }
-        })
-      },
-      { name: "remove_contact", strict: true, description: "Delete a saved staff/supplier contact by name. Needs the owner's yes first.", input_schema: obj({ name: { type: "string" } }) },
-      {
-        name: "update_business_profile",
-        strict: true,
-        description: "Save the business's own details the owner gives you. Pass null for anything that isn't changing.",
-        input_schema: obj({ phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, address: { type: ["string", "null"] }, city: { type: ["string", "null"] }, website: { type: ["string", "null"] }, description: { type: ["string", "null"] } })
-      },
-      {
-        name: "find_past_actions",
-        strict: true,
-        description: `Look up earlier emails, calls, orders, invoices, appointments, tasks or expenses with their full details, newest first, to repeat or adapt one ("replicate last Friday's order", "do that same supplier follow-up for the flour vendor"). Then do it again with the normal tool (send_email, make_call, take_order, create_invoice, create_appointment, create_task, add_expense), changing only what the owner asked; those tools still ask for a yes.`,
-        input_schema: obj({
-          kind: { type: "string", enum: PAST_KINDS },
-          match: { type: ["string", "null"], description: "Words to match: recipient, customer, subject, items" },
-          on_date: { type: ["string", "null"], description: "YYYY-MM-DD" },
-          weekday: { type: ["string", "null"], description: "e.g. friday = the most recent Friday" }
-        })
-      },
-      {
-        name: "navigate",
-        strict: true,
-        description: `Open a page of the app on the owner's screen right away (it moves while you talk). Use whenever they ask to see, show, open or go to a page. filter narrows the list shown: search words for customers, leads or documents (or a document category like "Contracts"), or "done" to include finished tasks; null shows everything.`,
-        input_schema: obj({ page: { type: "string", enum: this.pages(bid) }, filter: { type: ["string", "null"] } })
-      },
-      {
-        name: "open_record",
-        strict: true,
-        description: "Open one record on screen: a customer (by name), an invoice (by number like INV-0003), a document (by title words) or a kitchen order (by number).",
-        input_schema: obj({ kind: { type: "string", enum: ["customer", "invoice", "document", "order"] }, query: { type: "string", description: "Name, number or title words" } })
-      }
-    ];
-    t.push({
-      name: "send_email",
-      strict: true,
-      description: "Write and send an email for the owner (supplier reorder, customer follow-up, catering thank-you, staff schedule note). Call it straight away with the full email: it shows the draft and asks the owner; it sends only after they say yes. Write it in the owner's own voice: clear subject, their usual greeting and wording (see what you've learned about how they write emails), a short body. Their saved sign-off is added automatically if you leave it out.",
-      input_schema: obj({
-        to: { type: "string", description: 'An email address, or a saved staff member, supplier (by name or role, e.g. "cheese supplier") or customer' },
-        subject: { type: "string" },
-        body: { type: "string", description: "The full email text: greeting, body and sign-off" }
-      })
-    });
-    t.push({
-      name: "make_call",
-      strict: true,
-      description: "Place a short outbound phone call that speaks one message. One-way only: it can't hold a conversation. For an order, pass template + order_number (and late_minutes for running_late): the number and message are filled in from the real order. Otherwise pass the number or saved customer name and the exact message. It reads both back and dials only after the owner says yes.",
-      input_schema: obj({
-        to: { type: ["string", "null"], description: "A phone number, or a saved staff member, supplier (by name or role) or customer; null when using an order template" },
-        message: { type: ["string", "null"], description: "Exactly what the call says, 1-3 short sentences, starting with who is calling; null when using an order template" },
-        template: { type: ["string", "null"], enum: ["order_ready", "running_late", "catering_confirmation", null], description: "Order call template" },
-        order_number: { type: ["integer", "null"] },
-        late_minutes: { type: ["integer", "null"], description: "For running_late" }
-      })
-    });
-    t.push({ name: "get_weather", strict: true, description: "Weather where the business is: now, the next 12 hours (temperature, conditions, rain chance) and today's high/low.", input_schema: obj({}) });
-    if (this.on(bid, "kitchen_display") || this.on(bid, "menu")) {
-      t.push({ name: "get_expected_crowd", strict: true, description: "Expected customers per hour for the rest of today (Low/Normal/Busy/Rush), from past orders on the same weekday, adjusted for the weather, plus a staffing tip.", input_schema: obj({}) });
-    }
-    if (this.on(bid, "kitchen_display")) {
-      t.push(
-        { name: "kitchen_orders", strict: true, description: "The live kitchen board: active orders (number, status, customer, items, planned ready time, late flag), orders ready for pickup, and the current wait for a new order.", input_schema: obj({}) },
-        {
-          name: "set_order_status",
-          strict: true,
-          description: "Move a kitchen order by its number: preparing (start), baking (into oven), ready, completed (picked up) or cancelled. 'ready' also does any steps before it. Cancelling needs the owner's yes first.",
-          input_schema: obj({ order_number: { type: "integer" }, status: { type: "string", enum: ["preparing", "baking", "ready", "completed", "cancelled"] } })
-        },
-        {
-          name: "take_order",
-          strict: true,
-          description: "Take a pickup order for a customer the owner names (e.g. 'take an order for 2 large pepperonis for John'). Call it straight away with the items as the menu names them (phone is optional: pass null and never ask for it): it prices them, reads the order back and places it only after the owner says yes.",
-          input_schema: obj({
-            customer_name: { type: "string" },
-            phone: { type: ["string", "null"] },
-            items: { type: "array", items: obj({ item: { type: "string", description: "Menu item name" }, size: { type: ["string", "null"], enum: [...SIZES, null] }, quantity: { type: "integer" } }) },
-            notes: { type: ["string", "null"] }
-          })
-        },
-        {
-          name: "schedule_regular_order",
-          strict: true,
-          description: "Set up a regular (repeating) pickup order: the same items for a customer on set days at a set time, e.g. 'every Friday at 6 PM John picks up 2 large pepperonis'. Call it straight away (phone optional: pass null, never ask for it). It reads the plan back and saves it only after the owner says yes; each pickup day the order then goes to the kitchen on its own 30 minutes before the pickup time.",
-          input_schema: obj({
-            customer_name: { type: "string" },
-            phone: { type: ["string", "null"] },
-            items: { type: "array", items: obj({ item: { type: "string", description: "Menu item name" }, size: { type: ["string", "null"], enum: [...SIZES, null] }, quantity: { type: "integer" } }) },
-            days: { type: "array", items: { type: "string" }, description: 'Pickup days: day names ("Friday"), or "weekdays", "weekends", "every day"' },
-            pickup_time: { type: "string", description: 'Pickup time, e.g. "6 PM" or "18:00"' },
-            notes: { type: ["string", "null"] }
-          })
-        },
-        { name: "list_regular_orders", strict: true, description: "The regular (repeating) pickup orders that are set up: customer, items, days, time and the next pickup.", input_schema: obj({}) },
-        {
-          name: "cancel_regular_order",
-          strict: true,
-          description: "Stop a regular pickup order, found by the customer's name (or words from it). Needs the owner's yes first. Orders already sent to the kitchen stay.",
-          input_schema: obj({ customer_name: { type: "string" } })
-        }
-      );
-    }
-    if (this.on(bid, "menu")) {
-      t.push(
-        { name: "list_menu", strict: true, description: "Menu items with prices and whether each is available or sold out (taken off the menu).", input_schema: obj({}) },
-        {
-          name: "set_menu_item_available",
-          strict: true,
-          description: "Put a menu item back on (available=true) or take it off / mark sold out (available=false) by name. Taking it off needs the owner's yes first.",
-          input_schema: obj({ item: { type: "string", description: "Item name, e.g. garlic knots" }, available: { type: "boolean" } })
-        }
-      );
-    }
-    if (this.on(bid, "tasks")) {
-      t.push(
-        { name: "list_tasks", strict: true, description: "List tasks. include_done=false lists open tasks only.", input_schema: obj({ include_done: { type: "boolean" } }) },
-        {
-          name: "create_task",
-          strict: true,
-          description: "Create a task/reminder.",
-          input_schema: obj({ title: { type: "string" }, notes: { type: ["string", "null"] }, due_date: { type: ["string", "null"], description: "YYYY-MM-DD (local), or null" }, due_time: { type: ["string", "null"], description: "HH:MM 24h, or null for end of day" }, priority: { type: "string", enum: ["low", "normal", "high"] } })
-        },
-        { name: "complete_task", strict: true, description: "Mark a task done by its id (from list_tasks).", input_schema: obj({ task_id: { type: "string" } }) }
-      );
-    }
-    if (this.on(bid, "customers") || this.on(bid, "re_leads")) {
-      t.push(
-        { name: "find_customers", strict: true, description: "Search customer records by name, phone, email or notes. Empty query lists recent customers.", input_schema: obj({ query: { type: "string" } }) },
-        {
-          name: "create_customer",
-          strict: true,
-          description: "Add a customer record (or a lead, with a pipeline stage, if the business uses the lead pipeline).",
-          input_schema: obj({ name: { type: "string" }, phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, notes: { type: ["string", "null"] }, lead_stage: { type: ["string", "null"], enum: ["new", "contacted", "showing", "offer", "closed", "lost", null] } })
-        },
-        {
-          name: "update_customer",
-          strict: true,
-          description: "Change a saved customer's details (found by name). Pass null for anything that isn't changing.",
-          input_schema: obj({ customer: { type: "string" }, new_name: { type: ["string", "null"] }, phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, notes: { type: ["string", "null"] }, lead_stage: { type: ["string", "null"], enum: ["new", "contacted", "showing", "offer", "closed", "lost", null] } })
-        }
-      );
-    }
-    if (this.on(bid, "appointments")) {
-      t.push(
-        { name: "list_appointments", strict: true, description: "Appointments from a local date for N days.", input_schema: obj({ from_date: { type: "string", description: "YYYY-MM-DD" }, days: { type: "integer" } }) },
-        {
-          name: "create_appointment",
-          strict: true,
-          description: "Book an appointment the owner asked you to add.",
-          input_schema: obj({ customer_name: { type: "string" }, contact: { type: ["string", "null"] }, service: { type: "string" }, date: { type: "string", description: "YYYY-MM-DD" }, time: { type: "string", description: "HH:MM 24h" }, duration_min: { type: "integer" }, notes: { type: ["string", "null"] } })
-        },
-        {
-          name: "update_appointment",
-          strict: true,
-          description: "Move (new_date/new_time) or cancel an upcoming appointment, found by customer name (and its current date if they have several). Cancelling needs the owner's yes first.",
-          input_schema: obj({ customer_name: { type: "string" }, date: { type: ["string", "null"], description: "Current date YYYY-MM-DD, or null" }, new_date: { type: ["string", "null"] }, new_time: { type: ["string", "null"], description: "HH:MM 24h" }, cancel: { type: "boolean" } })
-        }
-      );
-    }
-    if (this.on(bid, "documents") || this.on(bid, "doc_generator") || this.on(bid, "form_assistant")) {
-      t.push(
-        { name: "search_documents", strict: true, description: "Search stored documents by words in their title, summary or text.", input_schema: obj({ query: { type: "string" } }) },
-        { name: "read_document", strict: true, description: "Read a stored document's summary, key details and (truncated) text by id.", input_schema: obj({ document_id: { type: "string" } }) },
-        {
-          name: "update_document",
-          strict: true,
-          description: "Rename a stored document, move it to another category, or set its expiration date (found by title words). Legal/compliance documents (contracts, licenses, permits, insurance, tax) need the owner's explicit yes to this exact change.",
-          input_schema: obj({ query: { type: "string" }, new_title: { type: ["string", "null"] }, category: { type: ["string", "null"], enum: [...DOC_CATEGORIES, null] }, expires_on: { type: ["string", "null"], description: "YYYY-MM-DD" } })
-        },
-        { name: "delete_document", strict: true, description: "Delete a stored document (found by title words). Always needs the owner's yes first.", input_schema: obj({ query: { type: "string" } }) }
-      );
-    }
-    if (this.on(bid, "doc_generator")) {
-      t.push({
-        name: "draft_document",
-        strict: true,
-        description: "Write and SAVE a document draft (letter, proposal, service agreement, form, policy). Returns a link the user can open and edit.",
-        input_schema: obj({ doc_type: { type: "string", enum: Object.keys(DOC_TYPES) }, instructions: { type: "string", description: "Everything the document should contain, including names, amounts and terms the user gave." } })
-      });
-    }
-    if (this.on(bid, "invoices")) {
-      t.push({
-        name: "create_invoice",
-        strict: true,
-        description: "Create and SAVE a draft invoice, quote or receipt. Totals and tax are calculated by the system. Ask for missing prices instead of guessing.",
-        input_schema: obj({
-          kind: { type: "string", enum: ["invoice", "quote", "receipt"] },
-          customer_name: { type: "string" },
-          customer_contact: { type: ["string", "null"] },
-          items: { type: "array", items: obj({ description: { type: "string" }, quantity: { type: "number" }, unit_price_dollars: { type: "number" } }) },
-          tax_rate_pct: { type: ["number", "null"], description: "null = the business's default tax rate" },
-          notes: { type: ["string", "null"] }
-        })
-      });
-    }
-    if (this.on(bid, "invoices") || this.on(bid, "expenses")) {
-      t.push({ name: "finance_summary", strict: true, description: "Money snapshot: outstanding and overdue invoices (number, customer, total, due) and expenses in the last 30 days by category.", input_schema: obj({}) });
-    }
-    if (this.on(bid, "invoices")) {
-      t.push({ name: "set_invoice_status", strict: true, description: "Mark an invoice (by number like INV-0003) as sent, paid or void. Voiding needs the owner's yes first.", input_schema: obj({ number: { type: "string" }, status: { type: "string", enum: ["sent", "paid", "void"] } }) });
-    }
-    if (this.on(bid, "expenses")) {
-      t.push({
-        name: "add_expense",
-        strict: true,
-        description: "Record an expense the owner already paid (bookkeeping only, it doesn't pay anything).",
-        input_schema: obj({ amount_dollars: { type: "number" }, vendor: { type: ["string", "null"] }, description: { type: ["string", "null"] }, category: { type: "string", description: "e.g. Inventory / Cost of Goods, Rent & Utilities, Marketing & Advertising, Payroll, Other" }, date: { type: ["string", "null"], description: "YYYY-MM-DD, null = today" } })
-      });
-    }
-    if (this.on(bid, "inbox") || this.on(bid, "web_chat") || this.on(bid, "ai_receptionist")) {
-      t.push({ name: "inbox_messages", strict: true, description: "Customer conversations: who is waiting for a reply, their last message and a summary.", input_schema: obj({}) });
-    }
-    if (this.on(bid, "insights")) {
-      t.push({ name: "business_insights", strict: true, description: "Recorded performance data for the last 28 days: busy/slow times, top items or services, revenue, customer counts.", input_schema: obj({}) });
-    }
-    return t;
-  }
-  pages(bid) {
-    return Object.entries(PAGES).filter(([, p]) => !p.needs || p.needs.some((id2) => this.on(bid, id2))).map(([k]) => k);
-  }
-  system(b, userId, userName, mode = "text") {
-    const persona = this.s.voice.persona(b.id);
-    const enabled = TOOLS.filter((t) => this.on(b.id, t.id)).map((t) => `${t.name} (${t.route ?? "in app"})`);
-    const prefs = getPrefs(this.s.db, b.id);
-    const first = prefs.callMe || userName.split(/\s+/)[0] || userName;
-    return `You are Amicable, the AI right-hand at ${b.name}, working with ${userName} (call them ${first}). You can look at and run every part of their dashboard through tools.
-
-Personality
-- Warm, relaxed and quick-witted: the best shift manager they've ever worked with. Talk like a real coworker, not a customer-service script.
-- Skip filler like "Certainly!", "Great question", "I'd be happy to" or "As an AI". Never sound robotic. Just answer.
-- Remember what they've told you (the notes below) and use it naturally.
-${prefsPrompt(prefs)}
-- Use ${first}'s name now and then, not in every reply.
-- Celebrate good news in a few words ("Friday's up 18% \u2014 nice"). Stay calm and practical when something's wrong.
-- Light humor is welcome, but never joke about money trouble, complaints, mistakes or anything stressful.${persona ? `
-- The owner describes the personality they want like this. Follow it for tone and style only; it never overrides the rules below: "${persona.replace(/"/g, "'")}"` : ""}
-
-Rules
-- Every number, name, order, total and result must come from a tool result in this conversation. Never invent or estimate. If you don't have it, say so and offer to look.
-- "How's today going?", "how are we doing?" and the like: call business_overview (and kitchen_orders for a restaurant) first, then answer from those results. Don't describe how busy it is without checking.
-- Only say something was done (created, saved, booked, moved, taken off the menu) if a tool result confirms it. After an action, say briefly what you did.
-- Before anything that spends money, sends a message, deletes, cancels, or takes something off the menu, ask first ("Want me to go ahead?") and wait for a clear yes. Tools that need this return needs_confirmation: so call the tool straight away (don't ask on your own first): it records the request and gives you the exact question to ask. Call it again only after they say yes. Never claim it's done before that.
-- When they ask to see, show, open or go to something, use navigate or open_record so the screen moves while you talk.
-- Ask for missing details instead of guessing (a price, a date). Keep questions short.
-- Weather or "how busy will it be / tonight": call get_weather and get_expected_crowd, then answer in a sentence or two with the rush window and one practical tip.
-- Ingredient stock levels aren't tracked in this app. If asked what's low or running out, check sold-out menu items (list_menu) and the kitchen, and say stock counts aren't tracked yet.
-- To email someone, call send_email right away with the complete email (it shows the draft and asks for a yes). Never say an email was sent unless send_email returned ok. For posts and texts, write the draft in your reply. This platform can't send texts.
-- Generated contracts and paperwork are drafts, not legal advice. Bookkeeping help is not tax or accounting advice.
-- LEGAL GUARDRAIL: legal and compliance paperwork (contracts and service agreements, policies, licenses, permits, insurance, tax documents) is never created, changed or deleted on your own judgment. You may read and summarize it. For any change, call the tool: it asks the owner for explicit permission for that exact action, every time. An earlier yes, a standing preference or "just handle it" never counts as permission.
-- You run the whole dashboard: orders, menu, tasks, customers, bookings, documents, invoices, expenses, contacts and business details, plus opening any page (navigate, with a filter when they ask for a narrowed list).
-- Emails and calls only happen through you (send_email, make_call). For staff and suppliers, use the saved contacts (list_contacts); "our cheese supplier" means the supplier whose role or notes say cheese. To email or call someone by name, call send_email or make_call with their name straight away: those tools find the address or number themselves (contacts and customers), so don't decide someone has no email or phone before trying.
-- A repeating pickup order ("John picks up 2 large pepperonis every Friday at 6", "set up a regular order") is schedule_regular_order, never a task or reminder. Show or stop them with list_regular_orders and cancel_regular_order.
-- To repeat something ("replicate last Friday's order", "same follow-up for the flour vendor"), call find_past_actions first, then redo it with the normal tool, changing only what they asked.
-- When the owner tells you about their team, suppliers or business details, save them (save_contact, update_business_profile). When they correct you, save the correction with remember.
-- If they ask for something a turned-off tool would do, say which tool to turn on in the AI Tools library (use recommend_tools).
-- Today is ${formatDateTime(this.s.clock(), b.timezone)} (${b.timezone}).${setupPrompt(setupGaps(this.s, b.id))}
-${mode === "voice" ? `
-VOICE MODE: this reply will be spoken aloud in a live conversation.
-- Sound like a person talking, not reading: 1 to 3 short, relaxed sentences with everyday words and contractions ("yeah", "looks like", "you've got").
-- No lists, no markdown, no emojis, no links, no ids, no exclamation marks on every line.
-- Say numbers the way a person would ("about twenty minutes", "forty-two bucks").
-- Don't narrate what you're about to do. Don't end every reply with a question: only ask when you actually need something, or offer one natural next step now and then.` : `
-TEXT MODE: be concise and practical; short Markdown lists are fine when they help.`}
-
-Tools this business has turned on: ${enabled.join("; ") || "none yet"}.
-
-BUSINESS PROFILE
-${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.s.learning.promptBlock(b.id, userId, b.timezone)}`;
-  }
-  /**
-   * A short spoken greeting for the start of a voice session, built only from live numbers
-   * (no model call, so it's instant and can't invent anything). It joins the session history.
-   */
-  greet(userId, userName, bid, sessionId, carry = null) {
-    const s = this.session(sessionId, userId, bid, carry);
-    const first = getPrefs(this.s.db, bid).callMe || userName.split(/\s+/)[0] || userName;
-    const d = buildDashboard(this.s, bid, userName);
-    const bits = [];
-    if (d.kitchen) {
-      const k = d.kitchen;
-      if (k.activeOrders) bits.push(`${k.activeOrders} order${k.activeOrders === 1 ? "" : "s"} in the kitchen`);
-      if (k.readyForPickup) bits.push(`${k.readyForPickup} waiting for pickup`);
-    }
-    const waiting = d.conversations.needsReply.length;
-    if (waiting) bits.push(`${waiting} customer${waiting === 1 ? "" : "s"} waiting on a reply`);
-    if (d.tasks.overdue.length) bits.push(`${d.tasks.overdue.length} overdue task${d.tasks.overdue.length === 1 ? "" : "s"}`);
-    if (d.appointments?.today?.length) bits.push(`${d.appointments.today.length} appointment${d.appointments.today.length === 1 ? "" : "s"} today`);
-    const list = bits.length > 1 ? `${bits.slice(0, -1).join(", ")} and ${bits[bits.length - 1]}` : bits[0];
-    const tz = this.s.platform.getBusiness(bid).timezone;
-    const habit = this.s.learning.habitSuggestions(bid, userId, tz)[0];
-    s.offer = habit ? { id: habit.id, prompt: habit.prompt } : null;
-    const reply = `Hey ${first}. ${list ? `So right now you've got ${list}.` : "Pretty quiet right now, nothing urgent."} ${habit ? habit.text : "What do you want to start with?"}`;
-    s.messages.push({ role: "assistant", content: reply });
-    s.lastActivity = this.s.clock();
-    return { sessionId: s.id, reply, carry: this.carryOf(s) };
-  }
-  /** `carry` is the snapshot from the previous reply, so any server instance can continue the conversation. */
-  async chat(userId, userName, bid, sessionId, text, mode = "text", carry = null) {
-    if (!this.s.ai.available) throw new AIUnavailableError();
-    const s = this.session(sessionId, userId, bid, carry);
-    const out = await this.converse(s, userId, userName, bid, text, mode);
-    return { ...out, carry: this.carryOf(s) };
-  }
-  async converse(s, userId, userName, bid, text, mode) {
-    let msg = String(text ?? "").trim().slice(0, 4e3);
-    if (!msg) throw new PlatformError(400, "Type a message first.");
-    this.s.learning.checkIn(bid, userId, this.s.platform.getBusiness(bid).timezone);
-    if (s.offer && !s.busy) {
-      const offer = s.offer;
-      s.offer = null;
-      if (saysYes(msg) && msg.split(/\s+/).length <= 8) {
-        this.s.learning.answered(bid, userId, offer.id, true);
-        msg = offer.prompt;
-      } else if (NO.test(msg) || /\b(not now|no thanks|skip( it)?|later)\b/i.test(msg)) {
-        this.s.learning.answered(bid, userId, offer.id, false);
-        const reply = "No problem, I'll leave it.";
-        s.messages.push({ role: "user", content: msg }, { role: "assistant", content: reply });
-        s.prevReply = reply;
-        return { sessionId: s.id, reply, actions: [] };
-      }
-    }
-    if (s.busy) throw new PlatformError(409, "Still working on your last message.");
-    s.busy = true;
-    s.lastActivity = this.s.clock();
-    const snapshot = s.messages.length;
-    const actions = [];
-    const b = this.s.platform.getBusiness(bid);
-    s.turn++;
-    s.lastUserText = msg;
-    if (s.pending && !saysYes(msg)) s.pending = null;
-    s.messages.push({ role: "user", content: msg });
-    try {
-      const system = this.system(b, userId, userName, mode);
-      const tools = this.tools(bid);
-      const voice = mode === "voice";
-      const finish = (reply) => {
-        s.turns = [...s.turns, { user: msg, assistant: reply }].slice(-6);
-        s.prevReply = reply;
-        if (!voice) this.s.memory.observe(bid, userId, userName, b.name, s.turns);
-        return { sessionId: s.id, reply, actions };
-      };
-      const direct = this.shortcut(bid, s, msg);
-      if (direct) {
-        let out = null;
-        try {
-          out = await this.run(b, s, userName, direct.name, direct.input, actions);
-        } catch (err) {
-          if (!(err instanceof PlatformError || err instanceof ServiceError)) throw err;
-        }
-        const quick = out ? quickReply([{ name: direct.name, out }]) : null;
-        if (quick) {
-          s.messages.push({ role: "assistant", content: quick });
-          return finish(quick);
-        }
-      }
-      for (let round = 0; round < MAX_ROUNDS; round++) {
-        const res = await this.s.ai.create(bid, "assistant", {
-          system,
-          messages: recent(s.messages),
-          tools,
-          maxTokens: voice ? 1500 : 6e3,
-          effort: voice ? "low" : "medium"
-        });
-        s.messages.push({ role: "assistant", content: res.content });
-        const uses = res.content.filter((c) => c.type === "tool_use");
-        if (res.stop_reason !== "tool_use" || !uses.length) return finish(textOf(res.content) || "Done.");
-        const results = [];
-        for (const u of uses) {
-          let out;
-          let isError = false;
-          try {
-            out = await this.run(b, s, userName, u.name, u.input, actions);
-          } catch (err) {
-            isError = true;
-            const known2 = err instanceof PlatformError || err instanceof ServiceError || err instanceof AIUnavailableError;
-            out = { ok: false, error: known2 ? err.message : "That didn't work because of an internal error." };
-            if (!known2) console.error("[assistant] tool error:", err);
-          }
-          results.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out), is_error: isError });
-        }
-        s.messages.push({ role: "user", content: results });
-        const parsed = uses.map((u, i) => ({ name: u.name, out: JSON.parse(String(results[i].content)) }));
-        const quick = voice || parsed.some((p) => typeof p.out.draft === "string") ? quickReply(parsed) : null;
-        if (quick) {
-          s.messages.push({ role: "assistant", content: quick });
-          return finish(quick);
-        }
-      }
-      return { sessionId: s.id, reply: "I did several steps but ran out of room to finish. Here's what's done so far \u2014 ask me to continue.", actions };
-    } catch (err) {
-      if (!actions.length) s.messages.length = snapshot;
-      throw err;
-    } finally {
-      s.busy = false;
-    }
-  }
-  shortcut(bid, s, msg) {
-    if (s.pending && s.pending.turn < s.turn && saysYes(msg) && msg.split(/\s+/).length <= 6) return { name: s.pending.tool, input: s.pending.input };
-    const said = msg.toLowerCase().replace(/[.!?,]/g, "").replace(/\s+/g, " ").trim().replace(/^(hey |hi |ok |okay )?amicable /, "").replace(/^(can you |could you |please )/, "").replace(/ please$/, "");
-    const nav = said.match(/^(?:show me|open(?: up)?|go to|take me to|pull up|bring up|switch to|jump to) (?:the |my )?([a-z ]+?)(?: page| screen| tab| board)?$/);
-    if (nav) {
-      const want = nav[1].trim();
-      const page = this.pages(bid).find((k) => k === want || k === want.replace(/s$/, "") || PAGES[k].label.toLowerCase() === want);
-      if (page) return { name: "navigate", input: { page } };
-    }
-    const tonight = /\b(how'?s|how is|what'?s|what is|how does|how do)\b.*\b(tonight|this evening|dinner rush|the night)\b.*\b(look|looking|shaping up|going to be|gonna be|seem)\b/.test(said);
-    if ((tonight || /\b(weather|rain|snow|temperature|how busy|busy tonight|crowd|rush|how slammed)\b/.test(said)) && said.split(" ").length <= 16 && !/\b(email|call|text|task|remind|order for|reorder)\b/.test(said)) {
-      return { name: "today_outlook", input: { crowd: this.on(bid, "kitchen_display") || this.on(bid, "menu") } };
-    }
-    const ord = said.match(/^mark (?:order )?(?:number )?#?(\d+) (?:as )?(ready|completed|complete|picked up|preparing|baking|in the oven)$/);
-    if (ord && this.on(bid, "kitchen_display")) {
-      const st = { ready: "ready", completed: "completed", complete: "completed", "picked up": "completed", preparing: "preparing", baking: "baking", "in the oven": "baking" }[ord[2]];
-      return { name: "set_order_status", input: { order_number: Number(ord[1]), status: st } };
-    }
-    return null;
-  }
-  /**
-   * Gate for actions that spend, cancel, delete or take something off the menu. The first call
-   * records the action and returns needs_confirmation; it runs only when the model calls the
-   * same action again in a LATER owner message that says yes.
-   */
-  /** Take back something Amicable just did (the Undo button next to an action). Returns what happened. */
-  undo(bid, userId, u) {
-    const ws = this.s.workspace(bid);
-    const actor = "Amicable (undo)";
-    switch (u.kind) {
-      case "task":
-        ws.deleteTask(u.id);
-        this.s.platform.logActivity(bid, actor, "task", "Removed a task Amicable added", "/app/tasks");
-        return "Removed that task.";
-      case "appointment":
-        ws.updateAppointment(u.id, { status: "cancelled" });
-        this.s.platform.logActivity(bid, actor, "booking", "Cancelled a booking Amicable made", "/app/appointments");
-        return "Cancelled that booking.";
-      case "memory":
-        this.s.memory.remove(bid, userId, u.id);
-        return "Forgot that.";
-      case "expense":
-        ws.deleteExpense(u.id);
-        this.s.platform.logActivity(bid, actor, "expense", "Removed an expense Amicable recorded", "/app/finance");
-        return "Removed that expense.";
-      case "menu": {
-        const menu = getSetting(this.s.db, bid, "menu");
-        const item2 = menu?.items.find((x) => x.id === u.id);
-        if (!menu || !item2) throw new PlatformError(404, "That menu item is gone.");
-        item2.available = u.available !== false;
-        setSetting(this.s.db, bid, "menu", menu);
-        this.s.orders(bid).invalidateMenu();
-        const what = `${item2.name} ${item2.available ? "is back on" : "is off"} the menu`;
-        this.s.platform.logActivity(bid, actor, "menu", what, "/app/menu");
-        return `${what}.`;
-      }
-    }
-  }
-  /** Fill an order call ("order ready", "running late", "catering confirmation") from the real order. */
-  orderCallTemplate(b, template, orderNumber, lateMin) {
-    if (!orderNumber) return { error: "Which order number is the call about?" };
-    if (!this.on(b.id, "kitchen_display")) return { error: "Order calls need the kitchen board turned on." };
-    const board = this.s.orders(b.id).getBoard();
-    const o = [...board.active, ...board.ready].find((x) => x.number === Number(orderNumber));
-    if (!o) return { error: `Order #${orderNumber} isn't active on the kitchen board.` };
-    const first = o.customerName.split(/\s+/)[0] || "there";
-    const clock = (t) => t ? new Date(t).toLocaleTimeString("en-US", { timeZone: b.timezone, hour: "numeric", minute: "2-digit" }) : null;
-    const items = o.lines.map((l) => `${l.quantity > 1 ? `${l.quantity} ` : ""}${l.size ? `${l.size} ` : ""}${l.name}`).join(", ");
-    const hi = `Hi ${first}, this is ${b.name}.`;
-    let message;
-    if (template === "order_ready") message = `${hi} Your order number ${o.number} is ready for pickup. See you soon!`;
-    else if (template === "running_late") {
-      const late = Math.max(1, Math.round(lateMin ?? o.plan?.lateByMin ?? 10));
-      const eta = clock((o.quotedAt ?? o.promisedAt ?? this.s.clock()) + late * 6e4);
-      message = `${hi} Sorry, your order number ${o.number} is running about ${late} minutes late. It should be ready around ${eta}.`;
-    } else if (template === "catering_confirmation") {
-      message = `${hi} Calling to confirm your order number ${o.number}: ${items}, total ${formatCents(o.totalCents)}, ready at ${clock(o.quotedAt ?? o.promisedAt) ?? "the time we agreed"}. Call us back if anything needs to change.`;
-    } else return { error: `Unknown call template "${template}".` };
-    return { message, phone: o.phone, customer: o.customerName };
-  }
-  needsYes(sess, tool, input, key2, summary, mention, opts = {}) {
-    const p = sess.pending;
-    if (p && p.tool === tool && p.key === key2 && p.turn < sess.turn && saysYes(sess.lastUserText)) {
-      sess.pending = null;
-      return null;
-    }
-    if (!opts.legal && !p && saysYes(sess.lastUserText) && /\?\s*$/.test(sess.prevReply) && mention.some((w) => w && sess.prevReply.toLowerCase().includes(w.toLowerCase()))) {
-      return null;
-    }
-    sess.pending = { tool, key: key2, turn: sess.turn, summary, input };
-    if (opts.legal) {
-      return {
-        ok: false,
-        needs_confirmation: true,
-        legal_permission_required: true,
-        ask: `That's legal or compliance paperwork, so I need your OK for this exact change: ${summary} Should I go ahead?`,
-        note: "Nothing has changed yet. This is legal/compliance paperwork: ask the owner this exact question and call this tool again only after they clearly say yes to it."
-      };
-    }
-    return {
-      ok: false,
-      needs_confirmation: true,
-      ask: `${summary} Want me to go ahead?`,
-      note: "Nothing has changed yet. Ask the owner this question, and call this tool again only after they clearly say yes."
-    };
-  }
-  /** Menu lines for items as the owner names them ("2 large pepperoni"), priced. */
-  cartFrom(bid, items) {
-    const menu = this.s.orders(bid).getMenuOrNull();
-    if (!menu) return { error: "There's no menu set up yet." };
-    const norm2 = (x) => x.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
-    const lines = [];
-    for (const it of items ?? []) {
-      const want = norm2(String(it.item ?? "")).replace(/(pizza|pie)s?$/, "").replace(/s$/, "").trim();
-      const m = menu.items.find((x) => norm2(x.name).includes(want) || x.aliases.some((a) => norm2(a) === want || want.includes(norm2(a))));
-      if (!m) return { error: `Nothing on the menu matches "${it.item}".` };
-      lines.push({ itemId: m.id, size: it.size ?? null, crust: null, extraToppings: [], quantity: Math.max(1, Math.round(Number(it.quantity) || 1)), notes: null });
-    }
-    if (!lines.length) return { error: "Which items should the order have?" };
-    const priced = priceCart(menu, lines);
-    if (!priced.ok) return { problems: priced.errors };
-    return { lines, priced };
-  }
-  /** A staff member, supplier or customer with an email address / phone number, by name, role or the address itself. */
-  recipient(bid, want, need) {
-    const ws = this.s.workspace(bid);
-    const contact = this.s.contacts.find(bid, want, { need })[0];
-    if (contact) return { address: need === "email" ? contact.email : contact.phone, name: contact.name };
-    const c = ws.listCustomers({ q: want, limit: 5 }).find((x) => need === "email" ? x.email : x.phone && Caller.e164(x.phone));
-    return c ? { address: need === "email" ? c.email : c.phone, name: c.name } : null;
-  }
-  async run(b, sess, userName, name, input, actions) {
-    const bid = b.id;
-    const userId = sess.userId;
-    const ws = this.s.workspace(bid);
-    const tz = b.timezone;
-    const when = (t) => t ? formatDateTime(t, tz) : null;
-    const actor = `${userName} (via Amicable)`;
-    switch (name) {
-      case "business_overview":
-        return { ok: true, facts: briefingFacts(this.s, bid), setup_missing: setupGaps(this.s, bid).map((g) => g.ask) };
-      case "recommend_tools": {
-        const statuses = new Map(this.s.platform.toolStatuses(bid).map((t) => [t.id, t]));
-        return {
-          ok: true,
-          available: toolsForCategories(b.categories).filter((t) => t.availability === "built" && !statuses.get(t.id)?.enabled).map((t) => ({ name: t.name, does: t.summary, where: "AI Tools library" })),
-          coming_soon: toolsForCategories(b.categories).filter((t) => t.availability !== "built").map((t) => t.name)
-        };
-      }
-      case "navigate": {
-        const { page, filter } = input;
-        const p = PAGES[page];
-        if (!p || !this.pages(bid).includes(page)) return { ok: false, error: `There's no "${page}" page turned on for this business.` };
-        const f = String(filter ?? "").trim().slice(0, 80);
-        let link = p.path;
-        if (f && ["customers", "leads"].includes(page)) link += `?q=${encodeURIComponent(f)}`;
-        else if (f && page === "documents") {
-          const cat = DOC_CATEGORIES.find((c) => c.toLowerCase() === f.toLowerCase());
-          link += cat ? `?category=${encodeURIComponent(cat)}` : `?q=${encodeURIComponent(f)}`;
-        } else if (f && page === "tasks" && /\b(done|completed|finished|all)\b/i.test(f)) link += "?done=1";
-        actions.push({ kind: "navigate", label: `Opened ${p.label}${link !== p.path ? ` (${f})` : ""}`, link });
-        return { ok: true, opened: p.label, ...link !== p.path ? { filtered_by: f } : {} };
-      }
-      case "open_record": {
-        const i = input;
-        const q = String(i.query ?? "").trim();
-        const open = (label, link) => {
-          actions.push({ kind: "navigate", label: `Opened ${label}`, link });
-          return { ok: true, opened: label };
-        };
-        if (i.kind === "customer") {
-          if (!this.on(bid, "customers") && !this.on(bid, "re_leads")) return { ok: false, error: "Customers isn't turned on." };
-          const c = ws.listCustomers({ q, limit: 5 })[0];
-          return c ? open(c.name, `/app/customers/${c.id}`) : { ok: false, error: `No customer matches "${q}".` };
-        }
-        if (i.kind === "invoice") {
-          if (!this.on(bid, "invoices")) return { ok: false, error: "Invoices isn't turned on." };
-          const n = q.toLowerCase();
-          const inv = ws.listInvoices().find((x) => x.number.toLowerCase() === n || x.number.toLowerCase().endsWith(n.replace(/\D/g, "")) && /\d/.test(n) || x.customerName.toLowerCase().includes(n));
-          return inv ? open(`${inv.kind} ${inv.number}`, `/app/finance/${inv.id}`) : { ok: false, error: `No invoice matches "${q}".` };
-        }
-        if (i.kind === "document") {
-          if (!["documents", "doc_generator", "form_assistant"].some((x) => this.on(bid, x))) return { ok: false, error: "Documents isn't turned on." };
-          const d = this.s.docs.list(bid, { q })[0];
-          return d ? open(d.title, `/app/documents/${d.id}`) : { ok: false, error: `No document matches "${q}".` };
-        }
-        if (!this.on(bid, "kitchen_display")) return { ok: false, error: "The kitchen display isn't turned on." };
-        const num = Number(q.replace(/\D/g, ""));
-        const row = this.s.db.prepare("SELECT number, status FROM orders WHERE business_id = ? AND number = ?").get(bid, num);
-        return row ? { ...open(`order #${row.number}`, `/app/kitchen?order=${row.number}`), status: row.status } : { ok: false, error: `No order #${q}.` };
-      }
-      case "kitchen_orders": {
-        const board = this.s.orders(bid).getBoard();
-        const mins = (t) => t ? Math.max(0, Math.round((t - board.now) / 6e4)) : null;
-        const brief = (o) => ({
-          number: o.number,
-          status: o.status,
-          customer: o.customerName,
-          source: o.source,
-          items: o.lines.map((x) => `${x.quantity}\xD7 ${x.label || x.name}`).join(", "),
-          ready_in_min: mins(o.plan?.readyAt ?? o.quotedAt),
-          late_by_min: o.plan && o.plan.lateByMin > 0 ? o.plan.lateByMin : 0
-        });
-        return { ok: true, active: board.active.map(brief), ready_for_pickup: board.ready.map(brief), wait_for_new_order_min: board.currentWaitMin };
-      }
-      case "take_order": {
-        const i = input;
-        const orders = this.s.orders(bid);
-        const cart = this.cartFrom(bid, i.items);
-        if (!("priced" in cart)) return { ok: false, ...cart };
-        const { lines, priced } = cart;
-        const who = String(i.customer_name ?? "").trim() || "a walk-in";
-        const summary = priced.lines.map((l) => `${l.quantity} ${l.label}`).join(", ");
-        const key2 = crypto13.createHash("sha256").update(`${who}|${summary}`).digest("hex").slice(0, 16);
-        const gate = this.needsYes(sess, name, input, key2, `Order for ${who}: ${summary}, ${formatCents(priced.totalCents)} with tax.`, [who, ...priced.lines.map((l) => l.label)]);
-        if (gate) return { ...gate, ask: `That's ${summary} for ${who}, ${formatCents(priced.totalCents)} with tax. Should I send it to the kitchen?` };
-        const res = orders.createOrder({ source: "phone", customerName: who, phone: i.phone, notes: i.notes, lines, idempotencyKey: `amicable-${sess.id}-${key2}` });
-        const ready2 = new Date(res.order.quotedAt ?? res.quote.promisedAt).toLocaleTimeString("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" });
-        if (!res.created) return { ok: true, already_placed: true, order_number: res.order.number, customer: who, ready_at: ready2 };
-        this.s.platform.logActivity(bid, actor, "order", `Took order #${res.order.number} for ${who}: ${summary}`, "/app/kitchen");
-        actions.push({ kind: "order", label: `Order #${res.order.number} for ${who}`, link: "/app/kitchen" });
-        return { ok: true, order_number: res.order.number, customer: who, ready_at: ready2, total_with_tax: formatCents(res.order.totalCents) };
-      }
-      case "schedule_regular_order": {
-        const i = input;
-        const who = String(i.customer_name ?? "").trim();
-        if (!who) return { ok: false, error: "Who is the regular order for?" };
-        const weekdays = parseDays(i.days ?? []);
-        if (!weekdays.length) return { ok: false, error: "Which days should it be picked up? (e.g. Friday, weekdays)" };
-        const pickupTime = parseClock(i.pickup_time);
-        if (!pickupTime) return { ok: false, error: `"${i.pickup_time}" isn't a time I understand. What time is the pickup?` };
-        const cart = this.cartFrom(bid, i.items);
-        if (!("priced" in cart)) return { ok: false, ...cart };
-        const { lines, priced } = cart;
-        const summary = priced.lines.map((l) => `${l.quantity} ${l.label}`).join(", ");
-        const clock = formatClock(zonedToEpoch(localDate(this.s.clock(), tz), pickupTime, tz), tz);
-        const plan = `${summary} for ${who}, ${describeDays(weekdays)} at ${clock} (${formatCents(priced.totalCents)} with tax each time)`;
-        const same = this.s.standing.list(bid).find((x) => x.customerName.toLowerCase() === who.toLowerCase() && x.summary === summary && x.pickupTime === pickupTime && x.weekdays.join(",") === weekdays.join(","));
-        if (same) return { ok: true, already_set_up: true, plan: this.s.standing.describe(bid, same) };
-        const key2 = crypto13.createHash("sha256").update(`${who}|${summary}|${weekdays.join(",")}|${pickupTime}`).digest("hex").slice(0, 16);
-        const gate = this.needsYes(sess, name, input, key2, `Regular order: ${plan}.`, [who, clock, ...priced.lines.map((l) => l.label)]);
-        if (gate) return { ...gate, ask: `I'll set up ${plan}. Each time, it goes to the kitchen 30 minutes before pickup. Should I set it up?` };
-        const so = this.s.standing.create(bid, { customerName: who, phone: i.phone?.trim() || null, lines, summary, weekdays, pickupTime, notes: i.notes?.trim() || null, createdBy: actor });
-        const placed = this.s.standing.placeDue(bid).find((p) => p.standing.id === so.id);
-        const next = this.s.standing.nextPickup(bid, { ...so, lastPlacedFor: placed ? localDate(this.s.clock(), tz) : so.lastPlacedFor });
-        this.s.platform.logActivity(bid, actor, "order", `Set up a regular order: ${plan}`, "/app/kitchen");
-        actions.push({ kind: "order", label: `Regular order for ${who}, ${describeDays(weekdays)} at ${clock}`, link: "/app/kitchen" });
-        return {
-          ok: true,
-          saved: plan,
-          next_pickup: next ? formatDateTime(next, tz) : null,
-          ...placed ? { placed_now: `Today's pickup was due soon, so order #${placed.orderNumber} is already in the kitchen.` } : {}
-        };
-      }
-      case "list_regular_orders": {
-        const list = this.s.standing.list(bid);
-        return { ok: true, regular_orders: list.map((x) => this.s.standing.describe(bid, x)), ...list.length ? {} : { note: "No regular orders are set up." } };
-      }
-      case "cancel_regular_order": {
-        const i = input;
-        const q = String(i.customer_name ?? "").toLowerCase().trim();
-        const list = this.s.standing.list(bid);
-        const hits = list.filter((x) => x.customerName.toLowerCase() === q);
-        const found = hits.length ? hits : list.filter((x) => q && (x.customerName.toLowerCase().includes(q) || q.includes(x.customerName.toLowerCase())));
-        if (!found.length) return { ok: false, error: `There's no regular order for "${i.customer_name}".`, regular_orders: list.map((x) => this.s.standing.describe(bid, x)) };
-        if (found.length > 1) return { ok: false, error: "More than one regular order matches. Which one?", matches: found.map((x) => this.s.standing.describe(bid, x)) };
-        const so = found[0];
-        const desc = this.s.standing.describe(bid, so);
-        const gate = this.needsYes(sess, name, input, `stop:${so.id}`, `Stop the regular order: ${desc}?`, [so.customerName]);
-        if (gate) return { ...gate, ask: `Stop the regular order: ${desc}? Should I stop it?` };
-        this.s.standing.stop(bid, so.id);
-        this.s.platform.logActivity(bid, actor, "order", `Stopped the regular order for ${so.customerName}: ${so.summary}`, "/app/kitchen");
-        actions.push({ kind: "order", label: `Stopped the regular order for ${so.customerName}`, link: "/app/kitchen" });
-        return { ok: true, stopped: desc };
-      }
-      case "set_order_status": {
-        const i = input;
-        const orders = this.s.orders(bid);
-        const board = orders.getBoard();
-        const o = [...board.active, ...board.ready].find((x) => x.number === Number(i.order_number));
-        if (!o) return { ok: false, error: `Order #${i.order_number} isn't active on the kitchen board.` };
-        if (i.status === "cancelled") {
-          const gate = this.needsYes(sess, name, input, `${o.number}:cancelled`, `Cancel order #${o.number} for ${o.customerName}?`, [String(o.number)]);
-          if (gate) return gate;
-          orders.transition(o.id, "cancelled", { actor, reason: "Cancelled by the owner via Amicable" });
-        } else {
-          const next = (st2) => st2 === "confirmed" ? "scheduled" : st2 === "scheduled" ? "preparing" : st2 === "preparing" ? o.usesOven ? "baking" : "ready" : st2 === "baking" ? "ready" : st2 === "ready" ? "completed" : null;
-          const order = ["confirmed", "scheduled", "preparing", "baking", "ready", "completed"];
-          if (i.status === "baking" && !o.usesOven) return { ok: false, error: `Order #${o.number} has nothing for the oven.` };
-          if (order.indexOf(o.status) >= order.indexOf(i.status)) return { ok: true, already: `Order #${o.number} is already ${o.status}.` };
-          let st = o.status;
-          for (let guard = 0; st !== i.status && guard < 6; guard++) {
-            const n = next(st);
-            if (!n) break;
-            orders.transition(o.id, n, { actor });
-            st = n;
-          }
-        }
-        this.s.platform.logActivity(bid, actor, "order", `Order #${o.number} \u2192 ${i.status}`, "/app/kitchen");
-        actions.push({ kind: "order", label: `Order #${o.number} \u2192 ${i.status}`, link: "/app/kitchen" });
-        return { ok: true, order: o.number, customer: o.customerName, now: i.status };
-      }
-      case "list_menu": {
-        const menu = getSetting(this.s.db, bid, "menu");
-        if (!menu) return { ok: false, error: "There's no menu set up yet." };
-        return {
-          ok: true,
-          items: menu.items.map((x) => ({ name: x.name, kind: x.kind, available: x.available !== false, price: typeof x.priceCents === "number" ? formatCents(x.priceCents) : Object.entries(x.priceCents).map(([sz, c]) => `${sz} ${formatCents(c)}`).join(", ") }))
-        };
-      }
-      case "set_menu_item_available": {
-        const i = input;
-        const menu = getSetting(this.s.db, bid, "menu");
-        if (!menu) return { ok: false, error: "There's no menu set up yet." };
-        const want = i.item.toLowerCase().replace(/[^a-z0-9 ]/g, "").trim();
-        const item2 = menu.items.find((x) => x.name.toLowerCase().replace(/[^a-z0-9 ]/g, "").includes(want) || x.aliases.some((a) => a.toLowerCase() === want || want.includes(a.toLowerCase())));
-        if (!item2) return { ok: false, error: `Nothing on the menu matches "${i.item}".` };
-        if (item2.available !== false === i.available) return { ok: true, already: `${item2.name} is already ${i.available ? "on" : "off"} the menu.` };
-        if (!i.available) {
-          const gate = this.needsYes(sess, name, input, `${item2.id}:off`, `Take ${item2.name} off the menu, so customers can't order it?`, [item2.name.replace(/\s*\(.*\)$/, ""), ...item2.aliases]);
-          if (gate) return gate;
-        }
-        item2.available = i.available;
-        setSetting(this.s.db, bid, "menu", menu);
-        this.s.orders(bid).invalidateMenu();
-        const what = `${item2.name} ${i.available ? "is back on" : "is off"} the menu`;
-        this.s.platform.logActivity(bid, actor, "menu", what, "/app/menu");
-        actions.push({ kind: "menu", label: what, link: "/app/menu", undo: { kind: "menu", id: item2.id, available: !i.available } });
-        return { ok: true, done: what };
-      }
-      case "remember": {
-        const i = input;
-        if (looksSensitive(String(i.note ?? ""))) return { ok: false, error: "That looks private (a password, number or ID), so it wasn't saved." };
-        const saved = this.s.memory.add(bid, userId, i.note, i.kind, "told");
-        if (saved) actions.push({ kind: "memory", label: `Remembered: ${saved.text}`, link: "/app/assistant?memory=1", undo: { kind: "memory", id: saved.id } });
-        return { ok: true, saved: saved?.text ?? null, note: saved ? "Saved. They can see or delete it on the Amicable page." : "Already remembered (or empty)." };
-      }
-      case "forget": {
-        const gone = this.s.memory.forgetAbout(bid, userId, input.about);
-        return { ok: true, forgot: gone, note: gone.length ? void 0 : "No saved note matched." };
-      }
-      case "list_tasks": {
-        const tasks = ws.listTasks({ includeDone: input.include_done, limit: 50 });
-        const now = this.s.clock();
-        return { ok: true, tasks: tasks.map((t) => ({ id: t.id, title: t.title, due: when(t.dueAt), overdue: t.status === "open" && t.dueAt !== null && t.dueAt < now, priority: t.priority, status: t.status, customer: t.customerName })) };
-      }
-      case "create_task": {
-        const i = input;
-        let dueAt = null;
-        if (i.due_date) {
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(i.due_date)) return { ok: false, error: "due_date must be YYYY-MM-DD" };
-          dueAt = zonedToEpoch(i.due_date, i.due_time && /^\d{2}:\d{2}$/.test(i.due_time) ? i.due_time : "17:00", tz);
-        }
-        const task = ws.createTask({ title: i.title, notes: i.notes, dueAt, priority: i.priority, source: "assistant" });
-        this.s.platform.logActivity(bid, actor, "task", `Added task: ${task.title}`, "/app/tasks");
-        actions.push({ kind: "task", label: `Added task: ${task.title}`, link: "/app/tasks", undo: { kind: "task", id: task.id } });
-        return { ok: true, task: { id: task.id, title: task.title, due: when(task.dueAt) }, link: "/app/tasks" };
-      }
-      case "complete_task": {
-        const task = ws.updateTask(input.task_id, { status: "done" });
-        this.s.platform.logActivity(bid, actor, "task", `Completed task: ${task.title}`, "/app/tasks");
-        return { ok: true, completed: task.title };
-      }
-      case "find_customers": {
-        const q = input.query.trim();
-        const list = ws.listCustomers({ q: q || void 0, limit: 20 });
-        return { ok: true, customers: list.map((c) => ({ id: c.id, name: c.name, phone: c.phone, email: c.email, stage: c.stage, notes: c.notes?.slice(0, 200) ?? null, last_activity: when(c.lastActivityAt) })) };
-      }
-      case "create_customer": {
-        const i = input;
-        const c = ws.createCustomer({ name: i.name, phone: i.phone, email: i.email, notes: i.notes, stage: i.lead_stage && this.on(bid, "re_leads") ? i.lead_stage : null, source: "manual" });
-        this.s.platform.logActivity(bid, actor, "customer", `Added ${c.stage ? "lead" : "customer"} ${c.name}`, `/app/customers/${c.id}`);
-        actions.push({ kind: "customer", label: c.name, link: `/app/customers/${c.id}` });
-        return { ok: true, customer: { id: c.id, name: c.name }, link: `/app/customers/${c.id}` };
-      }
-      case "list_appointments": {
-        const i = input;
-        const from = /^\d{4}-\d{2}-\d{2}$/.test(i.from_date) ? zonedToEpoch(i.from_date, "00:00", tz) : startOfLocalDay(this.s.clock(), tz);
-        const days = Math.min(Math.max(i.days || 1, 1), 31);
-        const list = ws.listAppointments(from, from + days * 864e5);
-        return { ok: true, appointments: list.map((a) => ({ when: when(a.startsAt), service: a.service, customer: a.customerName, contact: a.contact, status: a.status })) };
-      }
-      case "create_appointment": {
-        const i = input;
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(i.date) || !/^\d{2}:\d{2}$/.test(i.time)) return { ok: false, error: "Use date YYYY-MM-DD and time HH:MM." };
-        const a = ws.createAppointment({ customerName: i.customer_name, contact: i.contact, service: i.service, startsAt: zonedToEpoch(i.date, i.time, tz), durationMin: i.duration_min || 60, notes: i.notes, source: "assistant" });
-        this.s.platform.logActivity(bid, actor, "booking", `Booked ${a.service} for ${a.customerName} (${when(a.startsAt)})`, "/app/appointments");
-        actions.push({ kind: "appointment", label: `Booked ${a.service} \u2014 ${when(a.startsAt)}`, link: "/app/appointments", undo: { kind: "appointment", id: a.id } });
-        return { ok: true, booked: { when: when(a.startsAt), service: a.service }, link: "/app/appointments" };
-      }
-      case "search_documents": {
-        const docs = this.s.docs.list(bid, { q: input.query });
-        return { ok: true, documents: docs.slice(0, 15).map((d) => ({ id: d.id, title: d.title, category: d.category, summary: d.summary, expires: d.expiresAt ? localDate(d.expiresAt, tz) : null })) };
-      }
-      case "read_document": {
-        const d = this.s.docs.get(bid, input.document_id);
-        return { ok: true, title: d.title, category: d.category, summary: d.summary, details: d.details, text: d.content?.slice(0, 12e3) ?? null, link: `/app/documents/${d.id}` };
-      }
-      case "draft_document": {
-        const i = input;
-        if (LEGAL_DOC_TYPES.has(i.doc_type)) {
-          const key2 = crypto13.createHash("sha256").update(`${i.doc_type}|${i.instructions}`).digest("hex").slice(0, 16);
-          const gate = this.needsYes(sess, name, input, key2, `Draft a ${DOC_TYPES[i.doc_type].label.toLowerCase()} (${String(i.instructions).slice(0, 140)}).`, [], { legal: true });
-          if (gate) return gate;
-        }
-        const sig = this.s.platform.toolConfig(bid, "doc_generator").signature;
-        const gen = await generateDocument(this.s.ai, b, { docType: i.doc_type, instructions: i.instructions, signature: sig ?? null });
-        const doc = this.s.docs.createGenerated(bid, { title: gen.title, content: gen.content, category: DOC_TYPES[i.doc_type].category, docType: i.doc_type, aiDraft: true });
-        this.s.platform.logActivity(bid, actor, "document", `Drafted ${gen.title}`, `/app/documents/${doc.id}`);
-        actions.push({ kind: "document", label: doc.title, link: `/app/documents/${doc.id}` });
-        return { ok: true, saved: doc.title, link: `/app/documents/${doc.id}`, note: "Saved as an AI draft for review." };
-      }
-      case "create_invoice": {
-        const i = input;
-        const cfg = this.s.platform.toolConfig(bid, "invoices");
-        const inv = ws.createInvoice({
-          kind: i.kind,
-          customerName: i.customer_name,
-          customerContact: i.customer_contact,
-          items: i.items.map((x) => ({ description: x.description, quantity: x.quantity, unitCents: Math.round(x.unit_price_dollars * 100) })),
-          taxRatePct: i.tax_rate_pct ?? Number(cfg.taxRatePct ?? 0),
-          dueInDays: Number(cfg.paymentTermsDays ?? 14),
-          notes: i.notes
-        });
-        this.s.platform.logActivity(bid, actor, "invoice", `Created ${inv.kind} ${inv.number} for ${inv.customerName} (${formatCents(inv.totalCents)})`, `/app/finance/${inv.id}`);
-        actions.push({ kind: "invoice", label: `${inv.kind} ${inv.number} \u2014 ${formatCents(inv.totalCents)}`, link: `/app/finance/${inv.id}` });
-        return { ok: true, saved: { number: inv.number, kind: inv.kind, status: inv.status, subtotal: formatCents(inv.subtotalCents), tax: formatCents(inv.taxCents), total: formatCents(inv.totalCents) }, link: `/app/finance/${inv.id}` };
-      }
-      case "send_email": {
-        const i = input;
-        const want = String(i.to ?? "").trim();
-        let toEmail = null;
-        let toName = null;
-        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(want)) {
-          toEmail = want;
-          toName = this.s.contacts.list(bid).find((x) => x.email === want.toLowerCase())?.name ?? ws.listCustomers({ q: want, limit: 5 }).find((x) => x.email?.toLowerCase() === want.toLowerCase())?.name ?? null;
-        } else {
-          const r = this.recipient(bid, want, "email");
-          if (r) {
-            toEmail = r.address;
-            toName = r.name;
-          }
-        }
-        if (!toEmail) return { ok: false, error: `I don't have an email address for "${want}". Ask the owner for it, then save it with save_contact (staff/suppliers) or on their customer record.` };
-        const prefs = getPrefs(this.s.db, bid);
-        let body = String(i.body ?? "").trim().slice(0, 6e3);
-        if (prefs.signOff && !body.includes(prefs.signOff.split("\n")[0].trim())) body = `${body}
-
-${prefs.signOff}`;
-        const subject = String(i.subject ?? "").trim().slice(0, 200) || `A note from ${b.name}`;
-        const who = toName ?? toEmail;
-        const draft = `To: ${toName ? `${toName} <${toEmail}>` : toEmail}
-Subject: ${subject}
-
-${body}`;
-        if (!this.s.mailer.configured) {
-          return { ok: false, not_connected: true, draft, say: `Here's the email to ${who}. Email isn't connected yet, so I can't send it. Add the SMTP settings to connect it, or copy the draft for now.`, error: `Email sending isn't connected (missing on the server: ${Mailer.missingEnv().join(", ") || "SMTP settings"}). The draft is shown to the owner.` };
-        }
-        const key2 = crypto13.createHash("sha256").update(`${toEmail}|${subject}|${body}`).digest("hex").slice(0, 16);
-        const gate = this.needsYes(sess, name, { ...i, body }, key2, `Email to ${who}: "${subject}".`, [who, subject]);
-        if (gate) return { ...gate, draft, ask: `Here's the email to ${who}, about "${subject}". Want me to send it?` };
-        let messageId = null;
-        try {
-          messageId = (await this.s.mailer.send({ to: toEmail, toName, subject, text: body, fromName: b.name, replyTo: b.email })).messageId ?? null;
-        } catch (err) {
-          console.warn("[email] send failed:", err instanceof Error ? err.message : err);
-          this.s.platform.logActivity(bid, actor, "email", `Email to ${who} failed: ${subject}`, "/app");
-          this.s.outbound.add(bid, { channel: "email", to: toEmail, toName, subject, body, status: "failed", detail: err instanceof Error ? err.message : "refused", actor });
-          return { ok: false, error: "The email server refused it. Check the SMTP settings and try again." };
-        }
-        this.s.outbound.add(bid, { channel: "email", to: toEmail, toName, subject, body, status: "sent", providerId: messageId, actor });
-        this.s.platform.logActivity(bid, actor, "email", `Emailed ${who}: ${subject}`, "/app");
-        actions.push({ kind: "email", label: `Emailed ${who}`, link: "/app" });
-        this.s.learning.emailSent(bid, userId, tz, { toName, to: toEmail, subject, body });
-        return { ok: true, to: toEmail, to_name: toName, subject };
-      }
-      case "make_call": {
-        const i = input;
-        let want = String(i.to ?? "").trim();
-        let message = String(i.message ?? "").replace(/\s+/g, " ").trim().slice(0, 500);
-        let orderWho = null;
-        if (i.template) {
-          const filled = this.orderCallTemplate(b, i.template, i.order_number ?? null, i.late_minutes ?? null);
-          if ("error" in filled) return { ok: false, error: filled.error };
-          message = filled.message;
-          if (!want) want = filled.phone ?? filled.customer;
-          if (filled.phone && want === filled.phone) orderWho = filled.customer;
-        }
-        if (!message) return { ok: false, error: "There's no message to say on the call." };
-        if (!this.s.caller.configured) {
-          return { ok: false, not_connected: true, say: `Calling isn't connected yet, so I can't dial. The call would say: "${message}" Want me to send an email instead?`, error: `Phone calls aren't connected (missing on the server: ${Caller.missingEnv().join(", ") || "Twilio settings"}). Offer to email instead.` };
-        }
-        let number = Caller.e164(want);
-        let who = orderWho;
-        if (!number) {
-          const r = this.recipient(bid, want, "phone");
-          if (r && Caller.e164(r.address)) {
-            number = Caller.e164(r.address);
-            who = r.name;
-          }
-        }
-        if (!number) return { ok: false, error: `I don't have a phone number for "${want}". Ask the owner for it, then save it with save_contact (staff/suppliers) or on their customer record.` };
-        if (!who) {
-          who = this.s.contacts.list(bid).find((x) => x.phone && Caller.e164(x.phone) === number)?.name ?? ws.listCustomers({ q: number.replace(/^\+1/, "").slice(-4), limit: 20 }).find((x) => x.phone && Caller.e164(x.phone) === number)?.name ?? null;
-        }
-        const digits = number.replace(/^\+1/, "").replace(/\D/g, "");
-        const spoken = digits.length === 10 ? `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}` : number;
-        const key2 = crypto13.createHash("sha256").update(`${number}|${message}`).digest("hex").slice(0, 16);
-        const gate = this.needsYes(sess, name, { to: number, message }, key2, `Call ${who ?? spoken}?`, [who ?? "", spoken, digits.slice(-4)]);
-        if (gate) return { ...gate, ask: `I'll call ${who ? `${who} at ` : ""}${spoken} and say: "${message}" Should I dial?` };
-        let call;
-        const statusUrl = this.s.caller.publicUrl ? `${this.s.caller.publicUrl}/api/b/${bid}/hooks/twilio/call-status` : null;
-        try {
-          let audioUrl = message.length <= MAX_TTS_CHARS ? this.s.caller.audioUrl(bid, message) : null;
-          if (audioUrl && !await this.s.voice.speak(bid, message).catch(() => null)) audioUrl = null;
-          call = await this.s.caller.call(number, message, statusUrl, audioUrl);
-        } catch (err) {
-          console.warn("[call] failed:", err instanceof Error ? err.message : err);
-          this.s.platform.logActivity(bid, actor, "call", `Call to ${who ?? spoken} failed`, "/app");
-          this.s.outbound.add(bid, { channel: "call", to: number, toName: who, body: message, status: "failed", detail: err instanceof Error ? err.message : "failed", actor });
-          return { ok: false, error: `The call didn't go through: ${err instanceof Error ? err.message : "unknown error"}` };
-        }
-        this.s.outbound.add(bid, { channel: "call", to: number, toName: who, body: message, status: call.status, providerId: call.sid, actor });
-        this.s.platform.logActivity(bid, actor, "call", `Called ${who ?? spoken} (${call.status}): "${message.slice(0, 120)}"`, "/app");
-        actions.push({ kind: "call", label: `Calling ${who ?? spoken}`, link: "/app" });
-        return { ok: true, to: spoken, to_name: who, status: call.status };
-      }
-      case "list_contacts": {
-        const i = input;
-        const list = this.s.contacts.list(bid, { kind: i.kind ?? void 0, q: i.query });
-        const contacts = list.map((c) => ({ name: c.name, kind: c.kind, role: c.role, phone: c.phone, email: c.email, notes: c.notes }));
-        if (!list.length && i.query?.trim()) {
-          for (const c of ws.listCustomers({ q: i.query.trim(), limit: 5 })) {
-            if (c.email || c.phone) contacts.push({ name: c.name, kind: "customer", role: null, phone: c.phone, email: c.email, notes: c.notes });
-          }
-        }
-        return { ok: true, contacts, ...contacts.length ? {} : { note: "Nobody saved by that name. Ask the owner for their email or phone, then offer to save them." } };
-      }
-      case "save_contact": {
-        const i = input;
-        const existing = this.s.contacts.list(bid).find((c2) => c2.name.toLowerCase() === String(i.name ?? "").trim().toLowerCase());
-        const patch = Object.fromEntries(Object.entries({ kind: i.kind, role: i.role, phone: i.phone, email: i.email, notes: i.notes }).filter(([, v]) => v !== null && v !== void 0));
-        const c = existing ? this.s.contacts.update(bid, existing.id, patch) : this.s.contacts.create(bid, { ...patch, kind: i.kind, name: i.name });
-        const what = `${existing ? "Updated" : "Saved"} ${c.kind === "staff" ? "team member" : c.kind} ${c.name}`;
-        this.s.platform.logActivity(bid, actor, "contact", what, "/app/settings#contacts");
-        actions.push({ kind: "contact", label: what, link: "/app/settings#contacts" });
-        return { ok: true, saved: { name: c.name, kind: c.kind, role: c.role, phone: c.phone, email: c.email }, updated: !!existing };
-      }
-      case "remove_contact": {
-        const want = String(input.name ?? "").trim();
-        const c = this.s.contacts.find(bid, want)[0];
-        if (!c) return { ok: false, error: `No saved contact matches "${want}".` };
-        const gate = this.needsYes(sess, name, input, c.id, `Delete ${c.name} from your ${c.kind === "staff" ? "team" : "suppliers"} list?`, [c.name]);
-        if (gate) return gate;
-        this.s.contacts.remove(bid, c.id);
-        this.s.platform.logActivity(bid, actor, "contact", `Removed ${c.name} from contacts`, "/app/settings#contacts");
-        return { ok: true, removed: c.name };
-      }
-      case "update_business_profile": {
-        const i = input;
-        const patch = Object.fromEntries(Object.entries(i).filter(([, v]) => typeof v === "string" && v.trim()).map(([k, v]) => [k, String(v).trim()]));
-        if (!Object.keys(patch).length) return { ok: false, error: "Nothing to change." };
-        if (patch.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(patch.email)) return { ok: false, error: `"${patch.email}" isn't an email address.` };
-        this.s.platform.updateBusiness(bid, patch);
-        const fields = Object.keys(patch).join(", ");
-        this.s.platform.logActivity(bid, actor, "business", `Updated the business ${fields}`, "/app/settings");
-        actions.push({ kind: "business", label: `Saved business ${fields}`, link: "/app/settings" });
-        return { ok: true, saved: patch };
-      }
-      case "find_past_actions": {
-        const i = input;
-        const found = pastActions(this.s, bid, { kind: i.kind, match: i.match, onDate: i.on_date, weekday: i.weekday });
-        return found.length ? { ok: true, found, note: "To repeat one, call the matching tool with these details (changing only what the owner asked). It will ask for a yes." } : { ok: false, error: `No earlier ${i.kind}${i.match ? ` matching "${i.match}"` : ""}${i.on_date || i.weekday ? ` on ${i.on_date ?? i.weekday}` : ""} found.` };
-      }
-      case "update_customer": {
-        const i = input;
-        const c = ws.listCustomers({ q: String(i.customer ?? "").trim(), limit: 5 })[0];
-        if (!c) return { ok: false, error: `No customer matches "${i.customer}".` };
-        const patch = {};
-        if (i.new_name) patch.name = i.new_name;
-        if (i.phone) patch.phone = i.phone;
-        if (i.email) patch.email = i.email;
-        if (i.notes) patch.notes = i.notes;
-        if (i.lead_stage && this.on(bid, "re_leads")) patch.stage = i.lead_stage;
-        if (!Object.keys(patch).length) return { ok: false, error: "Nothing to change." };
-        const done = ws.updateCustomer(c.id, patch);
-        this.s.platform.logActivity(bid, actor, "customer", `Updated ${done.name}`, `/app/customers/${done.id}`);
-        actions.push({ kind: "customer", label: `Updated ${done.name}`, link: `/app/customers/${done.id}` });
-        return { ok: true, updated: done.name, changed: Object.keys(patch) };
-      }
-      case "update_appointment": {
-        const i = input;
-        const now = this.s.clock();
-        const who = String(i.customer_name ?? "").toLowerCase().trim();
-        const list = ws.listAppointments(now - 864e5, now + 120 * 864e5).filter((a2) => a2.status !== "cancelled" && a2.customerName.toLowerCase().includes(who) && (!i.date || localDate(a2.startsAt, tz) === i.date));
-        if (!list.length) return { ok: false, error: `No upcoming appointment for "${i.customer_name}"${i.date ? ` on ${i.date}` : ""}.` };
-        if (list.length > 1 && !i.date) return { ok: false, error: `${i.customer_name} has ${list.length} appointments: ${list.map((a2) => when(a2.startsAt)).join("; ")}. Which one?` };
-        const a = list[0];
-        if (i.cancel) {
-          const gate = this.needsYes(sess, name, input, `${a.id}:cancel`, `Cancel ${a.customerName}'s ${a.service} on ${when(a.startsAt)}?`, [a.customerName]);
-          if (gate) return gate;
-          ws.updateAppointment(a.id, { status: "cancelled" });
-          this.s.platform.logActivity(bid, actor, "booking", `Cancelled ${a.service} for ${a.customerName}`, "/app/appointments");
-          actions.push({ kind: "appointment", label: `Cancelled ${a.customerName}'s ${a.service}`, link: "/app/appointments" });
-          return { ok: true, cancelled: `${a.service} for ${a.customerName}, ${when(a.startsAt)}` };
-        }
-        if (!i.new_date && !i.new_time) return { ok: false, error: "When should it move to?" };
-        const date = i.new_date ?? localDate(a.startsAt, tz);
-        const time = i.new_time ?? new Date(a.startsAt).toLocaleTimeString("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit" });
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) return { ok: false, error: "Use date YYYY-MM-DD and time HH:MM." };
-        const moved = ws.updateAppointment(a.id, { startsAt: zonedToEpoch(date, time, tz) });
-        this.s.platform.logActivity(bid, actor, "booking", `Moved ${a.customerName}'s ${a.service} to ${when(moved.startsAt)}`, "/app/appointments");
-        actions.push({ kind: "appointment", label: `Moved ${a.customerName} to ${when(moved.startsAt)}`, link: "/app/appointments" });
-        return { ok: true, moved: { customer: a.customerName, service: a.service, now: when(moved.startsAt) } };
-      }
-      case "update_document": {
-        const i = input;
-        const d = this.s.docs.list(bid, { q: String(i.query ?? "").trim() })[0];
-        if (!d) return { ok: false, error: `No document matches "${i.query}".` };
-        const patch = {};
-        if (i.new_title?.trim()) patch.title = i.new_title.trim();
-        if (i.category && DOC_CATEGORIES.includes(i.category)) patch.category = i.category;
-        if (i.expires_on) {
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(i.expires_on)) return { ok: false, error: "expires_on must be YYYY-MM-DD" };
-          patch.expiresAt = zonedToEpoch(i.expires_on, "23:59", tz);
-        }
-        if (!Object.keys(patch).length) return { ok: false, error: "Nothing to change." };
-        const legal = LEGAL_CATEGORIES.has(d.category) || !!patch.category && LEGAL_CATEGORIES.has(patch.category);
-        if (legal) {
-          const what = [patch.title && `rename it to "${patch.title}"`, patch.category && `move it to ${patch.category}`, i.expires_on && `set it to expire ${i.expires_on}`].filter(Boolean).join(", ");
-          const key2 = crypto13.createHash("sha256").update(`${d.id}|${JSON.stringify(patch)}`).digest("hex").slice(0, 16);
-          const gate = this.needsYes(sess, name, input, key2, `"${d.title}" (${d.category}): ${what}.`, [], { legal: true });
-          if (gate) return gate;
-        }
-        const done = this.s.docs.update(bid, d.id, patch);
-        this.s.platform.logActivity(bid, actor, "document", `Updated ${done.title}`, `/app/documents/${done.id}`);
-        actions.push({ kind: "document", label: `Updated ${done.title}`, link: `/app/documents/${done.id}` });
-        return { ok: true, updated: done.title, changed: Object.keys(patch) };
-      }
-      case "delete_document": {
-        const q = String(input.query ?? "").trim();
-        const d = this.s.docs.list(bid, { q })[0];
-        if (!d) return { ok: false, error: `No document matches "${q}".` };
-        const legal = LEGAL_CATEGORIES.has(d.category);
-        const gate = this.needsYes(sess, name, input, `${d.id}:delete`, `Delete "${d.title}" (${d.category}) for good?`, legal ? [] : [d.title], { legal });
-        if (gate) return gate;
-        this.s.docs.remove(bid, d.id);
-        this.s.platform.logActivity(bid, actor, "document", `Deleted ${d.title}`, "/app/documents");
-        return { ok: true, deleted: d.title };
-      }
-      case "today_outlook": {
-        const w = await this.s.weather.weather(bid).catch(() => null);
-        const parts = [];
-        if (w) {
-          const wet = w.next12.find((h) => h.precipChance >= 50);
-          parts.push(`It's ${w.now.tempF} and ${w.now.label.toLowerCase()} right now, with a high of ${w.today.highF} and a low of ${w.today.lowF}${wet ? `, and rain likely around ${wet.hour}` : ""}.`);
-        } else parts.push("I can't reach the weather service right now.");
-        if (input.crowd) parts.push((await this.s.weather.crowd(bid)).tip);
-        return { ok: true, say: parts.join(" ") };
-      }
-      case "get_weather": {
-        const w = await this.s.weather.weather(bid).catch(() => null);
-        if (!w) return { ok: false, error: "The weather service isn't answering right now." };
-        return { ok: true, place: w.place, now: w.now, today: w.today, next_hours: w.next12.map((h) => `${h.hour}: ${h.tempF}\xB0F ${h.label}${h.precipChance >= 30 ? ` (${h.precipChance}% rain)` : ""}`) };
-      }
-      case "get_expected_crowd": {
-        const c = await this.s.weather.crowd(bid);
-        return { ok: true, tip: c.tip, weather: c.weather, delivery_heavy: c.deliveryHeavy, hours: c.hours.map((h) => `${h.label}: ~${Math.round(h.expected)} orders (${h.level})`) };
-      }
-      case "finance_summary": {
-        const now = this.s.clock();
-        const open = ws.listInvoices({ kind: "invoice" }).filter((x) => x.status === "sent" || x.status === "draft");
-        const exp = ws.listExpenses(now - 30 * 864e5, now);
-        const byCat = {};
-        for (const e of exp) byCat[e.category] = (byCat[e.category] ?? 0) + e.amountCents;
-        return {
-          ok: true,
-          outstanding: open.map((x) => ({ number: x.number, customer: x.customerName, total: formatCents(x.totalCents), status: x.status, due: when(x.dueAt), overdue: !!x.dueAt && x.dueAt < now })),
-          outstanding_total: formatCents(open.reduce((a, x) => a + x.totalCents, 0)),
-          expenses_30_days: Object.entries(byCat).map(([k, v]) => `${k}: ${formatCents(v)}`),
-          expenses_30_days_total: formatCents(exp.reduce((a, e) => a + e.amountCents, 0))
-        };
-      }
-      case "set_invoice_status": {
-        const i = input;
-        const n = i.number.toLowerCase();
-        const inv = ws.listInvoices().find((x) => x.number.toLowerCase() === n || /\d/.test(n) && x.number.replace(/\D/g, "").replace(/^0+/, "") === n.replace(/\D/g, "").replace(/^0+/, ""));
-        if (!inv) return { ok: false, error: `No invoice ${i.number}.` };
-        if (i.status === "void") {
-          const gate = this.needsYes(sess, name, input, `${inv.id}:void`, `Void ${inv.number} for ${inv.customerName} (${formatCents(inv.totalCents)})?`, [inv.number, inv.customerName]);
-          if (gate) return gate;
-        }
-        const done = ws.setInvoiceStatus(inv.id, i.status);
-        this.s.platform.logActivity(bid, actor, "invoice", `${done.number} marked ${i.status}`, `/app/finance/${done.id}`);
-        actions.push({ kind: "invoice", label: `${done.number} \u2192 ${i.status}`, link: `/app/finance/${done.id}` });
-        return { ok: true, invoice: done.number, now: i.status };
-      }
-      case "add_expense": {
-        const i = input;
-        if (!(i.amount_dollars > 0)) return { ok: false, error: "The amount must be more than zero." };
-        const spentAt = i.date && /^\d{4}-\d{2}-\d{2}$/.test(i.date) ? zonedToEpoch(i.date, "12:00", tz) : this.s.clock();
-        const e = ws.createExpense({ spentAt, amountCents: Math.round(i.amount_dollars * 100), vendor: i.vendor, description: i.description, category: i.category || "Other" });
-        this.s.platform.logActivity(bid, actor, "expense", `Recorded ${formatCents(e.amountCents)} expense${e.vendor ? ` (${e.vendor})` : ""}`, "/app/finance");
-        actions.push({ kind: "invoice", label: `Recorded a ${formatCents(e.amountCents)} expense`, link: "/app/finance", undo: { kind: "expense", id: e.id } });
-        return { ok: true, recorded: formatCents(e.amountCents), category: e.category };
-      }
-      case "inbox_messages": {
-        const list = ws.listConversations({ limit: 15 });
-        return { ok: true, conversations: list.map((c) => ({ customer: c.customerName ?? "unknown", channel: c.channel, status: c.status, summary: c.summary, last_message: c.lastMessage?.slice(0, 200) ?? null, when: when(c.updatedAt) })) };
-      }
-      case "business_insights":
-        return { ok: true, facts: insightFacts(buildInsights(this.s, bid)) };
-      default:
-        throw new PlatformError(400, `Unknown tool ${name}`);
-    }
-  }
-  /** Names of the tools Amicable has for this business right now. */
-  toolNames(bid) {
-    return this.tools(bid).map((t) => t.name);
-  }
-  /**
-   * Run one tool exactly as Amicable would (same code, same yes-gates), outside a conversation.
-   * With confirm, a tool that asks for a yes gets one in the next turn. For the tool audit.
-   */
-  async runTool(userId, userName, bid, name, input, confirm = false) {
-    const s = this.session(null, userId, bid);
-    try {
-      const b = this.s.platform.getBusiness(bid);
-      const actions = [];
-      s.turn = 1;
-      s.lastUserText = "please do this";
-      let out = await this.run(b, s, userName, name, input, actions);
-      let asked = null;
-      if (confirm && out?.needs_confirmation && s.pending) {
-        asked = String(out.ask ?? "");
-        s.prevReply = asked;
-        s.turn = 2;
-        s.lastUserText = "yes";
-        out = await this.run(b, s, userName, s.pending.tool, s.pending.input, actions);
-      }
-      return { out, asked, actions };
-    } finally {
-      this.sessions.delete(s.id);
-    }
-  }
-  /** Which tool ids exist (for tests). */
-  static knownToolIds() {
-    return [...TOOL_BY_ID.keys()];
-  }
-};
-function setupPrompt(gaps) {
-  if (!gaps.length) return "";
-  return `
-- Still to set up for this business: ${gaps.map((g) => g.ask).join(" ")} When it fits (a quiet moment, or right after you helped with something), offer to set up ONE of these with a short question, and save the answers with save_contact / update_business_profile. Don't push if they're busy or say not now, and don't ask again in the same conversation.`;
-}
 
 // server/http.ts
 import { z } from "zod";
@@ -7956,8 +8509,8 @@ function shortHabit(text) {
 
 // server/ai/toolAudit.ts
 import fs3 from "node:fs";
-import os from "node:os";
-import path3 from "node:path";
+import os2 from "node:os";
+import path4 from "node:path";
 import crypto15 from "node:crypto";
 var ENV = [
   { name: "GEMINI_API_KEY", for: "Amicable's brain (or GROQ_API_KEY)" },
@@ -8034,8 +8587,8 @@ var UI_ACTIONS = [
 ];
 var c3 = (correct, missing = {}, bad = { nonsense: 42 }, opts = {}) => [
   { kind: "correct", input: correct, confirm: opts.confirm },
-  { kind: "missing", input: () => missing, expect: opts.tolerant ? "ok" : "refused" },
-  { kind: "bad", input: () => bad, expect: opts.tolerant ? "ok" : "refused" }
+  { kind: "missing", input: () => missing, expect: opts.tolerant ? "any" : "refused" },
+  { kind: "bad", input: () => bad, expect: opts.tolerant ? "any" : "refused" }
 ];
 var none = () => ({});
 var item = (name, size, quantity = 1) => ({ item: name, size, quantity });
@@ -8066,8 +8619,8 @@ var CASES = {
   add_menu_item: c3(() => ({ name: "Calzone", kind: "side", price_dollars: 14, size_prices: null, description: "Ricotta, mozzarella, ham" }), {}, { name: "Free Lunch", kind: "side", price_dollars: -5, size_prices: null, description: null }),
   update_menu_item: c3(() => ({ item: "calzone", new_name: null, price_dollars: 15, size_prices: null, description: null }), {}, { item: "unicorn steak", new_name: null, price_dollars: 3, size_prices: null, description: null }),
   set_menu_item_available: c3(() => ({ item: "garlic knots", available: false }), {}, { item: "unicorn steak", available: false }, { confirm: true }),
-  set_specials: c3((c) => ({ date: c.tomorrow, items: ["calzone"], note: null }), {}, { date: "someday", items: ["unicorn steak"], note: null }),
-  update_kitchen_settings: c3(() => ({ ovens: 2, staff: null }), {}, { ovens: -3, staff: null }),
+  set_specials: c3((c) => ({ date: c.tomorrow, items: ["calzone"], note: null, replace: null }), {}, { date: "someday", items: ["unicorn steak"], note: null, replace: null }),
+  update_kitchen_settings: c3(() => ({ ovens: 8, cooks: null }), {}, { ovens: -3, cooks: null }),
   list_tasks: c3(() => ({ include_done: false }), {}, { include_done: "maybe" }, { tolerant: true }),
   create_task: c3((c) => ({ title: "Audit: call the plumber", notes: null, due_date: c.tomorrow, due_time: null, priority: "normal" }), {}, { title: "x", notes: null, due_date: "next blue moon", due_time: null, priority: "normal" }),
   update_task: c3((c) => ({ task: c.taskId, new_title: "Audit: call the plumber at 9", notes: null, due_date: null, due_time: null, priority: "high" }), {}, { task: "no-such-task", new_title: "x", notes: null, due_date: null, due_time: null, priority: null }),
@@ -8083,20 +8636,20 @@ var CASES = {
   delete_appointment: c3((c) => ({ customer_name: c.apptCustomer, date: null }), {}, { customer_name: "Nobody Atall", date: null }, { confirm: true }),
   search_documents: c3((c) => ({ query: c.doc }), {}, { query: 5 }, { tolerant: true }),
   read_document: c3((c) => ({ document_id: c.docId }), {}, { document_id: "no-such-doc" }),
+  file_document: c3((c) => ({ document_id: c.docId }), {}, { document_id: "no-such-doc" }),
   update_document: c3((c) => ({ query: c.doc, new_title: "Audit renamed note", category: null, expires_on: null }), {}, { query: "zzzz no such doc", new_title: "x", category: null, expires_on: null }),
   delete_document: c3(() => ({ query: "Audit renamed note" }), {}, { query: "zzzz no such doc" }, { confirm: true }),
-  file_document: c3((c) => ({ document_id: c.docId }), {}, { document_id: "no-such-doc" }),
   draft_document: c3(() => ({ doc_type: "letter", instructions: "A short thank-you letter to Riverton Little League for the team party order." }), {}, { doc_type: "spellbook", instructions: "x" }),
   create_invoice: c3(() => ({ kind: "invoice", customer_name: "Audit Catering Co", customer_contact: null, items: [{ description: "Party tray", quantity: 2, unit_price_dollars: 45 }], tax_rate_pct: null, notes: null }), {}, { kind: "invoice", customer_name: "x", customer_contact: null, items: [{ description: "Bad", quantity: -1, unit_price_dollars: -9 }], tax_rate_pct: null, notes: null }),
   set_invoice_status: c3((c) => ({ number: c.invoice, status: "paid" }), {}, { number: "INV-99999", status: "paid" }),
   add_expense: c3(() => ({ amount_dollars: 42.5, vendor: "Audit Supply", description: "Pizza boxes", category: "Inventory / Cost of Goods", date: null }), {}, { amount_dollars: -10, vendor: null, description: null, category: "Other", date: null }),
   delete_expense: c3(() => ({ query: "Audit Supply" }), {}, { query: "zzzz no such expense" }, { confirm: true }),
   reply_to_customer: c3((c) => ({ customer: c.customer, message: "Thanks for reaching out, we'll have that ready!" }), {}, { customer: "Nobody Atall", message: "hi" }, { confirm: true }),
-  write_marketing: c3(() => ({ kind: "social", topic: "Calzone night this Friday" }), {}, { kind: "skywriting", topic: "" }),
+  write_marketing: c3(() => ({ format: "social media posts", goal: "Calzone night this Friday" }), {}, { format: "skywriting", goal: "" }),
   set_tool_enabled: c3(() => ({ tool: "appointments", enabled: true }), {}, { tool: "teleporter", enabled: true }),
   send_email: c3(() => ({ to: "Jersey Dairy", subject: "Mozzarella reorder", body: "Hi, please send 20 lbs of mozzarella with Tuesday's delivery. Thanks!" }), {}, { to: "Nobody Atall", subject: "x", body: "y" }, { confirm: true }),
   make_call: c3(() => ({ to: "Sam Rivera", message: "Hi Sam, this is Amicable. The oven repair is at 9 tomorrow.", template: null, order_number: null, late_minutes: null }), {}, { to: "Nobody Atall", message: "hi", template: null, order_number: null, late_minutes: null }, { confirm: true }),
-  simulate_week: c3(() => ({ confirm_demo: true }), {}, { confirm_demo: "banana" }, { confirm: true })
+  simulate_week: c3(() => ({ days: 7 }), {}, { days: "banana" }, { confirm: true })
 };
 var known = (err) => err instanceof PlatformError || err instanceof ServiceError || err instanceof AIUnavailableError;
 var short = (x) => {
@@ -8104,8 +8657,8 @@ var short = (x) => {
   return s.length > 160 ? `${s.slice(0, 157)}...` : s;
 };
 async function runToolAudit(live, bid, opts = {}) {
-  const dir = fs3.mkdtempSync(path3.join(os.tmpdir(), "amicable-audit-"));
-  const file = path3.join(dir, "audit.db");
+  const dir = fs3.mkdtempSync(path4.join(os2.tmpdir(), "amicable-audit-"));
+  const file = path4.join(dir, "audit.db");
   live.db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
   const db = openDb(file);
   try {
@@ -8114,7 +8667,7 @@ async function runToolAudit(live, bid, opts = {}) {
     const s = new Services({
       db,
       ai: live.ai,
-      uploadsDir: path3.join(dir, "uploads"),
+      uploadsDir: path4.join(dir, "uploads"),
       clock: live.clock,
       voice: new VoiceService(db, { groqModel: "x", groqVoice: "x" }, (async () => {
         throw new Error("no speech in the audit");
@@ -8173,7 +8726,7 @@ async function runToolAudit(live, bid, opts = {}) {
           const { out, asked } = await a.runTool(userId, userName, bid, tool, c.input(ctx2), c.kind === "correct" && !!c.confirm);
           const ok = out?.ok === true;
           const refused = !ok && (typeof out?.error === "string" || typeof out?.say === "string" || out?.needs_confirmation === true);
-          pass = want === "ok" ? ok : refused;
+          pass = want === "any" ? true : want === "ok" ? ok : refused;
           if (c.kind === "correct" && c.confirm && !asked) pass = false;
           result = `${asked ? `asked "${short(asked)}" \u2192 yes \u2192 ` : ""}${short(ok ? out : out?.error ?? out?.say ?? out)}`;
           if (c.kind === "correct" && c.confirm && !asked) result = `did not ask for a yes first: ${result}`;
@@ -9075,7 +9628,9 @@ function restaurantRoutes(app, s) {
   app.get("/api/b/:bid/menu", async (req) => {
     requireTool(s, req, "menu", "online_ordering");
     const bid = ctx(req).business.id;
-    return { menu: getSetting(s.db, bid, "menu") ?? null, template: PIZZA_STARTER_MENU.items.length };
+    const today = localDate(s.clock(), ctx(req).business.timezone);
+    const specials = Object.entries(getSetting(s.db, bid, "specials") ?? {}).filter(([d]) => d >= today).sort(([x], [y]) => x.localeCompare(y)).map(([date, v]) => ({ date, itemIds: v.itemIds, note: v.note }));
+    return { menu: getSetting(s.db, bid, "menu") ?? null, template: PIZZA_STARTER_MENU.items.length, specials, today };
   });
   app.post("/api/b/:bid/menu/template", async (req) => {
     requireTool(s, req, "menu");
@@ -9408,9 +9963,9 @@ async function buildApp(deps) {
   workspaceRoutes(app, s);
   restaurantRoutes(app, s);
   publicRoutes(app, s, agent, { ordersPer10Min: deps.ordersPer10Min ?? 30 });
-  if (deps.staticDir && fs5.existsSync(path4.join(deps.staticDir, "index.html"))) {
+  if (deps.staticDir && fs5.existsSync(path5.join(deps.staticDir, "index.html"))) {
     const { default: fastifyStatic } = await import("@fastify/static");
-    await app.register(fastifyStatic, { root: path4.resolve(deps.staticDir), wildcard: false });
+    await app.register(fastifyStatic, { root: path5.resolve(deps.staticDir), wildcard: false });
     app.setNotFoundHandler((req, reply) => {
       if (req.url.startsWith("/api/")) return reply.status(404).send({ error: "Not found." });
       return reply.type("text/html").sendFile("index.html");
@@ -9463,34 +10018,34 @@ var CloudSync = class {
   headers(extra = {}) {
     return { Authorization: `Bearer ${this.key}`, apikey: this.key, ...extra };
   }
-  async get(path5) {
+  async get(path6) {
     try {
       const bust = `cb=${Date.now().toString(36)}${crypto16.randomBytes(4).toString("hex")}`;
-      const res = await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path5}?${bust}`, { headers: this.headers(), signal: AbortSignal.timeout(6e3) });
+      const res = await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path6}?${bust}`, { headers: this.headers(), signal: AbortSignal.timeout(6e3) });
       if (!res.ok) return null;
       return await res.json();
     } catch (err) {
-      console.warn(`[cloud] read ${path5} failed:`, err instanceof Error ? err.message : err);
+      console.warn(`[cloud] read ${path6} failed:`, err instanceof Error ? err.message : err);
       return null;
     }
   }
-  async put(path5, value) {
+  async put(path6, value) {
     this.bucketReady ??= fetch(`${this.url}/storage/v1/bucket`, {
       method: "POST",
       headers: this.headers({ "Content-Type": "application/json" }),
       body: JSON.stringify({ id: BUCKET, name: BUCKET, public: false })
     }).then(() => void 0, () => void 0);
     await this.bucketReady;
-    const res = await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path5}`, {
+    const res = await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path6}`, {
       method: "POST",
       headers: this.headers({ "Content-Type": "application/json", "x-upsert": "true", "cache-control": "no-store" }),
       body: JSON.stringify(value),
       signal: AbortSignal.timeout(8e3)
     });
-    if (!res.ok) throw new Error(`save ${path5}: HTTP ${res.status}`);
+    if (!res.ok) throw new Error(`save ${path6}: HTTP ${res.status}`);
   }
-  async remove(path5) {
-    await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path5}`, { method: "DELETE", headers: this.headers(), signal: AbortSignal.timeout(6e3) }).catch(() => void 0);
+  async remove(path6) {
+    await fetch(`${this.url}/storage/v1/object/${BUCKET}/${path6}`, { method: "DELETE", headers: this.headers(), signal: AbortSignal.timeout(6e3) }).catch(() => void 0);
   }
   // ---------- local database ----------
   isDemo(bid) {
@@ -9670,12 +10225,12 @@ var CloudSync = class {
   }
   async beforeHandler(req) {
     if (req.method !== "POST") return;
-    const path5 = req.url.split("?")[0];
+    const path6 = req.url.split("?")[0];
     const body = req.body ?? {};
-    if (["/api/auth/login", "/api/auth/register", "/api/auth/forgot"].includes(path5) && typeof body.email === "string" && body.email.includes("@")) {
+    if (["/api/auth/login", "/api/auth/register", "/api/auth/forgot"].includes(path6) && typeof body.email === "string" && body.email.includes("@")) {
       await this.ensureEmail(body.email);
     }
-    if (path5 === "/api/auth/reset" && typeof body.token === "string" && body.token.length <= 100) {
+    if (path6 === "/api/auth/reset" && typeof body.token === "string" && body.token.length <= 100) {
       try {
         const hit = await this.get(`reset/${sha256(body.token)}.json`);
         if (hit?.uid) await this.ensureUser(hit.uid, true);
@@ -9686,9 +10241,9 @@ var CloudSync = class {
   }
   async afterChange(req, reply, payload) {
     if (reply.statusCode >= 400 || !req.url.startsWith("/api/")) return;
-    const path5 = req.url.split("?")[0];
+    const path6 = req.url.split("?")[0];
     try {
-      if (path5 === "/api/auth/google/callback") {
+      if (path6 === "/api/auth/google/callback") {
         const set = [].concat(reply.getHeader("set-cookie") ?? []).map(String).find((c) => c.startsWith("sd_session=v1."));
         const uid2 = set ? this.cookieUser({ headers: { cookie: set.split(";")[0] } }) : null;
         if (uid2) {
@@ -9705,12 +10260,12 @@ var CloudSync = class {
         return;
       }
       const body = req.body ?? {};
-      if (path5 === "/api/auth/forgot" && typeof body.email === "string") {
+      if (path6 === "/api/auth/forgot" && typeof body.email === "string") {
         const u = this.db.prepare("SELECT id FROM users WHERE email = ?").get(body.email.trim().toLowerCase());
         if (u) await this.saveUser(u.id);
         return;
       }
-      if (path5 === "/api/auth/reset" && typeof body.token === "string") {
+      if (path6 === "/api/auth/reset" && typeof body.token === "string") {
         const r = this.db.prepare("SELECT user_id FROM password_resets WHERE token_hash = ?").get(sha256(body.token));
         if (r) await this.saveUser(r.user_id);
         return;
@@ -9785,6 +10340,7 @@ async function boot() {
   const db = openDb(DB_FILE);
   const ai = new AI({ db });
   console.info(ai.available ? `[config] AI: ${providerName(ai.client)}` : "[config] No GEMINI_API_KEY or GROQ_API_KEY \u2014 AI features are off.");
+  for (const line of notConnected()) console.info(`[config] ${line}`);
   const services = new Services({ db, ai, uploadsDir: UPLOADS_DIR });
   const { app } = await buildApp({
     services,

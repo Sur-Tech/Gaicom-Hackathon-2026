@@ -1,6 +1,7 @@
 import { openDb } from "./db";
 import { AI, providerName } from "./ai/client";
 import { Services } from "./services";
+import { notConnected } from "./ai/assistant";
 import { buildApp, parseTrustProxy } from "./app";
 import { googleConfigFromEnv } from "./googleAuth";
 
@@ -14,6 +15,7 @@ const db = openDb(DB_FILE);
 const ai = new AI({ db }); // reads GEMINI_API_KEY / GROQ_API_KEY from the environment; never logged
 if (!ai.available) console.warn("[config] No GEMINI_API_KEY or GROQ_API_KEY — AI features are off; everything else works.");
 else console.info(`[config] AI: ${providerName(ai.client)}`);
+for (const line of notConnected()) console.info(`[config] ${line}`);
 const services = new Services({ db, ai, uploadsDir: UPLOADS_DIR });
 
 const { app } = await buildApp({

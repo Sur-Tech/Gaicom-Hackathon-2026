@@ -57,7 +57,7 @@ describe("send_email", () => {
   it("without SMTP keys, still shows the draft and says email isn't connected", async () => {
     const { say } = await setup(new Mailer(null, null), (t) => (/mozzarella/i.test(t) ? { name: "send_email", input: EMAIL } : null));
     const out = await say("Email Jersey Dairy to reorder mozzarella", "text");
-    expect(out.reply).toMatch(/Email isn't connected yet/);
+    expect(out.reply).toMatch(/I can't send it because SMTP_HOST, SMTP_USER, SMTP_PASS aren't set on the server/);
     expect(out.reply).toContain("Subject: Reorder: 20 lb mozzarella");
   });
 });
@@ -96,7 +96,7 @@ describe("make_call", () => {
     const env = await makeEnv({ client: m.client });
     const r = await restaurant(env.s, "Slice Spot");
     const out = await new Assistant(env.s).chat(r.user.id, "Sam", r.business.id, null, "Call the Garcias", "voice");
-    expect(out.reply).toBe(`Calling isn't connected yet, so I can't dial. The call would say: "${MSG}" Want me to send an email instead?`);
+    expect(out.reply).toBe(`I can't dial because TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER (or TWILIO_PHONE_NUMBER) aren't set on the server. The call would say: "${MSG}" Want me to email instead?`);
   });
 
   it("takes an order by voice: reads it back, places it only after yes", async () => {

@@ -9,6 +9,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { openDb } from "./db";
 import { AI, providerName } from "./ai/client";
 import { Services } from "./services";
+import { notConnected } from "./ai/assistant";
 import { buildApp, parseTrustProxy } from "./app";
 import { googleConfigFromEnv } from "./googleAuth";
 import { cloudFromEnv } from "./cloudSync";
@@ -70,6 +71,7 @@ async function boot() {
   const db = openDb(DB_FILE);
   const ai = new AI({ db });
   console.info(ai.available ? `[config] AI: ${providerName(ai.client)}` : "[config] No GEMINI_API_KEY or GROQ_API_KEY — AI features are off.");
+  for (const line of notConnected()) console.info(`[config] ${line}`);
   const services = new Services({ db, ai, uploadsDir: UPLOADS_DIR });
   const { app } = await buildApp({
     services,

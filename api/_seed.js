@@ -2216,8 +2216,12 @@ var Workspace = class _Workspace {
     if (status === "booked" && (patch.startsAt !== void 0 || patch.durationMin !== void 0 || cur.status !== "booked") && this.overlaps(startsAt, endsAt, id)) {
       throw new PlatformError(409, "That time overlaps another booking.");
     }
-    this.db.prepare("UPDATE appointments SET status = ?, starts_at = ?, ends_at = ?, notes = ? WHERE id = ? AND business_id = ?").run(status, startsAt, endsAt, patch.notes !== void 0 ? clean(patch.notes, 1e3) : cur.notes, id, this.bid);
+    this.db.prepare("UPDATE appointments SET status = ?, starts_at = ?, ends_at = ?, notes = ?, service = ? WHERE id = ? AND business_id = ?").run(status, startsAt, endsAt, patch.notes !== void 0 ? clean(patch.notes, 1e3) : cur.notes, patch.service?.trim() ? patch.service.trim().slice(0, 120) : cur.service, id, this.bid);
     return this.getAppointment(id);
+  }
+  deleteAppointment(id) {
+    const r = this.db.prepare("DELETE FROM appointments WHERE id = ? AND business_id = ?").run(id, this.bid);
+    if (!r.changes) throw new PlatformError(404, "Appointment not found.");
   }
   /** Open start times on a local date, inside opening hours, not overlapping bookings. */
   availableSlots(date, durationMin, hours, stepMin = 30) {

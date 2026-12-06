@@ -304,7 +304,7 @@ export class Workspace {
     });
   }
 
-  updateAppointment(id: string, patch: Partial<{ status: Appointment["status"]; startsAt: number; durationMin: number; notes: string | null }>): Appointment {
+  updateAppointment(id: string, patch: Partial<{ status: Appointment["status"]; startsAt: number; durationMin: number; notes: string | null; service: string }>): Appointment {
     const cur = this.getAppointment(id);
     const startsAt = patch.startsAt ?? cur.startsAt;
     const endsAt = startsAt + (patch.durationMin ?? (cur.endsAt - cur.startsAt) / MIN) * MIN;
@@ -313,9 +313,14 @@ export class Workspace {
       throw new PlatformError(409, "That time overlaps another booking.");
     }
     this.db
-      .prepare("UPDATE appointments SET status = ?, starts_at = ?, ends_at = ?, notes = ? WHERE id = ? AND business_id = ?")
-      .run(status, startsAt, endsAt, patch.notes !== undefined ? clean(patch.notes, 1000) : cur.notes, id, this.bid);
+      .prepare("UPDATE appointments SET status = ?, starts_at = ?, ends_at = ?, notes = ?, service = ? WHERE id = ? AND business_id = ?")
+      .run(status, startsAt, endsAt, patch.notes !== undefined ? clean(patch.notes, 1000) : cur.notes, patch.service?.trim() ? patch.service.trim().slice(0, 120) : cur.service, id, this.bid);
     return this.getAppointment(id);
+  }
+
+  deleteAppointment(id: string): void {
+    const r = this.db.prepare("DELETE FROM appointments WHERE id = ? AND business_id = ?").run(id, this.bid);
+    if (!r.changes) throw new PlatformError(404, "Appointment not found.");
   }
 
   /** Open start times on a local date, inside opening hours, not overlapping bookings. */

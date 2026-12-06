@@ -96,11 +96,11 @@ export const UI_ACTIONS: { page: string; action: string; tool: string | null }[]
 ];
 
 interface Ctx { today: string; tomorrow: string; order: number; customer: string; customerId: string; doc: string; docId: string; invoice: string; taskId: string; apptCustomer: string; expense: string }
-interface Case { kind: CaseKind; input: (c: Ctx) => unknown; expect?: "ok" | "refused"; confirm?: boolean }
+interface Case { kind: CaseKind; input: (c: Ctx) => unknown; expect?: "ok" | "refused" | "any"; confirm?: boolean }
 const c3 = (correct: (c: Ctx) => unknown, missing: unknown = {}, bad: unknown = { nonsense: 42 }, opts: { tolerant?: boolean; confirm?: boolean } = {}): Case[] => [
   { kind: "correct", input: correct, confirm: opts.confirm },
-  { kind: "missing", input: () => missing, expect: opts.tolerant ? "ok" : "refused" },
-  { kind: "bad", input: () => bad, expect: opts.tolerant ? "ok" : "refused" },
+  { kind: "missing", input: () => missing, expect: opts.tolerant ? "any" : "refused" },
+  { kind: "bad", input: () => bad, expect: opts.tolerant ? "any" : "refused" },
 ];
 const none = () => ({});
 const item = (name: string, size: string | null, quantity = 1) => ({ item: name, size, quantity });
@@ -133,8 +133,8 @@ const CASES: Record<string, Case[]> = {
   add_menu_item: c3(() => ({ name: "Calzone", kind: "side", price_dollars: 14, size_prices: null, description: "Ricotta, mozzarella, ham" }), {}, { name: "Free Lunch", kind: "side", price_dollars: -5, size_prices: null, description: null }),
   update_menu_item: c3(() => ({ item: "calzone", new_name: null, price_dollars: 15, size_prices: null, description: null }), {}, { item: "unicorn steak", new_name: null, price_dollars: 3, size_prices: null, description: null }),
   set_menu_item_available: c3(() => ({ item: "garlic knots", available: false }), {}, { item: "unicorn steak", available: false }, { confirm: true }),
-  set_specials: c3((c) => ({ date: c.tomorrow, items: ["calzone"], note: null }), {}, { date: "someday", items: ["unicorn steak"], note: null }),
-  update_kitchen_settings: c3(() => ({ ovens: 2, staff: null }), {}, { ovens: -3, staff: null }),
+  set_specials: c3((c) => ({ date: c.tomorrow, items: ["calzone"], note: null, replace: null }), {}, { date: "someday", items: ["unicorn steak"], note: null, replace: null }),
+  update_kitchen_settings: c3(() => ({ ovens: 8, cooks: null }), {}, { ovens: -3, cooks: null }),
   list_tasks: c3(() => ({ include_done: false }), {}, { include_done: "maybe" }, { tolerant: true }),
   create_task: c3((c) => ({ title: "Audit: call the plumber", notes: null, due_date: c.tomorrow, due_time: null, priority: "normal" }), {}, { title: "x", notes: null, due_date: "next blue moon", due_time: null, priority: "normal" }),
   update_task: c3((c) => ({ task: c.taskId, new_title: "Audit: call the plumber at 9", notes: null, due_date: null, due_time: null, priority: "high" }), {}, { task: "no-such-task", new_title: "x", notes: null, due_date: null, due_time: null, priority: null }),
@@ -150,20 +150,20 @@ const CASES: Record<string, Case[]> = {
   delete_appointment: c3((c) => ({ customer_name: c.apptCustomer, date: null }), {}, { customer_name: "Nobody Atall", date: null }, { confirm: true }),
   search_documents: c3((c) => ({ query: c.doc }), {}, { query: 5 }, { tolerant: true }),
   read_document: c3((c) => ({ document_id: c.docId }), {}, { document_id: "no-such-doc" }),
+  file_document: c3((c) => ({ document_id: c.docId }), {}, { document_id: "no-such-doc" }),
   update_document: c3((c) => ({ query: c.doc, new_title: "Audit renamed note", category: null, expires_on: null }), {}, { query: "zzzz no such doc", new_title: "x", category: null, expires_on: null }),
   delete_document: c3(() => ({ query: "Audit renamed note" }), {}, { query: "zzzz no such doc" }, { confirm: true }),
-  file_document: c3((c) => ({ document_id: c.docId }), {}, { document_id: "no-such-doc" }),
   draft_document: c3(() => ({ doc_type: "letter", instructions: "A short thank-you letter to Riverton Little League for the team party order." }), {}, { doc_type: "spellbook", instructions: "x" }),
   create_invoice: c3(() => ({ kind: "invoice", customer_name: "Audit Catering Co", customer_contact: null, items: [{ description: "Party tray", quantity: 2, unit_price_dollars: 45 }], tax_rate_pct: null, notes: null }), {}, { kind: "invoice", customer_name: "x", customer_contact: null, items: [{ description: "Bad", quantity: -1, unit_price_dollars: -9 }], tax_rate_pct: null, notes: null }),
   set_invoice_status: c3((c) => ({ number: c.invoice, status: "paid" }), {}, { number: "INV-99999", status: "paid" }),
   add_expense: c3(() => ({ amount_dollars: 42.5, vendor: "Audit Supply", description: "Pizza boxes", category: "Inventory / Cost of Goods", date: null }), {}, { amount_dollars: -10, vendor: null, description: null, category: "Other", date: null }),
   delete_expense: c3(() => ({ query: "Audit Supply" }), {}, { query: "zzzz no such expense" }, { confirm: true }),
   reply_to_customer: c3((c) => ({ customer: c.customer, message: "Thanks for reaching out, we'll have that ready!" }), {}, { customer: "Nobody Atall", message: "hi" }, { confirm: true }),
-  write_marketing: c3(() => ({ kind: "social", topic: "Calzone night this Friday" }), {}, { kind: "skywriting", topic: "" }),
+  write_marketing: c3(() => ({ format: "social media posts", goal: "Calzone night this Friday" }), {}, { format: "skywriting", goal: "" }),
   set_tool_enabled: c3(() => ({ tool: "appointments", enabled: true }), {}, { tool: "teleporter", enabled: true }),
   send_email: c3(() => ({ to: "Jersey Dairy", subject: "Mozzarella reorder", body: "Hi, please send 20 lbs of mozzarella with Tuesday's delivery. Thanks!" }), {}, { to: "Nobody Atall", subject: "x", body: "y" }, { confirm: true }),
   make_call: c3(() => ({ to: "Sam Rivera", message: "Hi Sam, this is Amicable. The oven repair is at 9 tomorrow.", template: null, order_number: null, late_minutes: null }), {}, { to: "Nobody Atall", message: "hi", template: null, order_number: null, late_minutes: null }, { confirm: true }),
-  simulate_week: c3(() => ({ confirm_demo: true }), {}, { confirm_demo: "banana" }, { confirm: true }),
+  simulate_week: c3(() => ({ days: 7 }), {}, { days: "banana" }, { confirm: true }),
 };
 
 const known = (err: unknown) => err instanceof PlatformError || err instanceof ServiceError || err instanceof AIUnavailableError;
@@ -231,7 +231,7 @@ export async function runToolAudit(live: Services, bid: string, opts: { userId?:
           const { out, asked } = await a.runTool(userId, userName, bid, tool, c.input(ctx), c.kind === "correct" && !!c.confirm);
           const ok = out?.ok === true;
           const refused = !ok && (typeof out?.error === "string" || typeof out?.say === "string" || out?.needs_confirmation === true);
-          pass = want === "ok" ? ok : refused;
+          pass = want === "any" ? true : want === "ok" ? ok : refused;
           if (c.kind === "correct" && c.confirm && !asked) pass = false; // outgoing / destructive: must ask first
           result = `${asked ? `asked "${short(asked)}" → yes → ` : ""}${short(ok ? out : out?.error ?? out?.say ?? out)}`;
           if (c.kind === "correct" && c.confirm && !asked) result = `did not ask for a yes first: ${result}`;

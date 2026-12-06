@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Services } from "../services";
 import { getSetting, setSetting } from "../db";
 import { PIZZA_STARTER_MENU, SIZES, type Menu } from "../../shared/menu";
+import { localDate } from "../../shared/time";
 import { ORDER_STATUSES } from "../../shared/types";
 import { ctx, HttpError, openStream, parse, requireRole, requireTool } from "../http";
 
@@ -17,7 +18,10 @@ export function restaurantRoutes(app: FastifyInstance, s: Services) {
   app.get("/api/b/:bid/menu", async (req) => {
     requireTool(s, req, "menu", "online_ordering");
     const bid = ctx(req).business.id;
-    return { menu: getSetting<Menu>(s.db, bid, "menu") ?? null, template: PIZZA_STARTER_MENU.items.length };
+    const today = localDate(s.clock(), ctx(req).business.timezone);
+    const specials = Object.entries(getSetting<Record<string, { itemIds: string[]; note: string | null }>>(s.db, bid, "specials") ?? {})
+      .filter(([d]) => d >= today).sort(([x], [y]) => x.localeCompare(y)).map(([date, v]) => ({ date, itemIds: v.itemIds, note: v.note }));
+    return { menu: getSetting<Menu>(s.db, bid, "menu") ?? null, template: PIZZA_STARTER_MENU.items.length, specials, today };
   });
 
   app.post("/api/b/:bid/menu/template", async (req) => {
