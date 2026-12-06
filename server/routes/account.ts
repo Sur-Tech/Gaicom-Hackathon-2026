@@ -181,10 +181,11 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
 
   const googleLimit = limiter(30, 10 * 60_000);
 
-  app.get<{ Querystring: { next?: string } }>("/api/auth/google/start", async (req, reply) => {
+  app.get<{ Querystring: { next?: string; remember?: string } }>("/api/auth/google/start", async (req, reply) => {
     if (!opts.google) return reply.redirect("/login?google=off");
     googleLimit(req, "google-start");
-    const { url, cookie } = opts.google.begin(req.query.next ?? "/app");
+    // ?remember=0 when the sign-in page's "Remember me" box is unticked.
+    const { url, cookie } = opts.google.begin(req.query.next ?? "/app", { remember: req.query.remember !== "0" });
     // SameSite=Lax: the cookie still comes back on Google's top-level redirect to the callback.
     reply.setCookie(GOOGLE_COOKIE, cookie, { httpOnly: true, sameSite: "lax", secure: opts.secureCookies, path: GOOGLE_COOKIE_PATH, maxAge: 600 });
     return reply.redirect(url);
@@ -206,7 +207,7 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
       // Serverless: the account may only exist in durable storage so far; load it so it's matched, not duplicated.
       await opts.beforeAccount?.(profile.email);
       const user = s.auth.userForGoogle(profile);
-      setSession(reply, user.id);
+      setSession(reply, user.id, pending.remember !== false);
       console.info(`[auth] Google sign-in ${user.id.slice(0, 8)}${user.created ? " (new account)" : ""}`);
       return reply.redirect(pending.next);
     } catch (err) {

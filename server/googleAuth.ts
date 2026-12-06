@@ -60,24 +60,35 @@ export interface PendingLogin {
   verifier: string;
   next: string;
   expires: number;
+  /** The sign-in page's "Remember me" box. false = a session that ends when the browser closes. */
+  remember?: boolean;
 }
 
 type Jwk = crypto.JsonWebKeyInput["key"] & { kid?: string };
 
 export class GoogleSignIn {
-  /** Signs the pending-login cookie. New on each start-up: a restart only cancels logins in progress. */
-  private readonly cookieKey = crypto.randomBytes(32);
+  /**
+   * Signs the pending-login cookie. Derived from the client secret, so every server copy has the
+   * same key: on serverless hosting (Vercel) the callback is often answered by a different
+   * instance than /start was, or by a fresh one, because idle instances are recycled within
+   * minutes while the visitor is choosing an account at Google.
+   */
+  private readonly cookieKey: Buffer;
   private keys: { at: number; list: Jwk[] } | null = null;
 
   constructor(
     readonly config: GoogleConfig,
     private readonly fetchFn: typeof fetch = fetch,
     private readonly clock: () => number = Date.now,
-  ) {}
+  ) {
+    this.cookieKey = crypto.createHmac("sha256", config.clientSecret).update("amicable|google-sign-in-cookie|v1").digest();
+  }
 
   /** Start a login: the Google URL to redirect to, and the cookie value that must come back with it. */
-  begin(next: string): { url: string; cookie: string; pending: PendingLogin } {
-    const pending: PendingLogin = { state: random(), nonce: random(), verifier: random(48), next: safeNext(next), expires: this.clock() + 10 * 60_000 };
+  begin(next: string, opts: { remember?: boolean } = {}): { url: string; cookie: string; pending: PendingLogin } {
+    const pending: PendingLogin = {
+      state: random(), nonce: random(), verifier: random(48), next: safeNext(next), expires: this.clock() + 10 * 60_000, remember: opts.remember !== false,
+    };
     const challenge = b64url(crypto.createHash("sha256").update(pending.verifier).digest());
     const url = new URL(AUTH_URL);
     url.search = new URLSearchParams({

@@ -83,11 +83,13 @@ function fakeGoogle() {
     const body = `${enc({ alg: "RS256", kid: "k1", typ: "JWT" })}.${enc({ iss: "https://accounts.google.com", aud: GOOGLE.clientId, sub: "g-sam", email: "sam@gmail.example", email_verified: true, name: "Sam", nonce, iat: now, exp: now + 3600 })}`;
     return new Response(JSON.stringify({ id_token: `${body}.${crypto.sign("RSA-SHA256", Buffer.from(body), privateKey).toString("base64url")}` }), { status: 200 });
   }) as typeof fetch;
-  const signIn = async (app: Awaited<ReturnType<typeof instance>>["app"]) => {
+  type App = Awaited<ReturnType<typeof instance>>["app"];
+  /** /start on one instance; Google sends the browser back to `back` (another instance on serverless hosting). */
+  const signIn = async (app: App, back: App = app) => {
     const start = await app.inject({ method: "GET", url: "/api/auth/google/start" });
     const g = new URL(String(start.headers.location));
     nonce = g.searchParams.get("nonce")!;
-    const cb = await app.inject({ method: "GET", url: `/api/auth/google/callback?code=c&state=${g.searchParams.get("state")}`, cookies: { sd_google: start.cookies.find((c) => c.name === "sd_google")!.value } });
+    const cb = await back.inject({ method: "GET", url: `/api/auth/google/callback?code=c&state=${g.searchParams.get("state")}`, cookies: { sd_google: start.cookies.find((c) => c.name === "sd_google")!.value } });
     return cb.cookies.find((c) => c.name === "sd_session" && c.value)?.value ?? null;
   };
   return { fetchFn, signIn };
@@ -171,6 +173,19 @@ describe("registered businesses on serverless hosting (cloud sync)", () => {
     const meB = (await b.app.inject({ method: "GET", url: "/api/auth/me", cookies: { sd_session: second! } })).json();
     expect(meB.user.id).toBe(uid);
     expect(b.s.db.prepare("SELECT COUNT(*) AS n FROM users WHERE email = 'sam@gmail.example'").get()).toEqual({ n: 1 });
+  });
+
+  it("Google sign-in started on one instance finishes on another (Vercel recycles instances while the visitor is at Google)", async () => {
+    process.env.SESSION_SECRET = "test-secret-0123456789abcdef";
+    vi.stubGlobal("fetch", fakeStorage().fetchFn);
+    const g = fakeGoogle();
+    const a = await instance({ google: GOOGLE, googleFetch: g.fetchFn });
+    const b = await instance({ google: GOOGLE, googleFetch: g.fetchFn });
+    const session = await g.signIn(a.app, b.app);
+    expect(session).toBeTruthy();
+    // ...and the remembered session works on a third instance that never saw any of it.
+    const c = await instance({ google: GOOGLE, googleFetch: g.fetchFn });
+    expect((await c.app.inject({ method: "GET", url: "/api/auth/me", cookies: { sd_session: session! } })).json().user?.email).toBe("sam@gmail.example");
   });
 
   it("shares the demo restaurant across instances (starting over after 12 hours), never the demo account", async () => {

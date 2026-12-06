@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { rememberBusiness, useSession } from "../session";
 import { ErrorNote, Field, useAction, useDocumentTitle } from "../components/ui";
@@ -33,8 +33,12 @@ const GOOGLE_MESSAGES: Record<string, string> = {
   off: "Google sign-in isn't set up on this server.",
 };
 
-/** Paths on this site only: "/app", never "//evil.com" or "/\\evil.com" (browsers read "\\" as "/"). */
-const safeNext = (next: string | null) => (next && /^\/(?![/\\])/.test(next) && !next.includes("\\") ? next : "/app");
+/**
+ * Paths on this site only: "/app", never "//evil.com" or "/\\evil.com" (browsers read "\\" as "/").
+ * Never the sign-in or sign-up page itself: a signed-in visitor is sent to `next`, which would loop.
+ */
+const safeNext = (next: string | null) =>
+  next && /^\/(?![/\\])/.test(next) && !next.includes("\\") && !/^\/(login|signup)(?:[/?#]|$)/.test(next) ? next : "/app";
 
 /** Reads ?google=… once (set by the server after a failed Google sign-in), then drops it from the address bar. */
 function useGoogleError(): string | null {
@@ -49,13 +53,25 @@ function useGoogleError(): string | null {
   return code ? (GOOGLE_MESSAGES[code] ?? GOOGLE_MESSAGES.failed) : null;
 }
 
+/** The email of the last sign-in made with "Remember me" ticked, filled in next time. */
+const EMAIL_KEY = "amicable.email";
+const rememberedEmail = () => {
+  try { return localStorage.getItem(EMAIL_KEY) ?? ""; } catch { return ""; }
+};
+function rememberEmail(email: string, remember: boolean) {
+  try {
+    if (remember) localStorage.setItem(EMAIL_KEY, email.trim());
+    else localStorage.removeItem(EMAIL_KEY);
+  } catch { /* storage blocked (private mode): nothing to remember */ }
+}
+
 // A full-page link (not fetch): the server redirects to Google and back.
-function GoogleButton({ next, label }: { next: string; label: string }) {
+function GoogleButton({ next, label, remember = true }: { next: string; label: string; remember?: boolean }) {
   const { me } = useSession();
   if (!me?.googleSignIn) return null;
   return (
     <>
-      <a className="b b-lg b-google" href={`/api/auth/google/start?next=${encodeURIComponent(next)}`}>
+      <a className="b b-lg b-google" href={`/api/auth/google/start?next=${encodeURIComponent(next)}${remember ? "" : "&remember=0"}`}>
         <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
           <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
           <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
@@ -71,21 +87,25 @@ function GoogleButton({ next, label }: { next: string; label: string }) {
 
 export function LoginPage() {
   useDocumentTitle("Sign in · Amicable");
-  const { setMe } = useSession();
+  const { me: session, loading, setMe } = useSession();
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(rememberedEmail);
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(true);
   const { busy, error, run } = useAction();
   const googleError = useGoogleError();
+  const next = safeNext(params.get("next"));
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const me = await run(() => api<MeResponse>("/api/auth/login", { body: { email, password, remember } }));
     if (!me) return;
+    rememberEmail(email, remember);
     setMe(me);
-    navigate(safeNext(params.get("next")));
+    navigate(next, { replace: true });
   };
+  // Still signed in (Remember me): straight to the workspace, not the form again.
+  if (!loading && session?.user) return <Navigate to={next} replace />;
   return (
     <AuthLayout>
       <form className="auth-form" onSubmit={submit}>
@@ -95,7 +115,7 @@ export function LoginPage() {
           <p className="lead">Sign in to your business workspace.</p>
         </div>
         <ErrorNote error={error ?? googleError} />
-        <GoogleButton next={safeNext(params.get("next"))} label="Continue with Google" />
+        <GoogleButton next={next} label="Continue with Google" remember={remember} />
         <Field label="Email"><input className="in" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
         <Field label="Password"><input className="in" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
         <div className="auth-row">
@@ -111,8 +131,9 @@ export function LoginPage() {
 
 export function SignupPage() {
   useDocumentTitle("Create your account · Amicable");
-  const { setMe } = useSession();
+  const { me: session, loading, setMe } = useSession();
   const navigate = useNavigate();
+  const signedUp = useRef(false);
   const [f, setF] = useState({
     name: "", email: "", password: "", businessName: "", size: "", city: "", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, phone: "", bizEmail: "",
   });
@@ -132,10 +153,12 @@ export function SignupPage() {
       }),
     );
     if (!res) return;
+    signedUp.current = true; // the new account goes to onboarding, not the redirect below
     await rememberBusiness(res.createdBusinessId);
     setMe(res);
     navigate(`/onboarding/${res.createdBusinessId}`);
   };
+  if (!loading && session?.user && !signedUp.current) return <Navigate to="/app" replace />;
   return (
     <AuthLayout>
       <form className="auth-form" onSubmit={submit}>
