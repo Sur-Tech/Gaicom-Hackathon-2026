@@ -566,6 +566,7 @@ var GROQ = {
 var GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
 var DEFAULT_GEMINI_MODEL = "gemini-3.6-flash";
 var DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.5-flash";
+var DEFAULT_GEMINI_FAST_MODEL = process.env.GEMINI_FAST_MODEL?.trim() || "gemini-3.5-flash-lite";
 function geminiSchema(schema) {
   const out = {};
   for (const [k, v] of Object.entries(schema)) {
@@ -588,7 +589,7 @@ var GEMINI = {
   name: "Gemini",
   url: GEMINI_URL,
   // Gemini counts its hidden thinking against max_tokens, so leave room for it.
-  extra: (_model, req) => ({ max_tokens: req.max_tokens + 3e3, reasoning_effort: req.effort ?? "low" }),
+  extra: (_model, req) => ({ max_tokens: req.max_tokens + 3e3, reasoning_effort: req.speed === "fast" ? "minimal" : req.effort ?? "low" }),
   keepExtra: true,
   schema: geminiSchema
 };
@@ -619,6 +620,30 @@ var GroqClient = class {
       console.warn(`[ai] ${first} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); retrying on ${second}`);
       return await this.call(second, req);
     }
+  }
+  async stream(req, onText) {
+    const first = req.speed === "fast" ? this.fastModel() : this.model;
+    let said = false;
+    const tell = (d) => {
+      said = true;
+      onText(d);
+    };
+    try {
+      return await streamCall(this.streamConfig(), first, req, tell);
+    } catch (err) {
+      const retryable = !said && (!(err instanceof GroqHTTPError) || err.code === "tool_use_failed" || err.status === 429 || err.status >= 500);
+      if (!retryable) throw err;
+      const second = first === this.model ? this.visionModel : this.model;
+      console.warn(`[ai] ${first} stream failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); retrying on ${second}`);
+      return await streamCall(this.streamConfig(), second, req, onText);
+    }
+  }
+  /** The quickest model for simple voice turns. */
+  fastModel() {
+    return this.model;
+  }
+  streamConfig() {
+    return { provider: this.provider, apiKey: this.apiKey, timeoutMs: this.timeoutMs };
   }
   async call(model, req) {
     const schemas = new Map((req.tools ?? []).map((t) => [t.name, t.input_schema]));
@@ -667,12 +692,107 @@ var GroqClient = class {
     };
   }
 };
+async function streamCall(client, model, req, onText) {
+  const schemas = new Map((req.tools ?? []).map((t) => [t.name, t.input_schema]));
+  const fixSchema = client.provider.schema ?? ((x) => x);
+  const body = {
+    model,
+    stream: true,
+    stream_options: { include_usage: true },
+    messages: toOpenAIMessages(req.system, req.messages, client.provider.keepExtra === true),
+    ...client.provider.extra(model, req)
+  };
+  if (req.tools?.length) {
+    body.tools = req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: fixSchema(t.input_schema) } }));
+    body.tool_choice = req.tool_choice?.type === "tool" ? { type: "function", function: { name: req.tool_choice.name } } : "auto";
+  }
+  const res = await fetch(client.provider.url, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${client.apiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(client.timeoutMs)
+  });
+  if (!res.ok || !res.body) {
+    const raw = await res.json().catch(() => null);
+    const json = Array.isArray(raw) ? raw[0] ?? null : raw;
+    throw new GroqHTTPError(res.status, json?.error?.code ? String(json.error.code) : null, `${client.provider.name} HTTP ${res.status}: ${json?.error?.message ?? "no body"}`);
+  }
+  let text = "";
+  let finish = "";
+  let usage;
+  const calls = /* @__PURE__ */ new Map();
+  const decoder = new TextDecoder();
+  let buf = "";
+  const handle = (line) => {
+    if (!line.startsWith("data:")) return;
+    const data = line.slice(5).trim();
+    if (!data || data === "[DONE]") return;
+    let chunk;
+    try {
+      chunk = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (chunk.error) throw new GroqHTTPError(502, null, `${client.provider.name} stream error: ${chunk.error.message ?? "unknown"}`);
+    if (chunk.usage) usage = chunk.usage;
+    const choice = chunk.choices?.[0];
+    if (!choice) return;
+    if (choice.finish_reason) finish = choice.finish_reason;
+    const d = choice.delta;
+    if (d?.content) {
+      text += d.content;
+      onText(d.content);
+    }
+    for (const [i, tc] of (d?.tool_calls ?? []).entries()) {
+      const idx = tc.index ?? i;
+      const cur = calls.get(idx) ?? { id: "", name: "", args: "" };
+      if (tc.id) cur.id = tc.id;
+      if (tc.function?.name) cur.name += tc.function.name;
+      if (tc.function?.arguments) cur.args += tc.function.arguments;
+      if (tc.extra_content) cur.extra = { ...cur.extra, ...tc.extra_content };
+      calls.set(idx, cur);
+    }
+  };
+  const reader = res.body.getReader();
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let nl;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      handle(buf.slice(0, nl).trim());
+      buf = buf.slice(nl + 1);
+    }
+  }
+  handle(buf.trim());
+  const content = [];
+  if (text.trim()) content.push({ type: "text", text: text.trim() });
+  for (const [i, c] of [...calls.entries()].sort((a, b) => a[0] - b[0])) {
+    let input;
+    try {
+      input = c.args ? JSON.parse(c.args) : {};
+    } catch {
+      throw new GroqHTTPError(502, "tool_use_failed", `unparseable arguments for ${c.name}`);
+    }
+    content.push({ type: "tool_use", id: c.id || `call_${Date.now().toString(36)}_${i}`, name: c.name, input: completeInput(input, schemas.get(c.name)), ...c.extra ? { extra: c.extra } : {} });
+  }
+  if (req.tool_choice?.type === "tool" && !content.some((b) => b.type === "tool_use")) {
+    throw new GroqHTTPError(502, "tool_use_failed", `model did not call ${req.tool_choice.name}`);
+  }
+  return {
+    content,
+    stop_reason: content.some((b) => b.type === "tool_use") ? "tool_use" : finish === "length" ? "max_tokens" : finish === "content_filter" ? "refusal" : "end_turn",
+    usage: { input_tokens: usage?.prompt_tokens ?? 0, output_tokens: usage?.completion_tokens ?? 0 }
+  };
+}
 var GeminiClient = class extends GroqClient {
-  constructor(apiKey, model = DEFAULT_GEMINI_MODEL, fallbackModel = DEFAULT_GEMINI_FALLBACK_MODEL, timeoutMs = 25e3, extraModels = GEMINI_SPARE_MODELS) {
+  constructor(apiKey, model = DEFAULT_GEMINI_MODEL, fallbackModel = DEFAULT_GEMINI_FALLBACK_MODEL, timeoutMs = 25e3, extraModels = GEMINI_SPARE_MODELS, fast = DEFAULT_GEMINI_FAST_MODEL) {
     super(apiKey, model, fallbackModel, timeoutMs);
     this.extraModels = extraModels;
+    this.fast = fast;
   }
   extraModels;
+  fast;
   provider = GEMINI;
   /** Models that hit their quota, and until when to skip them. */
   coolUntil = /* @__PURE__ */ new Map();
@@ -680,9 +800,46 @@ var GeminiClient = class extends GroqClient {
    * Gemini's free tier allows only a few requests a minute, counted per model. On a rate limit
    * (or outage) try the next model, and skip models that are cooling down.
    */
+  fastModel() {
+    return this.fast;
+  }
+  async stream(req, onText) {
+    let said = false;
+    const tell = (d) => {
+      said = true;
+      onText(d);
+    };
+    let last;
+    for (const m of this.order(req)) {
+      try {
+        return await streamCall(this.streamConfig(), m, req, tell);
+      } catch (err) {
+        last = err;
+        if (!this.failed(m, err) || said) throw err;
+        console.warn(`[ai] ${m} stream failed (${err instanceof Error ? err.message.slice(0, 120) : String(err)}); trying the next Gemini model`);
+      }
+    }
+    throw last;
+  }
+  /** Models to try, in order: the fast one first for fast turns; skipping ones cooling down. */
+  order(req) {
+    const now = Date.now();
+    const models = [.../* @__PURE__ */ new Set([...req.speed === "fast" ? [this.fast] : [], this.model, this.visionModel, ...this.extraModels])];
+    const ready2 = models.filter((m) => (this.coolUntil.get(m) ?? 0) <= now);
+    return (ready2.length ? ready2 : models).slice(0, 3);
+  }
+  /** Note a failure (rate limits cool the model down); true if the next model should be tried. */
+  failed(m, err) {
+    const status = err instanceof GroqHTTPError ? err.status : 0;
+    if (status === 429) {
+      const wait = Number(/retry in ([\d.]+)s/i.exec(err instanceof Error ? err.message : "")?.[1]) || 3600;
+      this.coolUntil.set(m, Date.now() + wait * 1e3);
+    }
+    return !(err instanceof GroqHTTPError) || err.code === "tool_use_failed" || status === 429 || status >= 500;
+  }
   async create(req) {
     const now = Date.now();
-    const models = [.../* @__PURE__ */ new Set([this.model, this.visionModel, ...this.extraModels])];
+    const models = [.../* @__PURE__ */ new Set([...req.speed === "fast" ? [this.fast] : [], this.model, this.visionModel, ...this.extraModels])];
     const ready2 = models.filter((m) => (this.coolUntil.get(m) ?? 0) <= now);
     const order = (ready2.length ? ready2 : models).slice(0, 3);
     let last;
@@ -718,6 +875,29 @@ var FallbackClient = class {
     } catch (err) {
       console.warn(`[ai] ${this.primary.name ?? "main AI"} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); using ${this.backup.name ?? "the backup"}`);
       return await this.backup.create({ ...req, messages: toolsAsText(req.messages) });
+    }
+  }
+  async stream(req, onText) {
+    let said = false;
+    const tell = (d) => {
+      said = true;
+      onText(d);
+    };
+    try {
+      return this.primary.stream ? await this.primary.stream(req, tell) : await this.primary.create(req).then((r) => {
+        const t = textOf(r.content);
+        if (t) tell(t);
+        return r;
+      });
+    } catch (err) {
+      if (said) throw err;
+      console.warn(`[ai] ${this.primary.name ?? "main AI"} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); using ${this.backup.name ?? "the backup"}`);
+      const backupReq = { ...req, messages: toolsAsText(req.messages) };
+      return this.backup.stream ? await this.backup.stream(backupReq, onText) : await this.backup.create(backupReq).then((r) => {
+        const t = textOf(r.content);
+        if (t) onText(t);
+        return r;
+      });
     }
   }
 };
@@ -784,14 +964,21 @@ var AI = class {
     const started = Date.now();
     let response;
     try {
-      response = await this.client.create({
+      const req = {
         max_tokens: params.maxTokens ?? 4e3,
         system: params.system,
         messages: params.messages,
         ...params.tools ? { tools: params.tools } : {},
         ...params.toolChoice ? { tool_choice: params.toolChoice } : {},
-        effort: params.effort ?? "low"
-      });
+        effort: params.effort ?? "low",
+        ...params.speed ? { speed: params.speed } : {}
+      };
+      const onText = params.onText;
+      response = onText && this.client.stream ? await this.client.stream(req, onText) : await this.client.create(req);
+      if (onText && !this.client.stream) {
+        const t = textOf(response.content);
+        if (t) onText(t);
+      }
     } catch (err) {
       console.error(`[ai] ${feature} failed after ${Date.now() - started} ms:`, err instanceof Error ? err.message : err);
       throw new AIRequestError();
@@ -5315,6 +5502,93 @@ var Services = class {
 // server/ai/assistant.ts
 import crypto12 from "node:crypto";
 
+// server/ai/speech.ts
+var SentenceStream = class {
+  constructor(emit) {
+    this.emit = emit;
+  }
+  emit;
+  buf = "";
+  /** Everything handed over so far (for "was this reply already spoken?"). */
+  spoken = "";
+  push(delta) {
+    this.buf += delta;
+    for (; ; ) {
+      const fences = this.buf.match(/```/g)?.length ?? 0;
+      const open = fences % 2 === 1 ? this.buf.lastIndexOf("```") : -1;
+      const scan = open >= 0 ? this.buf.slice(0, open) : this.buf;
+      const cut = sentenceEnd(scan);
+      if (cut < 0) return;
+      this.say(this.buf.slice(0, cut));
+      this.buf = this.buf.slice(cut);
+    }
+  }
+  /** The reply is complete: hand over whatever is left. */
+  flush() {
+    const rest = this.buf;
+    this.buf = "";
+    this.say(rest);
+  }
+  say(text) {
+    const clean4 = text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/\s+/g, " ").trim();
+    if (!/[a-z0-9]/i.test(clean4)) return;
+    this.spoken += (this.spoken ? " " : "") + clean4;
+    this.emit(clean4);
+  }
+};
+function sentenceEnd(text) {
+  const blocks = [];
+  for (const b of text.matchAll(/```[\s\S]*?```/g)) blocks.push([b.index, b.index + b[0].length]);
+  const inBlock = (i) => blocks.some(([a, z6]) => i >= a && i < z6);
+  let para = -1;
+  for (let i = text.indexOf("\n\n"); i >= 0; i = text.indexOf("\n\n", i + 1)) if (!inBlock(i)) {
+    para = i;
+    break;
+  }
+  const re = /[.!?…]+["')\]]*(?=\s)/g;
+  let m;
+  while (m = re.exec(text)) {
+    if (inBlock(m.index)) continue;
+    const end = m.index + m[0].length;
+    const before = text.slice(0, end);
+    if (/\b(?:mr|mrs|ms|dr|st|vs|etc|approx|no|e\.g|i\.e)\.$/i.test(before)) continue;
+    if (before.trim().split(/\s+/).length < 3 && end < text.length - 1 && !/[!?]$/.test(before)) continue;
+    return para >= 0 && para < end ? para + 2 : end;
+  }
+  return para >= 0 ? para + 2 : -1;
+}
+function speakSentences(text) {
+  const out = [];
+  const s = new SentenceStream((x) => out.push(x));
+  s.push(text);
+  s.flush();
+  return out;
+}
+var FILLERS = {
+  kitchen_orders: ["Checking the kitchen.", "One sec, looking at the kitchen."],
+  list_menu: ["Let me look at the menu.", "Checking the menu."],
+  finance_summary: ["Pulling up the numbers.", "Let me check the numbers."],
+  business_insights: ["Let me look at the trends.", "Digging into the numbers."],
+  business_overview: ["Let me take a look.", "Checking on things."],
+  get_weather: ["Checking the forecast."],
+  get_expected_crowd: ["Looking at how busy it'll be."],
+  inbox_messages: ["Checking your messages."],
+  list_appointments: ["Checking the calendar."],
+  list_tasks: ["Looking at your list."],
+  search_documents: ["Looking through your documents."],
+  read_document: ["Reading it now."],
+  find_customers: ["Looking them up."],
+  list_contacts: ["Checking your contacts."],
+  find_past_actions: ["Let me find that."]
+};
+var GENERIC = ["On it.", "One sec.", "Okay, give me a second.", "Sure, one moment."];
+function fillerFor(tools, last) {
+  const pool = tools.flatMap((t) => FILLERS[t] ?? []);
+  const options = (pool.length ? pool : GENERIC).filter((x) => x !== last);
+  const list = options.length ? options : GENERIC;
+  return list[Math.floor(Math.random() * list.length)];
+}
+
 // server/insights.ts
 var DAY2 = 864e5;
 var WEEKDAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -6346,13 +6620,13 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     return { sessionId: s.id, reply, carry: this.carryOf(s) };
   }
   /** `carry` is the snapshot from the previous reply, so any server instance can continue the conversation. */
-  async chat(userId, userName, bid, sessionId, text, mode = "text", carry = null) {
+  async chat(userId, userName, bid, sessionId, text, mode = "text", carry = null, onSay) {
     if (!this.s.ai.available) throw new AIUnavailableError();
     const s = this.session(sessionId, userId, bid, carry);
     const started = Date.now();
     const trace = { mode, path: "shortcut", totalMs: 0, model: [], tools: [] };
     try {
-      const out = await this.converse(s, userId, userName, bid, text, mode, trace);
+      const out = await this.converse(s, userId, userName, bid, text, mode, trace, onSay);
       return { ...out, carry: this.carryOf(s), trace };
     } finally {
       trace.totalMs = Date.now() - started;
@@ -6360,7 +6634,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       console.info(`[turn] ${mode} ${trace.totalMs}ms ${trace.path} model=${trace.model.map((m) => m.ms).join("+") || "-"} tools=${tools}`);
     }
   }
-  async converse(s, userId, userName, bid, text, mode, trace) {
+  async converse(s, userId, userName, bid, text, mode, trace, onSay) {
     let msg = String(text ?? "").trim().slice(0, 4e3);
     if (!msg) throw new PlatformError(400, "Type a message first.");
     this.s.learning.checkIn(bid, userId, this.s.platform.getBusiness(bid).timezone);
@@ -6393,7 +6667,13 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       const system = this.system(b, userId, userName, mode);
       const tools = this.tools(bid);
       const voice = mode === "voice";
-      const finish = (reply) => {
+      let speech = onSay ? new SentenceStream((t) => onSay(t, "say")) : null;
+      let saidAnything = false;
+      const finish = (reply, streamed = false) => {
+        if (onSay) {
+          if (streamed && speech) speech.flush();
+          else for (const line of speakSentences(reply)) onSay(line, "say");
+        }
         s.turns = [...s.turns, { user: msg, assistant: reply }].slice(-6);
         s.prevReply = reply;
         if (!voice) this.s.memory.observe(bid, userId, userName, b.name, s.turns);
@@ -6433,23 +6713,31 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       for (let round = 0; round < MAX_ROUNDS; round++) {
         trace.path = "model";
         const m0 = Date.now();
+        speech = onSay ? new SentenceStream((t) => {
+          saidAnything = true;
+          onSay(t, "say");
+        }) : null;
         const res = await this.s.ai.create(bid, "assistant", {
           system,
           messages: recent(s.messages),
           tools,
           maxTokens: voice ? 1500 : 6e3,
-          effort: voice ? "low" : "medium"
+          effort: voice ? "low" : "medium",
+          ...speech ? { onText: (d) => speech.push(d) } : {}
         });
         trace.model.push({ ms: Date.now() - m0, tools: res.content.filter((c) => c.type === "tool_use").length, inTokens: res.usage?.input_tokens ?? 0, outTokens: res.usage?.output_tokens ?? 0 });
         s.messages.push({ role: "assistant", content: res.content });
         const uses = res.content.filter((c) => c.type === "tool_use");
-        if (res.stop_reason !== "tool_use" || !uses.length) return finish(textOf(res.content) || "Done.");
-        const results = [];
-        for (const u of uses) {
+        if (res.stop_reason !== "tool_use" || !uses.length) {
+          const reply = textOf(res.content);
+          return finish(reply || "Done.", !!reply && !!speech);
+        }
+        speech?.flush();
+        used.push(...uses.map((u) => u.name));
+        const results = await Promise.all(uses.map(async (u) => {
           let out;
           let isError = false;
           try {
-            used.push(u.name);
             out = await runTimed(u.name, u.input);
           } catch (err) {
             isError = true;
@@ -6457,8 +6745,8 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
             out = { ok: false, error: known2 ? err.message : "That didn't work because of an internal error." };
             if (!known2) console.error("[assistant] tool error:", err);
           }
-          results.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out), is_error: isError });
-        }
+          return { type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out), is_error: isError };
+        }));
         s.messages.push({ role: "user", content: results });
         const parsed = uses.map((u, i) => ({ name: u.name, out: JSON.parse(String(results[i].content)) })).sort((x, y) => Number(!!x.out.needs_confirmation) - Number(!!y.out.needs_confirmation));
         const asks = parsed.some((p) => p.out.needs_confirmation);
@@ -6467,6 +6755,12 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         if (quick) {
           s.messages.push({ role: "assistant", content: quick });
           return finish(quick);
+        }
+        if (onSay && !saidAnything) {
+          const line = fillerFor(uses.map((u) => u.name), s.lastFiller ?? null);
+          s.lastFiller = line;
+          saidAnything = true;
+          onSay(line, "filler");
         }
       }
       return { sessionId: s.id, reply: "I did several steps but ran out of room to finish. Here's what's done so far \u2014 ask me to continue.", actions, tools: used };
@@ -9132,6 +9426,33 @@ The link works once. If you didn't ask for this, ignore this email; your passwor
     console.info(`[voice-turn] total=${f(t.totalMs)} silence=${f(t.endpointMs)} server=${f(t.serverMs)} (model=${f(t.modelMs)} tools=${f(t.toolMs)}) net=${f(t.networkMs)} firstByte=${f(t.firstByteMs)} play=${f(t.playMs)} voice=${t.voice} path=${t.path ?? "-"} ${t.tools.join(",")}`);
     return { ok: true };
   });
+  app.post("/api/b/:bid/assistant/stream", async (req, reply) => {
+    aiLimit(req, "assistant");
+    const c = ctx(req);
+    const body = parse(z2.object({ sessionId: z2.string().max(80).nullish(), text: z2.string().min(1).max(4e3), mode: z2.enum(["text", "voice"]).optional(), carry: z2.string().max(12e4).nullish(), personal: z2.unknown().optional() }), req.body);
+    assistant.adopt(c.business.id, c.user.id, personalFrom(body.personal));
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Accel-Buffering": "no" });
+    const send = (o) => {
+      raw.write(`${JSON.stringify(o)}
+`);
+    };
+    try {
+      const { trace, ...out } = await assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "voice", body.carry ?? null, (text, kind) => send({ type: kind, text }));
+      send({ type: "done", ...out, timing: timingOf(trace), personal: assistant.personalOf(c.business.id, c.user.id) });
+    } catch (err) {
+      const e = err;
+      const known2 = typeof e.status === "number" && e.status < 600;
+      if (!known2) console.error("[assistant] stream failed:", err);
+      send({ type: "error", status: known2 ? e.status : 500, message: known2 ? e.message : "Something went wrong on our side. Please try again." });
+    }
+    try {
+      await req.saveCloud?.();
+    } finally {
+      raw.end();
+    }
+  });
   app.post("/api/b/:bid/amicable/undo", async (req) => {
     const c = ctx(req);
     const body = parse(z2.object({ kind: z2.enum(["task", "menu", "appointment", "memory", "expense"]), id: z2.string().min(1).max(80), available: z2.boolean().optional() }), req.body);
@@ -10023,7 +10344,11 @@ async function buildApp(deps) {
     if (req.url.startsWith("/api/")) await loadUser(req);
   });
   app.addHook("preHandler", async (req) => {
-    if (deps.cloud) await deps.cloud.beforeHandler(req);
+    if (deps.cloud) {
+      const cloud = deps.cloud;
+      req.saveCloud = () => cloud.afterChange(req, { statusCode: 200, getHeader: () => void 0 }, null);
+      await cloud.beforeHandler(req);
+    }
     if (req.routeOptions.url?.startsWith("/api/b/:bid") && !req.routeOptions.url.startsWith("/api/b/:bid/hooks/")) {
       await loadBusiness(req);
       const bid = req.params.bid;

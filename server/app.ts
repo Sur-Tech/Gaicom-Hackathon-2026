@@ -105,7 +105,12 @@ export async function buildApp(deps: AppDeps): Promise<BuiltApp> {
     if (req.url.startsWith("/api/")) await loadUser(req);
   });
   app.addHook("preHandler", async (req) => {
-    if (deps.cloud) await deps.cloud.beforeHandler(req);
+    if (deps.cloud) {
+      const cloud = deps.cloud;
+      // A streamed reply skips onSend, so the route saves to cloud storage itself with this.
+      (req as typeof req & { saveCloud?: () => Promise<void> }).saveCloud = () => cloud.afterChange(req, { statusCode: 200, getHeader: () => undefined } as never, null);
+      await cloud.beforeHandler(req);
+    }
     // Provider webhooks (Twilio) aren't signed-in people: they prove themselves with a signature.
     if (req.routeOptions.url?.startsWith("/api/b/:bid") && !req.routeOptions.url.startsWith("/api/b/:bid/hooks/")) {
       await loadBusiness(req);

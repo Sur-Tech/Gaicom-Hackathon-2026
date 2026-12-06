@@ -356,6 +356,37 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
     return { ok: true };
   });
 
+  // The same, streamed: one JSON line per event, so speech starts on the first sentence.
+  //   {"type":"say","text":"..."}     a sentence to speak, as soon as it's written
+  //   {"type":"filler","text":"..."}  a quick line while a slower answer is on its way
+  //   {"type":"done", ...}            the whole reply, actions, carry, timing (same as /assistant)
+  //   {"type":"error","status":502,"message":"..."}
+  app.post("/api/b/:bid/assistant/stream", async (req, reply) => {
+    aiLimit(req, "assistant");
+    const c = ctx(req);
+    const body = parse(z.object({ sessionId: z.string().max(80).nullish(), text: z.string().min(1).max(4000), mode: z.enum(["text", "voice"]).optional(), carry: z.string().max(120_000).nullish(), personal: z.unknown().optional() }), req.body);
+    assistant.adopt(c.business.id, c.user.id, personalFrom(body.personal));
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Accel-Buffering": "no" });
+    const send = (o: Record<string, unknown>) => { raw.write(`${JSON.stringify(o)}
+`); };
+    try {
+      const { trace, ...out } = await assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "voice", body.carry ?? null, (text, kind) => send({ type: kind, text }));
+      send({ type: "done", ...out, timing: timingOf(trace), personal: assistant.personalOf(c.business.id, c.user.id) });
+    } catch (err) {
+      const e = err as Error & { status?: number };
+      const known = typeof e.status === "number" && e.status < 600;
+      if (!known) console.error("[assistant] stream failed:", err);
+      send({ type: "error", status: known ? e.status : 500, message: known ? e.message : "Something went wrong on our side. Please try again." });
+    }
+    try {
+      await (req as typeof req & { saveCloud?: () => Promise<void> }).saveCloud?.();
+    } finally {
+      raw.end();
+    }
+  });
+
   // Undo something Amicable just did (task, booking, menu toggle, expense, memory note).
   app.post("/api/b/:bid/amicable/undo", async (req) => {
     const c = ctx(req);

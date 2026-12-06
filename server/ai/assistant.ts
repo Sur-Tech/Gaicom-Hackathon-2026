@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import type { Services } from "../services";
 import { AIUnavailableError, textOf, type ContentBlock, type MessageParam, type ToolDef, type ToolResultBlockParam, type ToolUseBlock } from "./client";
 import { businessContext, generateDocument, writeMarketing, DOC_TYPES, MARKETING_FORMATS, type DocType } from "./writers";
+import { SentenceStream, speakSentences, fillerFor } from "./speech";
 import { PlatformError } from "../platform";
 import { ServiceError } from "../restaurant/orders";
 import { TOOLS, TOOL_BY_ID, toolsForCategories } from "../../shared/platform";
@@ -53,7 +54,12 @@ interface AssistantSession {
   offer: { id: string; prompt: string } | null;
   busy: boolean;
   lastActivity: number;
+  /** The last filler line said ("One sec."), so it doesn't repeat. */
+  lastFiller?: string | null;
 }
+
+/** Streaming: each sentence to speak, as soon as it's ready. "filler" = a quick line while a slower answer comes. */
+export type OnSay = (text: string, kind: "say" | "filler") => void;
 
 export interface AssistantAction {
   kind: "task" | "customer" | "document" | "invoice" | "appointment" | "memory" | "navigate" | "order" | "menu" | "email" | "call" | "contact" | "business";
@@ -663,13 +669,13 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
   }
 
   /** `carry` is the snapshot from the previous reply, so any server instance can continue the conversation. */
-  async chat(userId: string, userName: string, bid: string, sessionId: string | null, text: string, mode: ChatMode = "text", carry: string | null = null): Promise<{ sessionId: string; reply: string; actions: AssistantAction[]; tools: string[]; carry: string; trace: TurnTrace }> {
+  async chat(userId: string, userName: string, bid: string, sessionId: string | null, text: string, mode: ChatMode = "text", carry: string | null = null, onSay?: OnSay): Promise<{ sessionId: string; reply: string; actions: AssistantAction[]; tools: string[]; carry: string; trace: TurnTrace }> {
     if (!this.s.ai.available) throw new AIUnavailableError();
     const s = this.session(sessionId, userId, bid, carry);
     const started = Date.now();
     const trace: TurnTrace = { mode, path: "shortcut", totalMs: 0, model: [], tools: [] };
     try {
-      const out = await this.converse(s, userId, userName, bid, text, mode, trace);
+      const out = await this.converse(s, userId, userName, bid, text, mode, trace, onSay);
       return { ...out, carry: this.carryOf(s), trace };
     } finally {
       trace.totalMs = Date.now() - started;
@@ -679,7 +685,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     }
   }
 
-  private async converse(s: AssistantSession, userId: string, userName: string, bid: string, text: string, mode: ChatMode, trace: TurnTrace): Promise<{ sessionId: string; reply: string; actions: AssistantAction[]; tools: string[] }> {
+  private async converse(s: AssistantSession, userId: string, userName: string, bid: string, text: string, mode: ChatMode, trace: TurnTrace, onSay?: OnSay): Promise<{ sessionId: string; reply: string; actions: AssistantAction[]; tools: string[] }> {
     let msg = String(text ?? "").trim().slice(0, 4000);
     if (!msg) throw new PlatformError(400, "Type a message first.");
     this.s.learning.checkIn(bid, userId, this.s.platform.getBusiness(bid).timezone);
@@ -715,7 +721,14 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       const system = this.system(b, userId, userName, mode);
       const tools = this.tools(bid);
       const voice = mode === "voice";
-      const finish = (reply: string) => {
+      // Streaming: sentences of the round being written go out as they complete.
+      let speech = onSay ? new SentenceStream((t) => onSay(t, "say")) : null;
+      let saidAnything = false;
+      const finish = (reply: string, streamed = false) => {
+        if (onSay) {
+          if (streamed && speech) speech.flush();
+          else for (const line of speakSentences(reply)) onSay(line, "say");
+        }
         s.turns = [...s.turns, { user: msg, assistant: reply }].slice(-6);
         s.prevReply = reply;
         // Background learning costs model tokens; spoken sessions skip it to stay within rate limits.
@@ -759,19 +772,26 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       for (let round = 0; round < MAX_ROUNDS; round++) {
         trace.path = "model";
         const m0 = Date.now();
+        speech = onSay ? new SentenceStream((t) => { saidAnything = true; onSay(t, "say"); }) : null;
         const res = await this.s.ai.create(bid, "assistant", {
           system, messages: recent(s.messages), tools, maxTokens: voice ? 1500 : 6000, effort: voice ? "low" : "medium",
+          ...(speech ? { onText: (d: string) => speech!.push(d) } : {}),
         });
         trace.model.push({ ms: Date.now() - m0, tools: res.content.filter((c) => c.type === "tool_use").length, inTokens: res.usage?.input_tokens ?? 0, outTokens: res.usage?.output_tokens ?? 0 });
         s.messages.push({ role: "assistant", content: res.content as ContentBlock[] });
         const uses = res.content.filter((c): c is ToolUseBlock => c.type === "tool_use");
-        if (res.stop_reason !== "tool_use" || !uses.length) return finish(textOf(res.content as ContentBlock[]) || "Done.");
-        const results: ToolResultBlockParam[] = [];
-        for (const u of uses) {
+        if (res.stop_reason !== "tool_use" || !uses.length) {
+          const reply = textOf(res.content as ContentBlock[]);
+          return finish(reply || "Done.", !!reply && !!speech);
+        }
+        // Anything said before the tool calls ("Let me check the kitchen.") has been spoken already.
+        speech?.flush();
+        // Tools asked for together don't depend on each other: run them at the same time.
+        used.push(...uses.map((u) => u.name));
+        const results: ToolResultBlockParam[] = await Promise.all(uses.map(async (u): Promise<ToolResultBlockParam> => {
           let out: unknown;
           let isError = false;
           try {
-            used.push(u.name);
             out = await runTimed(u.name, u.input);
           } catch (err) {
             isError = true;
@@ -779,8 +799,8 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
             out = { ok: false, error: known ? (err as Error).message : "That didn't work because of an internal error." };
             if (!known) console.error("[assistant] tool error:", err);
           }
-          results.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out), is_error: isError });
-        }
+          return { type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out), is_error: isError };
+        }));
         s.messages.push({ role: "user", content: results });
         // Voice fast path: a simple action needs no second model call to say what happened.
         // Drafts that need a yes (emails, calls) always get the same reply: the draft on screen, a one-line question.
@@ -793,6 +813,13 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         if (quick) {
           s.messages.push({ role: "assistant", content: quick });
           return finish(quick);
+        }
+        // Another model call is coming: say something short so there's no dead air.
+        if (onSay && !saidAnything) {
+          const line = fillerFor(uses.map((u) => u.name), s.lastFiller ?? null);
+          s.lastFiller = line;
+          saidAnything = true;
+          onSay(line, "filler");
         }
       }
       return { sessionId: s.id, reply: "I did several steps but ran out of room to finish. Here's what's done so far — ask me to continue.", actions, tools: used };

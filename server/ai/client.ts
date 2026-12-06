@@ -31,6 +31,8 @@ export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "refusal";
 
 export interface ModelRequest {
   max_tokens: number;
+  /** "fast": a quick model with minimal thinking (simple voice turns); "smart" (default): the main model. */
+  speed?: "fast" | "smart";
   system: string;
   messages: MessageParam[];
   tools?: ToolDef[];
@@ -42,9 +44,13 @@ export interface ModelResponse {
   stop_reason: StopReason;
   usage?: { input_tokens: number; output_tokens: number };
 }
+/** Called with each piece of reply text as it's generated. */
+export type OnText = (delta: string) => void;
 /** Anything that can answer a model request: the Groq client in production, a scripted fake in tests. */
 export interface ModelClient {
   create(req: ModelRequest): Promise<ModelResponse>;
+  /** Same answer, with the reply text handed over piece by piece while it's generated. */
+  stream?(req: ModelRequest, onText: OnText): Promise<ModelResponse>;
 }
 
 // ---------- errors ----------
@@ -164,6 +170,8 @@ const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat
 export const DEFAULT_GEMINI_MODEL = "gemini-3.6-flash";
 /** Retry model when the main one fails (and the one that reads images if the main can't). */
 export const DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.5-flash";
+/** The quick model for simple voice turns (measured fastest with tools; see docs/eval-*.md). */
+export const DEFAULT_GEMINI_FAST_MODEL = process.env.GEMINI_FAST_MODEL?.trim() || "gemini-3.5-flash-lite";
 
 /**
  * Gemini accepts a subset of JSON Schema for tools: no type arrays (["string","null"]),
@@ -192,7 +200,7 @@ const GEMINI: ProviderConfig = {
   name: "Gemini",
   url: GEMINI_URL,
   // Gemini counts its hidden thinking against max_tokens, so leave room for it.
-  extra: (_model, req) => ({ max_tokens: req.max_tokens + 3000, reasoning_effort: req.effort ?? "low" }),
+  extra: (_model, req) => ({ max_tokens: req.max_tokens + 3000, reasoning_effort: req.speed === "fast" ? "minimal" : req.effort ?? "low" }),
   keepExtra: true,
   schema: geminiSchema,
 };
@@ -201,10 +209,10 @@ export class GroqClient implements ModelClient {
   protected provider: ProviderConfig = GROQ;
 
   constructor(
-    private apiKey: string,
+    protected apiKey: string,
     readonly model = DEFAULT_GROQ_MODEL,
     readonly visionModel = DEFAULT_GROQ_VISION_MODEL,
-    private timeoutMs = 25_000,
+    protected timeoutMs = 25_000,
   ) {}
 
   get name(): string {
@@ -226,6 +234,30 @@ export class GroqClient implements ModelClient {
       console.warn(`[ai] ${first} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); retrying on ${second}`);
       return await this.call(second, req);
     }
+  }
+
+  async stream(req: ModelRequest, onText: OnText): Promise<ModelResponse> {
+    const first = req.speed === "fast" ? this.fastModel() : this.model;
+    let said = false;
+    const tell: OnText = (d) => { said = true; onText(d); };
+    try {
+      return await streamCall(this.streamConfig(), first, req, tell);
+    } catch (err) {
+      const retryable = !said && (!(err instanceof GroqHTTPError) || err.code === "tool_use_failed" || err.status === 429 || err.status >= 500);
+      if (!retryable) throw err;
+      const second = first === this.model ? this.visionModel : this.model;
+      console.warn(`[ai] ${first} stream failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); retrying on ${second}`);
+      return await streamCall(this.streamConfig(), second, req, onText);
+    }
+  }
+
+  /** The quickest model for simple voice turns. */
+  protected fastModel(): string {
+    return this.model;
+  }
+
+  protected streamConfig() {
+    return { provider: this.provider, apiKey: this.apiKey, timeoutMs: this.timeoutMs };
   }
 
   protected async call(model: string, req: ModelRequest): Promise<ModelResponse> {
@@ -282,13 +314,102 @@ export class GroqClient implements ModelClient {
   }
 }
 
+/** One streamed call: text deltas go to onText as they arrive; tool calls are stitched together. */
+async function streamCall(
+  client: { provider: ProviderConfig; apiKey: string; timeoutMs: number },
+  model: string, req: ModelRequest, onText: OnText,
+): Promise<ModelResponse> {
+  const schemas = new Map((req.tools ?? []).map((t) => [t.name, t.input_schema]));
+  const fixSchema = client.provider.schema ?? ((x: Record<string, unknown>) => x);
+  const body: Record<string, unknown> = {
+    model, stream: true, stream_options: { include_usage: true },
+    messages: toOpenAIMessages(req.system, req.messages, client.provider.keepExtra === true),
+    ...client.provider.extra(model, req),
+  };
+  if (req.tools?.length) {
+    body.tools = req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: fixSchema(t.input_schema) } }));
+    body.tool_choice = req.tool_choice?.type === "tool" ? { type: "function", function: { name: req.tool_choice.name } } : "auto";
+  }
+  const res = await fetch(client.provider.url, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${client.apiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(client.timeoutMs),
+  });
+  if (!res.ok || !res.body) {
+    const raw = (await res.json().catch(() => null)) as OAIResponse | OAIResponse[] | null;
+    const json = Array.isArray(raw) ? raw[0] ?? null : raw;
+    throw new GroqHTTPError(res.status, json?.error?.code ? String(json.error.code) : null, `${client.provider.name} HTTP ${res.status}: ${json?.error?.message ?? "no body"}`);
+  }
+  let text = "";
+  let finish = "";
+  let usage: { prompt_tokens?: number; completion_tokens?: number } | undefined;
+  const calls = new Map<number, { id: string; name: string; args: string; extra?: Record<string, unknown> }>();
+  const decoder = new TextDecoder();
+  let buf = "";
+  const handle = (line: string) => {
+    if (!line.startsWith("data:")) return;
+    const data = line.slice(5).trim();
+    if (!data || data === "[DONE]") return;
+    let chunk: { choices?: { delta?: { content?: string | null; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string }; extra_content?: Record<string, unknown> }[] }; finish_reason?: string | null }[]; usage?: typeof usage; error?: { message?: string } };
+    try { chunk = JSON.parse(data); } catch { return; }
+    if (chunk.error) throw new GroqHTTPError(502, null, `${client.provider.name} stream error: ${chunk.error.message ?? "unknown"}`);
+    if (chunk.usage) usage = chunk.usage;
+    const choice = chunk.choices?.[0];
+    if (!choice) return;
+    if (choice.finish_reason) finish = choice.finish_reason;
+    const d = choice.delta;
+    if (d?.content) { text += d.content; onText(d.content); }
+    for (const [i, tc] of (d?.tool_calls ?? []).entries()) {
+      const idx = tc.index ?? i;
+      const cur = calls.get(idx) ?? { id: "", name: "", args: "" };
+      if (tc.id) cur.id = tc.id;
+      if (tc.function?.name) cur.name += tc.function.name;
+      if (tc.function?.arguments) cur.args += tc.function.arguments;
+      if (tc.extra_content) cur.extra = { ...cur.extra, ...tc.extra_content };
+      calls.set(idx, cur);
+    }
+  };
+  const reader = res.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let nl: number;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      handle(buf.slice(0, nl).trim());
+      buf = buf.slice(nl + 1);
+    }
+  }
+  handle(buf.trim());
+  const content: ContentBlock[] = [];
+  if (text.trim()) content.push({ type: "text", text: text.trim() });
+  for (const [i, c] of [...calls.entries()].sort((a, b) => a[0] - b[0])) {
+    let input: unknown;
+    try {
+      input = c.args ? JSON.parse(c.args) : {};
+    } catch {
+      throw new GroqHTTPError(502, "tool_use_failed", `unparseable arguments for ${c.name}`);
+    }
+    content.push({ type: "tool_use", id: c.id || `call_${Date.now().toString(36)}_${i}`, name: c.name, input: completeInput(input, schemas.get(c.name)), ...(c.extra ? { extra: c.extra } : {}) });
+  }
+  if (req.tool_choice?.type === "tool" && !content.some((b) => b.type === "tool_use")) {
+    throw new GroqHTTPError(502, "tool_use_failed", `model did not call ${req.tool_choice.name}`);
+  }
+  return {
+    content,
+    stop_reason: content.some((b) => b.type === "tool_use") ? "tool_use" : finish === "length" ? "max_tokens" : finish === "content_filter" ? "refusal" : "end_turn",
+    usage: { input_tokens: usage?.prompt_tokens ?? 0, output_tokens: usage?.completion_tokens ?? 0 },
+  };
+}
+
 export class GeminiClient extends GroqClient {
   protected override provider: ProviderConfig = GEMINI;
 
   /** Models that hit their quota, and until when to skip them. */
   private coolUntil = new Map<string, number>();
 
-  constructor(apiKey: string, model = DEFAULT_GEMINI_MODEL, fallbackModel = DEFAULT_GEMINI_FALLBACK_MODEL, timeoutMs = 25_000, private extraModels: string[] = GEMINI_SPARE_MODELS) {
+  constructor(apiKey: string, model = DEFAULT_GEMINI_MODEL, fallbackModel = DEFAULT_GEMINI_FALLBACK_MODEL, timeoutMs = 25_000, private extraModels: string[] = GEMINI_SPARE_MODELS, private fast = DEFAULT_GEMINI_FAST_MODEL) {
     super(apiKey, model, fallbackModel, timeoutMs);
   }
 
@@ -296,9 +417,47 @@ export class GeminiClient extends GroqClient {
    * Gemini's free tier allows only a few requests a minute, counted per model. On a rate limit
    * (or outage) try the next model, and skip models that are cooling down.
    */
+  override fastModel(): string {
+    return this.fast;
+  }
+
+  override async stream(req: ModelRequest, onText: OnText): Promise<ModelResponse> {
+    let said = false;
+    const tell: OnText = (d) => { said = true; onText(d); };
+    let last: unknown;
+    for (const m of this.order(req)) {
+      try {
+        return await streamCall(this.streamConfig(), m, req, tell);
+      } catch (err) {
+        last = err;
+        if (!this.failed(m, err) || said) throw err;
+        console.warn(`[ai] ${m} stream failed (${err instanceof Error ? err.message.slice(0, 120) : String(err)}); trying the next Gemini model`);
+      }
+    }
+    throw last;
+  }
+
+  /** Models to try, in order: the fast one first for fast turns; skipping ones cooling down. */
+  private order(req: ModelRequest): string[] {
+    const now = Date.now();
+    const models = [...new Set([...(req.speed === "fast" ? [this.fast] : []), this.model, this.visionModel, ...this.extraModels])];
+    const ready = models.filter((m) => (this.coolUntil.get(m) ?? 0) <= now);
+    return (ready.length ? ready : models).slice(0, 3);
+  }
+
+  /** Note a failure (rate limits cool the model down); true if the next model should be tried. */
+  private failed(m: string, err: unknown): boolean {
+    const status = err instanceof GroqHTTPError ? err.status : 0;
+    if (status === 429) {
+      const wait = Number(/retry in ([\d.]+)s/i.exec(err instanceof Error ? err.message : "")?.[1]) || 3600;
+      this.coolUntil.set(m, Date.now() + wait * 1000);
+    }
+    return !(err instanceof GroqHTTPError) || (err as GroqHTTPError).code === "tool_use_failed" || status === 429 || status >= 500;
+  }
+
   override async create(req: ModelRequest): Promise<ModelResponse> {
     const now = Date.now();
-    const models = [...new Set([this.model, this.visionModel, ...this.extraModels])];
+    const models = [...new Set([...(req.speed === "fast" ? [this.fast] : []), this.model, this.visionModel, ...this.extraModels])];
     const ready = models.filter((m) => (this.coolUntil.get(m) ?? 0) <= now);
     const order = (ready.length ? ready : models).slice(0, 3);
     let last: unknown;
@@ -337,6 +496,19 @@ export class FallbackClient implements ModelClient {
       // The other provider can't take this one's tool-call history (Gemini wants its own thought
       // signatures, Groq its own call format), so earlier tool steps go over as plain text.
       return await this.backup.create({ ...req, messages: toolsAsText(req.messages) });
+    }
+  }
+
+  async stream(req: ModelRequest, onText: OnText): Promise<ModelResponse> {
+    let said = false;
+    const tell: OnText = (d) => { said = true; onText(d); };
+    try {
+      return this.primary.stream ? await this.primary.stream(req, tell) : await this.primary.create(req).then((r) => { const t = textOf(r.content); if (t) tell(t); return r; });
+    } catch (err) {
+      if (said) throw err;
+      console.warn(`[ai] ${this.primary.name ?? "main AI"} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); using ${this.backup.name ?? "the backup"}`);
+      const backupReq = { ...req, messages: toolsAsText(req.messages) };
+      return this.backup.stream ? await this.backup.stream(backupReq, onText) : await this.backup.create(backupReq).then((r) => { const t = textOf(r.content); if (t) onText(t); return r; });
     }
   }
 }
@@ -425,20 +597,27 @@ export class AI {
       toolChoice?: { type: "auto" } | { type: "tool"; name: string };
       maxTokens?: number;
       effort?: "low" | "medium" | "high";
+      speed?: "fast" | "smart";
+      /** Stream: called with each piece of reply text as it's generated. */
+      onText?: OnText;
     },
   ): Promise<ModelResponse> {
     if (!this.client) throw new AIUnavailableError();
     const started = Date.now();
     let response: ModelResponse;
     try {
-      response = await this.client.create({
+      const req: ModelRequest = {
         max_tokens: params.maxTokens ?? 4000,
         system: params.system,
         messages: params.messages,
         ...(params.tools ? { tools: params.tools } : {}),
         ...(params.toolChoice ? { tool_choice: params.toolChoice } : {}),
         effort: params.effort ?? "low",
-      });
+        ...(params.speed ? { speed: params.speed } : {}),
+      };
+      const onText = params.onText;
+      response = onText && this.client.stream ? await this.client.stream(req, onText) : await this.client.create(req);
+      if (onText && !this.client.stream) { const t = textOf(response.content); if (t) onText(t); }
     } catch (err) {
       console.error(`[ai] ${feature} failed after ${Date.now() - started} ms:`, err instanceof Error ? err.message : err);
       throw new AIRequestError();
