@@ -646,14 +646,14 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
   }
 
   /** `carry` is the snapshot from the previous reply, so any server instance can continue the conversation. */
-  async chat(userId: string, userName: string, bid: string, sessionId: string | null, text: string, mode: ChatMode = "text", carry: string | null = null): Promise<{ sessionId: string; reply: string; actions: AssistantAction[]; carry: string }> {
+  async chat(userId: string, userName: string, bid: string, sessionId: string | null, text: string, mode: ChatMode = "text", carry: string | null = null): Promise<{ sessionId: string; reply: string; actions: AssistantAction[]; tools: string[]; carry: string }> {
     if (!this.s.ai.available) throw new AIUnavailableError();
     const s = this.session(sessionId, userId, bid, carry);
     const out = await this.converse(s, userId, userName, bid, text, mode);
     return { ...out, carry: this.carryOf(s) };
   }
 
-  private async converse(s: AssistantSession, userId: string, userName: string, bid: string, text: string, mode: ChatMode): Promise<{ sessionId: string; reply: string; actions: AssistantAction[] }> {
+  private async converse(s: AssistantSession, userId: string, userName: string, bid: string, text: string, mode: ChatMode): Promise<{ sessionId: string; reply: string; actions: AssistantAction[]; tools: string[] }> {
     let msg = String(text ?? "").trim().slice(0, 4000);
     if (!msg) throw new PlatformError(400, "Type a message first.");
     this.s.learning.checkIn(bid, userId, this.s.platform.getBusiness(bid).timezone);
@@ -669,7 +669,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         const reply = "No problem, I'll leave it.";
         s.messages.push({ role: "user", content: msg }, { role: "assistant", content: reply });
         s.prevReply = reply;
-        return { sessionId: s.id, reply, actions: [] };
+        return { sessionId: s.id, reply, actions: [], tools: [] };
       }
     }
     if (s.busy) throw new PlatformError(409, "Still working on your last message.");
@@ -677,6 +677,8 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     s.lastActivity = this.s.clock();
     const snapshot = s.messages.length;
     const actions: AssistantAction[] = [];
+    /** The tools that ran for this message, in order. */
+    const used: string[] = [];
     const b = this.s.platform.getBusiness(bid);
     s.turn++;
     s.lastUserText = msg;
@@ -692,7 +694,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         s.prevReply = reply;
         // Background learning costs model tokens; spoken sessions skip it to stay within rate limits.
         if (!voice) this.s.memory.observe(bid, userId, userName, b.name, s.turns);
-        return { sessionId: s.id, reply, actions };
+        return { sessionId: s.id, reply, actions, tools: used };
       };
       // Shortcuts: "yes" to a pending action, "show me the kitchen", "mark order 12 ready" run
       // directly, without a model call: instant, and they don't use up the AI rate limit.
@@ -700,6 +702,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       if (direct) {
         let out: Record<string, unknown> | null = null;
         try {
+          used.push(direct.name);
           out = (await this.run(b, s, userName, direct.name, direct.input, actions)) as Record<string, unknown>;
         } catch (err) {
           if (!(err instanceof PlatformError || err instanceof ServiceError)) throw err;
@@ -722,6 +725,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           let out: unknown;
           let isError = false;
           try {
+            used.push(u.name);
             out = await this.run(b, s, userName, u.name, u.input, actions);
           } catch (err) {
             isError = true;
@@ -745,7 +749,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           return finish(quick);
         }
       }
-      return { sessionId: s.id, reply: "I did several steps but ran out of room to finish. Here's what's done so far — ask me to continue.", actions };
+      return { sessionId: s.id, reply: "I did several steps but ran out of room to finish. Here's what's done so far — ask me to continue.", actions, tools: used };
     } catch (err) {
       if (!actions.length) s.messages.length = snapshot;
       throw err;

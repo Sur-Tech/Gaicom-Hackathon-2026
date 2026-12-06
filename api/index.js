@@ -6330,7 +6330,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         const reply = "No problem, I'll leave it.";
         s.messages.push({ role: "user", content: msg }, { role: "assistant", content: reply });
         s.prevReply = reply;
-        return { sessionId: s.id, reply, actions: [] };
+        return { sessionId: s.id, reply, actions: [], tools: [] };
       }
     }
     if (s.busy) throw new PlatformError(409, "Still working on your last message.");
@@ -6338,6 +6338,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     s.lastActivity = this.s.clock();
     const snapshot = s.messages.length;
     const actions = [];
+    const used = [];
     const b = this.s.platform.getBusiness(bid);
     s.turn++;
     s.lastUserText = msg;
@@ -6351,12 +6352,13 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         s.turns = [...s.turns, { user: msg, assistant: reply }].slice(-6);
         s.prevReply = reply;
         if (!voice) this.s.memory.observe(bid, userId, userName, b.name, s.turns);
-        return { sessionId: s.id, reply, actions };
+        return { sessionId: s.id, reply, actions, tools: used };
       };
       const direct = this.shortcut(bid, s, msg);
       if (direct) {
         let out = null;
         try {
+          used.push(direct.name);
           out = await this.run(b, s, userName, direct.name, direct.input, actions);
         } catch (err) {
           if (!(err instanceof PlatformError || err instanceof ServiceError)) throw err;
@@ -6383,6 +6385,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           let out;
           let isError = false;
           try {
+            used.push(u.name);
             out = await this.run(b, s, userName, u.name, u.input, actions);
           } catch (err) {
             isError = true;
@@ -6402,7 +6405,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           return finish(quick);
         }
       }
-      return { sessionId: s.id, reply: "I did several steps but ran out of room to finish. Here's what's done so far \u2014 ask me to continue.", actions };
+      return { sessionId: s.id, reply: "I did several steps but ran out of room to finish. Here's what's done so far \u2014 ask me to continue.", actions, tools: used };
     } catch (err) {
       if (!actions.length) s.messages.length = snapshot;
       throw err;
