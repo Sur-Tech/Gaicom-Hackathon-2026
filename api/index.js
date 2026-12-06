@@ -499,11 +499,39 @@ var AIUnavailableError = class extends Error {
   }
 };
 var AIRequestError = class extends Error {
-  status = 502;
-  constructor(message = "The AI service didn't respond properly. Please try again in a moment.") {
+  constructor(message = "The AI service didn't respond properly. Please try again in a moment.", status = 502) {
     super(message);
+    this.status = status;
+  }
+  status;
+};
+var AIRateLimitError = class extends AIRequestError {
+  constructor() {
+    super("The AI service is rate-limited for a few seconds. Please try again shortly.", 429);
   }
 };
+var AITimeoutError = class extends AIRequestError {
+  constructor() {
+    super("The AI took too long to answer. Please try again.", 504);
+  }
+};
+var AIAbortedError = class extends Error {
+  status = 499;
+  constructor() {
+    super("Cancelled: a newer message replaced this one.");
+  }
+};
+function callBudget(req, fallbackMs, now = Date.now()) {
+  const cap = req.timeoutMs ?? fallbackMs;
+  return req.deadline ? Math.max(0, Math.min(cap, req.deadline - now)) : cap;
+}
+function outOfTime(req, now = Date.now()) {
+  return !!req.signal?.aborted || !!req.deadline && req.deadline - now < 1500;
+}
+function callSignal(req, fallbackMs) {
+  const t = AbortSignal.timeout(Math.max(1, callBudget(req, fallbackMs)));
+  return req.signal ? AbortSignal.any([t, req.signal]) : t;
+}
 var GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 var DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
 var DEFAULT_GROQ_VISION_MODEL = "qwen/qwen3.8-27b";
@@ -615,7 +643,7 @@ var GroqClient = class {
       return await this.call(first, req);
     } catch (err) {
       const retryable = !(err instanceof GroqHTTPError) || err.code === "tool_use_failed" || err.status === 429 || err.status >= 500;
-      if (!retryable) throw err;
+      if (!retryable || outOfTime(req)) throw err;
       const second = hasImage ? first : first === this.model ? this.visionModel : this.model;
       console.warn(`[ai] ${first} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); retrying on ${second}`);
       return await this.call(second, req);
@@ -632,7 +660,7 @@ var GroqClient = class {
       return await streamCall(this.streamConfig(), first, req, tell);
     } catch (err) {
       const retryable = !said && (!(err instanceof GroqHTTPError) || err.code === "tool_use_failed" || err.status === 429 || err.status >= 500);
-      if (!retryable) throw err;
+      if (!retryable || outOfTime(req)) throw err;
       const second = first === this.model ? this.visionModel : this.model;
       console.warn(`[ai] ${first} stream failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); retrying on ${second}`);
       return await streamCall(this.streamConfig(), second, req, onText);
@@ -661,7 +689,7 @@ var GroqClient = class {
       method: "POST",
       headers: { Authorization: `Bearer ${this.apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(this.timeoutMs)
+      signal: callSignal(req, this.timeoutMs)
     });
     const raw = await res.json().catch(() => null);
     const json = Array.isArray(raw) ? raw[0] ?? null : raw;
@@ -710,7 +738,7 @@ async function streamCall(client, model, req, onText) {
     method: "POST",
     headers: { Authorization: `Bearer ${client.apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(client.timeoutMs)
+    signal: callSignal(req, client.timeoutMs)
   });
   if (!res.ok || !res.body) {
     const raw = await res.json().catch(() => null);
@@ -815,7 +843,7 @@ var GeminiClient = class extends GroqClient {
         return await streamCall(this.streamConfig(), m, req, tell);
       } catch (err) {
         last = err;
-        if (!this.failed(m, err) || said) throw err;
+        if (!this.failed(m, err) || said || outOfTime(req)) throw err;
         console.warn(`[ai] ${m} stream failed (${err instanceof Error ? err.message.slice(0, 120) : String(err)}); trying the next Gemini model`);
       }
     }
@@ -854,7 +882,7 @@ var GeminiClient = class extends GroqClient {
           const wait = Number(/retry in ([\d.]+)s/i.exec(err instanceof Error ? err.message : "")?.[1]) || 3600;
           this.coolUntil.set(m, Date.now() + wait * 1e3);
         }
-        if (!retryable) throw err;
+        if (!retryable || outOfTime(req)) throw err;
         console.warn(`[ai] ${m} failed (${err instanceof Error ? err.message.slice(0, 120) : String(err)}); trying the next Gemini model`);
       }
     }
@@ -873,6 +901,7 @@ var FallbackClient = class {
     try {
       return await this.primary.create(req);
     } catch (err) {
+      if (outOfTime(req)) throw err;
       console.warn(`[ai] ${this.primary.name ?? "main AI"} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); using ${this.backup.name ?? "the backup"}`);
       return await this.backup.create({ ...req, messages: toolsAsText(req.messages) });
     }
@@ -890,7 +919,7 @@ var FallbackClient = class {
         return r;
       });
     } catch (err) {
-      if (said) throw err;
+      if (said || outOfTime(req)) throw err;
       console.warn(`[ai] ${this.primary.name ?? "main AI"} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); using ${this.backup.name ?? "the backup"}`);
       const backupReq = { ...req, messages: toolsAsText(req.messages) };
       return this.backup.stream ? await this.backup.stream(backupReq, onText) : await this.backup.create(backupReq).then((r) => {
@@ -971,7 +1000,10 @@ var AI = class {
         ...params.tools ? { tools: params.tools } : {},
         ...params.toolChoice ? { tool_choice: params.toolChoice } : {},
         effort: params.effort ?? "low",
-        ...params.speed ? { speed: params.speed } : {}
+        ...params.speed ? { speed: params.speed } : {},
+        ...params.timeoutMs ? { timeoutMs: params.timeoutMs } : {},
+        ...params.deadline ? { deadline: params.deadline } : {},
+        ...params.signal ? { signal: params.signal } : {}
       };
       const onText = params.onText;
       response = onText && this.client.stream ? await this.client.stream(req, onText) : await this.client.create(req);
@@ -980,7 +1012,10 @@ var AI = class {
         if (t) onText(t);
       }
     } catch (err) {
+      if (params.signal?.aborted) throw new AIAbortedError();
       console.error(`[ai] ${feature} failed after ${Date.now() - started} ms:`, err instanceof Error ? err.message : err);
+      if (err instanceof GroqHTTPError && err.status === 429) throw new AIRateLimitError();
+      if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) throw new AITimeoutError();
       throw new AIRequestError();
     }
     console.info(`[ai] ${feature}: ${response.stop_reason} in ${Date.now() - started} ms`);
@@ -6098,12 +6133,23 @@ function simulateWeek(live, bid, days = 7) {
 var formatDay = (date) => (/* @__PURE__ */ new Date(`${date}T12:00:00Z`)).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "short", day: "numeric" });
 var listWords = (xs) => xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : xs[0] ?? "";
 var MAX_ROUNDS = 8;
+var VOICE_BUDGET_MS = 3e4;
+var VOICE_CALL_MS = 12e3;
+var SUPERSEDE_WAIT_MS = 4e3;
+function outsideHours(hours, date, time, durationMin) {
+  const day = hours[WEEKDAYS[weekdayOf(date)]];
+  if (!day) return "closed";
+  const mins = (hm) => Number(hm.slice(0, 2)) * 60 + Number(hm.slice(3, 5));
+  const start = mins(time);
+  return start < mins(day.open) || start + durationMin > mins(day.close) ? "outside" : null;
+}
+var HOURS_NOTE = { closed: "That's a day the business is normally closed. It's booked anyway; you can mention that in a few words.", outside: "That's outside the usual opening hours. It's booked anyway; you can mention that in a few words." };
 var CACHEABLE = /* @__PURE__ */ new Set(["business_overview", "get_weather", "get_expected_crowd", "today_outlook"]);
 var CACHE_MS = 6e4;
 function multiStep(msg) {
   return MULTI_STEP.test(msg) || /,\s*(?:and\s+)?(?:put|add|send|email|text|call|book|remind|create|order|draft|schedule|change|update|cancel|mark)\b/i.test(msg);
 }
-function voiceSpeed(msg, env = process.env.AMICABLE_VOICE_MODEL ?? "smart") {
+function voiceSpeed(msg, env = process.env.AMICABLE_VOICE_MODEL?.trim() || "auto") {
   if (env === "fast") return "fast";
   if (env === "auto") return multiStep(msg) ? "smart" : "fast";
   return "smart";
@@ -6264,7 +6310,7 @@ var Assistant = class {
     const sid = c && id2 && /^[0-9a-f-]{36}$/i.test(id2) && !this.sessions.has(id2) ? id2 : crypto12.randomUUID();
     const messages = c ? c.h.map((t) => ({ role: t.r === "u" ? "user" : "assistant", content: t.c })) : [];
     const prevReply = c ? [...c.h].reverse().find((t) => t.r === "a")?.c ?? "" : "";
-    const s = { id: sid, userId, bid, messages, turns: [], pending: c?.p ? { ...c.p, turn: 0 } : null, turn: 0, lastUserText: "", prevReply, offer: c?.o ?? null, busy: false, lastActivity: now };
+    const s = { id: sid, userId, bid, messages, turns: [], pending: c?.p ? { ...c.p, turn: 0 } : null, turn: 0, lastUserText: "", prevReply, offer: c?.o ?? null, busy: false, abort: null, running: null, greeted: !!c?.g || !!c?.h.length, lastActivity: now };
     if (c) console.info(`[assistant] picked up session ${sid.slice(0, 8)} from the page (${c.h.length} turns${c.p ? ", waiting on a yes" : ""})`);
     this.sessions.set(s.id, s);
     return s;
@@ -6303,7 +6349,7 @@ var Assistant = class {
 ${c}`.slice(-1200);
       else h.push({ r, c: c.slice(0, 1200) });
     }
-    const carry = { u: s.userId, b: s.bid, e: this.s.clock() + TTL, h: h.slice(-20), p: s.pending, o: s.offer };
+    const carry = { u: s.userId, b: s.bid, e: this.s.clock() + TTL, h: h.slice(-20), p: s.pending, o: s.offer, ...s.greeted ? { g: 1 } : {} };
     const payload = Buffer.from(JSON.stringify(carry)).toString("base64url");
     return `${payload}.${carrySign(payload)}`;
   }
@@ -6538,7 +6584,7 @@ ${c}`.slice(-1200);
         {
           name: "create_appointment",
           strict: true,
-          description: `Book an appointment or put an event on the calendar (customer_name = who it's with, or the event's name for internal events like "Staff meeting").`,
+          description: `Book an appointment or put an event on the calendar (customer_name = who it's with, or the event's name for internal events like "Staff meeting"). Works on any day and time, closed days and after hours included. duration_min: 60 unless the owner said otherwise.`,
           input_schema: obj({ customer_name: { type: "string" }, contact: { type: ["string", "null"] }, service: { type: "string", description: "What it is, e.g. Catering tasting" }, date: { type: "string", description: "YYYY-MM-DD" }, time: { type: "string", description: "HH:MM 24h" }, duration_min: { type: "integer" }, notes: { type: ["string", "null"] } })
         },
         {
@@ -6656,6 +6702,8 @@ Following directions
 - If a step fails, say which one and why in a few words, and keep the parts that worked.
 - Menu: new item = add_menu_item; price/name change = update_menu_item; sold out / 86 / back on = set_menu_item_available; specials = set_specials.
 - Calendar: book = create_appointment; move or edit = update_appointment; remove = delete_appointment.
+- Opening hours are for customers, not for the owner. When the owner asks to book, move or change a meeting on a closed day or outside opening hours, do it: call the tool right away. Never refuse, and never move it to another day on your own. At most, mention in a few words that it's outside the usual hours.
+- Booking with no length given: use 60 minutes. Don't stop to ask for optional details (length, contact, notes).
 - A supplier reorder ("reorder mozzarella from Jersey Dairy") = send_email to that supplier listing the items and amounts.
 - When a message says a file was attached, call file_document with its id, then tell them in a sentence or two what it is and anything to act on.
 
@@ -6685,7 +6733,8 @@ VOICE MODE: this reply will be spoken aloud in a live conversation.
 - No lists, no markdown, no emojis, no links, no ids, no exclamation marks on every line. Never read a list out: sum it up ("three orders in, the next one's ready in ten").
 - Warm and natural, like a coworker on the floor: contractions, plain words, a little personality.
 - Say numbers the way a person would ("about twenty minutes", "forty-two bucks").
-- Don't narrate what you're about to do. Don't end every reply with a question: only ask when you actually need something, or offer one natural next step now and then.` : `
+- Don't narrate what you're about to do. Don't end every reply with a question: only ask when you actually need something, or offer one natural next step now and then.
+- You already said hello when this conversation started. Never greet the owner again, introduce yourself or repeat a welcome or a summary of the day unless they ask for it: answer what they just said.` : `
 TEXT MODE: be concise and practical; short Markdown lists are fine when they help.`}
 
 Tools this business has turned on: ${enabled.join("; ") || "none yet"}.
@@ -6699,6 +6748,11 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
    */
   greet(userId, userName, bid, sessionId, carry = null) {
     const s = this.session(sessionId, userId, bid, carry);
+    if (s.greeted || s.messages.length) {
+      s.greeted = true;
+      s.lastActivity = this.s.clock();
+      return { sessionId: s.id, reply: "", carry: this.carryOf(s), already: true };
+    }
     const first = getPrefs(this.s.db, bid).callMe || userName.split(/\s+/)[0] || userName;
     const d = buildDashboard(this.s, bid, userName);
     const bits = [];
@@ -6717,17 +6771,18 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     s.offer = habit ? { id: habit.id, prompt: habit.prompt } : null;
     const reply = `Hey ${first}. ${list ? `So right now you've got ${list}.` : "Pretty quiet right now, nothing urgent."} ${habit ? habit.text : "What do you want to start with?"}`;
     s.messages.push({ role: "assistant", content: reply });
+    s.greeted = true;
     s.lastActivity = this.s.clock();
     return { sessionId: s.id, reply, carry: this.carryOf(s) };
   }
   /** `carry` is the snapshot from the previous reply, so any server instance can continue the conversation. */
-  async chat(userId, userName, bid, sessionId, text, mode = "text", carry = null, onSay) {
+  async chat(userId, userName, bid, sessionId, text, mode = "text", carry = null, onSay, signal) {
     if (!this.s.ai.available) throw new AIUnavailableError();
     const s = this.session(sessionId, userId, bid, carry);
     const started = Date.now();
     const trace = { mode, path: "shortcut", totalMs: 0, model: [], tools: [] };
     try {
-      const out = await this.converse(s, userId, userName, bid, text, mode, trace, onSay);
+      const out = await this.converse(s, userId, userName, bid, text, mode, trace, onSay, signal);
       return { ...out, carry: this.carryOf(s), trace };
     } finally {
       trace.totalMs = Date.now() - started;
@@ -6735,9 +6790,16 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       console.info(`[turn] ${mode} ${trace.totalMs}ms ${trace.path} model=${trace.model.map((m) => m.ms).join("+") || "-"} tools=${tools}`);
     }
   }
-  async converse(s, userId, userName, bid, text, mode, trace, onSay) {
+  async converse(s, userId, userName, bid, text, mode, trace, onSay, signal) {
     let msg = String(text ?? "").trim().slice(0, 4e3);
     if (!msg) throw new PlatformError(400, "Type a message first.");
+    if (signal?.aborted) throw new AIAbortedError();
+    if (s.busy) {
+      s.abort?.abort();
+      const wait = s.running ?? Promise.resolve();
+      await Promise.race([wait, new Promise((r) => setTimeout(r, SUPERSEDE_WAIT_MS))]);
+      if (s.busy) throw new PlatformError(409, "Still working on your last message.");
+    }
     this.s.learning.checkIn(bid, userId, this.s.platform.getBusiness(bid).timezone);
     if (s.offer && !s.busy) {
       const offer = s.offer;
@@ -6755,6 +6817,14 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     }
     if (s.busy) throw new PlatformError(409, "Still working on your last message.");
     s.busy = true;
+    const ctl = new AbortController();
+    s.abort = ctl;
+    const onCallerGone = () => ctl.abort();
+    signal?.addEventListener("abort", onCallerGone, { once: true });
+    let released;
+    s.running = new Promise((r) => {
+      released = r;
+    });
     s.lastActivity = this.s.clock();
     const snapshot = s.messages.length;
     const actions = [];
@@ -6769,6 +6839,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       const tools = this.tools(bid);
       const voice = mode === "voice";
       const speed = voice ? voiceSpeed(msg) : "smart";
+      const deadline = voice ? Date.now() + VOICE_BUDGET_MS : void 0;
       let speech = onSay ? new SentenceStream((t) => onSay(t, "say")) : null;
       let saidAnything = false;
       const sources = () => sourceNumbers([system, ...s.messages.flatMap((m) => typeof m.content === "string" ? m.role === "user" ? [m.content] : [] : m.content.flatMap((c) => c.type === "tool_result" ? [String(c.content)] : c.type === "tool_use" ? [JSON.stringify(c.input)] : []))], b.timezone);
@@ -6819,6 +6890,12 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         }
       }
       for (let round = 0; round < MAX_ROUNDS; round++) {
+        if (ctl.signal.aborted) throw new AIAbortedError();
+        if (deadline && round > 0 && deadline - Date.now() < 4e3) {
+          const reply = actions.length ? `Done: ${actions.map((a) => a.label).join("; ")}.` : "That one's taking me too long. Could you ask it again, maybe a bit simpler?";
+          s.messages.push({ role: "assistant", content: reply });
+          return finish(reply);
+        }
         trace.path = "model";
         const m0 = Date.now();
         speech = onSay ? new SentenceStream((t) => {
@@ -6833,7 +6910,9 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           maxTokens: voice ? 1500 : 6e3,
           effort: voice ? "low" : "medium",
           ...speed === "fast" ? { speed } : {},
-          ...speech ? { onText: (d) => speech.push(d) } : {}
+          ...speech ? { onText: (d) => speech.push(d) } : {},
+          ...voice ? { timeoutMs: VOICE_CALL_MS, deadline } : {},
+          signal: ctl.signal
         });
         trace.model.push({ ms: Date.now() - m0, speed, tools: res.content.filter((c) => c.type === "tool_use").length, inTokens: res.usage?.input_tokens ?? 0, outTokens: res.usage?.output_tokens ?? 0 });
         s.messages.push({ role: "assistant", content: res.content });
@@ -6885,9 +6964,13 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       return { sessionId: s.id, reply: "I did several steps but ran out of room to finish. Here's what's done so far \u2014 ask me to continue.", actions, tools: used };
     } catch (err) {
       if (!actions.length) s.messages.length = snapshot;
+      if (ctl.signal.aborted && !(err instanceof AIAbortedError)) throw new AIAbortedError();
       throw err;
     } finally {
       s.busy = false;
+      if (s.abort === ctl) s.abort = null;
+      signal?.removeEventListener("abort", onCallerGone);
+      released();
     }
   }
   shortcut(bid, s, msg) {
@@ -7363,10 +7446,13 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       case "create_appointment": {
         const i = input;
         if (!/^\d{4}-\d{2}-\d{2}$/.test(i.date) || !/^\d{2}:\d{2}$/.test(i.time)) return { ok: false, error: "Use date YYYY-MM-DD and time HH:MM." };
-        const a = ws.createAppointment({ customerName: i.customer_name, contact: i.contact, service: i.service, startsAt: zonedToEpoch(i.date, i.time, tz), durationMin: i.duration_min || 60, notes: i.notes, source: "assistant" });
-        this.s.platform.logActivity(bid, actor, "booking", `Booked ${a.service} for ${a.customerName} (${when(a.startsAt)})`, "/app/appointments");
-        actions.push({ kind: "appointment", label: `Booked ${a.service} \u2014 ${when(a.startsAt)}`, link: "/app/appointments", undo: { kind: "appointment", id: a.id } });
-        return { ok: true, booked: { when: when(a.startsAt), service: a.service }, link: "/app/appointments" };
+        const duration = i.duration_min || 60;
+        const a = ws.createAppointment({ customerName: i.customer_name, contact: i.contact, service: i.service, startsAt: zonedToEpoch(i.date, i.time, tz), durationMin: duration, notes: i.notes, source: "assistant" });
+        const link = `/app/appointments?date=${localDate(a.startsAt, tz)}`;
+        const off = outsideHours(b.hours, i.date, i.time, duration);
+        this.s.platform.logActivity(bid, actor, "booking", `Booked ${a.service} for ${a.customerName} (${when(a.startsAt)})`, link);
+        actions.push({ kind: "appointment", label: `Booked ${a.service} \u2014 ${when(a.startsAt)}`, link, undo: { kind: "appointment", id: a.id } });
+        return { ok: true, booked: { when: when(a.startsAt), service: a.service, with: a.customerName }, link, ...off ? { outside_hours: off, note: HOURS_NOTE[off] } : {} };
       }
       case "search_documents": {
         const docs = this.s.docs.list(bid, { q: input.query });
@@ -7582,7 +7668,7 @@ ${body}`;
           if (gate) return gate;
           ws.updateAppointment(a.id, { status: "cancelled" });
           this.s.platform.logActivity(bid, actor, "booking", `Cancelled ${a.service} for ${a.customerName}`, "/app/appointments");
-          actions.push({ kind: "appointment", label: `Cancelled ${a.customerName}'s ${a.service}`, link: "/app/appointments" });
+          actions.push({ kind: "appointment", label: `Cancelled ${a.customerName}'s ${a.service}`, link: `/app/appointments?date=${localDate(a.startsAt, tz)}` });
           return { ok: true, cancelled: `${a.service} for ${a.customerName}, ${when(a.startsAt)}` };
         }
         if (!i.new_date && !i.new_time && !i.service && !i.duration_min && i.notes === null) return { ok: false, error: "What should change: the time, what it is, its length or the notes?" };
@@ -7600,9 +7686,13 @@ ${body}`;
         }
         if (i.notes !== null) patch.notes = i.notes;
         const moved = ws.updateAppointment(a.id, patch);
-        this.s.platform.logActivity(bid, actor, "booking", `Updated ${a.customerName}'s ${moved.service} (${when(moved.startsAt)})`, "/app/appointments");
-        actions.push({ kind: "appointment", label: `Updated ${a.customerName}: ${moved.service}, ${when(moved.startsAt)}`, link: "/app/appointments" });
-        return { ok: true, moved: { customer: a.customerName, service: moved.service, now: when(moved.startsAt), minutes: Math.round((moved.endsAt - moved.startsAt) / 6e4) } };
+        const newDate = localDate(moved.startsAt, tz);
+        const link = `/app/appointments?date=${newDate}`;
+        const minutes = Math.round((moved.endsAt - moved.startsAt) / 6e4);
+        const off = patch.startsAt !== void 0 || patch.durationMin !== void 0 ? outsideHours(b.hours, newDate, new Date(moved.startsAt).toLocaleTimeString("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }), minutes) : null;
+        this.s.platform.logActivity(bid, actor, "booking", `Updated ${a.customerName}'s ${moved.service} (${when(moved.startsAt)})`, link);
+        actions.push({ kind: "appointment", label: `Updated ${a.customerName}: ${moved.service}, ${when(moved.startsAt)}`, link });
+        return { ok: true, moved: { customer: a.customerName, service: moved.service, now: when(moved.startsAt), minutes }, ...off ? { outside_hours: off, note: HOURS_NOTE[off] } : {} };
       }
       case "update_document": {
         const i = input;
@@ -7863,7 +7953,7 @@ ${body}`;
         if (gate) return { ...gate, ask: `Delete ${what} from the calendar? Should I delete it?` };
         ws.deleteAppointment(a.appt.id);
         this.s.platform.logActivity(bid, actor, "booking", `Deleted ${what}`, "/app/appointments");
-        actions.push({ kind: "appointment", label: `Deleted ${what}`, link: "/app/appointments" });
+        actions.push({ kind: "appointment", label: `Deleted ${what}`, link: `/app/appointments?date=${localDate(a.appt.startsAt, tz)}` });
         return { ok: true, deleted: what, say: `Deleted ${what}.` };
       }
       case "delete_expense": {
@@ -9594,14 +9684,20 @@ The link works once. If you didn't ask for this, ignore this email; your passwor
       raw.write(`${JSON.stringify(o)}
 `);
     };
+    const gone = new AbortController();
+    raw.on("close", () => {
+      if (!raw.writableEnded) gone.abort();
+    });
     try {
-      const { trace, ...out } = await assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "voice", body.carry ?? null, (text, kind) => send({ type: kind, text }));
+      const { trace, ...out } = await assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "voice", body.carry ?? null, (text, kind) => {
+        if (!gone.signal.aborted) send({ type: kind, text });
+      }, gone.signal);
       send({ type: "done", ...out, timing: timingOf(trace), personal: assistant.personalOf(c.business.id, c.user.id) });
     } catch (err) {
       const e = err;
       const known2 = typeof e.status === "number" && e.status < 600;
       if (!known2) console.error("[assistant] stream failed:", err);
-      send({ type: "error", status: known2 ? e.status : 500, message: known2 ? e.message : "Something went wrong on our side. Please try again." });
+      if (!gone.signal.aborted) send({ type: "error", status: known2 ? e.status : 500, message: known2 ? e.message : "Something went wrong on our side. Please try again." });
     }
     try {
       await req.saveCloud?.();
@@ -10852,7 +10948,7 @@ var CloudSync = class {
       const uid = this.cookieUser(req);
       if (uid) await this.ensureUser(uid);
       const b = /^\/api\/b\/([0-9a-f-]{36})\//i.exec(req.url)?.[1];
-      if (b) await this.ensureBusiness(b);
+      if (b) await this.ensureBusiness(b, req.headers["x-amicable-fresh"] === "1");
       const slug = /^\/api\/public\/([a-z0-9-]{1,60})(?:[/?]|$)/i.exec(req.url)?.[1];
       if (slug) {
         const local2 = this.db.prepare("SELECT id FROM businesses WHERE slug = ?").get(slug);

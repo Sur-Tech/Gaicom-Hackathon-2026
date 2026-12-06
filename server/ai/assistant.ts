@@ -6,16 +6,16 @@
 // first (enforced here, not just asked of the model).
 import crypto from "node:crypto";
 import type { Services } from "../services";
-import { AIUnavailableError, textOf, type ContentBlock, type MessageParam, type ToolDef, type ToolResultBlockParam, type ToolUseBlock } from "./client";
+import { AIAbortedError, AIUnavailableError, textOf, type ContentBlock, type MessageParam, type ToolDef, type ToolResultBlockParam, type ToolUseBlock } from "./client";
 import { businessContext, generateDocument, writeMarketing, DOC_TYPES, MARKETING_FORMATS, type DocType } from "./writers";
 import { SentenceStream, speakSentences, fillerFor } from "./speech";
 import { sourceNumbers, unsupported } from "./grounding";
 import { PlatformError } from "../platform";
 import { ServiceError } from "../restaurant/orders";
-import { TOOLS, TOOL_BY_ID, toolsForCategories } from "../../shared/platform";
+import { TOOLS, TOOL_BY_ID, WEEKDAYS, toolsForCategories, type Hours } from "../../shared/platform";
 import { formatCents, priceCart, type CartLineInput } from "../../shared/pricing";
 import { SIZES, type MenuItem, type Size } from "../../shared/menu";
-import { addDays, formatClock, formatDateTime, localDate, startOfLocalDay, zonedToEpoch } from "../../shared/time";
+import { addDays, formatClock, formatDateTime, localDate, startOfLocalDay, weekdayOf, zonedToEpoch } from "../../shared/time";
 import { describeDays, parseClock, parseDays } from "../restaurant/standing";
 import { MAX_TTS_CHARS } from "./tts";
 import { buildDashboard, buildInsights, briefingFacts, insightFacts } from "../insights";
@@ -54,6 +54,11 @@ interface AssistantSession {
   /** A learned suggestion Amicable just offered ("You usually reorder ... Want me to?"). */
   offer: { id: string; prompt: string } | null;
   busy: boolean;
+  /** Cancels the turn in flight (a newer message replaces it), and resolves when it has stopped. */
+  abort: AbortController | null;
+  running: Promise<void> | null;
+  /** The spoken hello was said: never again in this conversation. */
+  greeted: boolean;
   lastActivity: number;
   /** The last filler line said ("One sec."), so it doesn't repeat. */
   lastFiller?: string | null;
@@ -71,6 +76,29 @@ export interface AssistantAction {
 }
 
 const MAX_ROUNDS = 8;
+/**
+ * A spoken turn must finish well inside the host's 60 s function limit, or the stream is cut and
+ * the page hears nothing. Each model call gets at most VOICE_CALL_MS, and no new model (or round)
+ * starts once VOICE_BUDGET_MS is used up.
+ */
+export const VOICE_BUDGET_MS = 30_000;
+export const VOICE_CALL_MS = 12_000;
+/** How long a new message waits for the one it replaces to stop. */
+const SUPERSEDE_WAIT_MS = 4_000;
+
+/**
+ * Whether a booking falls outside the opening hours: "closed" (a day off), "outside" (before
+ * opening or after closing) or null. Owners book meetings on days off all the time, so this is
+ * only ever a note, never a reason to refuse.
+ */
+export function outsideHours(hours: Hours, date: string, time: string, durationMin: number): "closed" | "outside" | null {
+  const day = hours[WEEKDAYS[weekdayOf(date)]];
+  if (!day) return "closed";
+  const mins = (hm: string) => Number(hm.slice(0, 2)) * 60 + Number(hm.slice(3, 5));
+  const start = mins(time);
+  return start < mins(day.open) || start + durationMin > mins(day.close) ? "outside" : null;
+}
+const HOURS_NOTE = { closed: "That's a day the business is normally closed. It's booked anyway; you can mention that in a few words.", outside: "That's outside the usual opening hours. It's booked anyway; you can mention that in a few words." } as const;
 /** Read-only lookups that are slow-ish and asked often: kept for a minute (cleared when anything else runs). */
 const CACHEABLE = new Set(["business_overview", "get_weather", "get_expected_crowd", "today_outlook"]);
 const CACHE_MS = 60_000;
@@ -84,8 +112,11 @@ export function multiStep(msg: string): boolean {
   return MULTI_STEP.test(msg) || /,\s*(?:and\s+)?(?:put|add|send|email|text|call|book|remind|create|order|draft|schedule|change|update|cancel|mark)\b/i.test(msg);
 }
 
-/** Which model a voice turn uses: AMICABLE_VOICE_MODEL = smart (always), fast (always) or auto (fast unless multi-step). */
-export function voiceSpeed(msg: string, env = process.env.AMICABLE_VOICE_MODEL ?? "smart"): "fast" | "smart" {
+/**
+ * Which model a voice turn uses: AMICABLE_VOICE_MODEL = smart (always), fast (always) or auto
+ * (the default: the quick model for single requests, the smart one when several things are asked at once).
+ */
+export function voiceSpeed(msg: string, env = process.env.AMICABLE_VOICE_MODEL?.trim() || "auto"): "fast" | "smart" {
   if (env === "fast") return "fast";
   if (env === "auto") return multiStep(msg) ? "smart" : "fast";
   return "smart";
@@ -259,7 +290,7 @@ const obj = (properties: Record<string, unknown>) => ({ type: "object" as const,
  * memory between instances): the recent turns, an action waiting for a yes, an open offer.
  * Signed, so the page can carry it but not change it.
  */
-interface Carry { u: string; b: string; e: number; h: { r: "u" | "a"; c: string }[]; p: AssistantSession["pending"]; o: AssistantSession["offer"] }
+interface Carry { u: string; b: string; e: number; h: { r: "u" | "a"; c: string }[]; p: AssistantSession["pending"]; o: AssistantSession["offer"]; g?: 1 }
 const PROCESS_SECRET = crypto.randomBytes(32).toString("hex");
 
 /** The owner's notes and preferences, as the page keeps them in localStorage and sends them back. */
@@ -287,7 +318,7 @@ export class Assistant {
     const sid = c && id && /^[0-9a-f-]{36}$/i.test(id) && !this.sessions.has(id) ? id : crypto.randomUUID();
     const messages: MessageParam[] = c ? c.h.map((t) => ({ role: t.r === "u" ? ("user" as const) : ("assistant" as const), content: t.c })) : [];
     const prevReply = c ? ([...c.h].reverse().find((t) => t.r === "a")?.c ?? "") : "";
-    const s: AssistantSession = { id: sid, userId, bid, messages, turns: [], pending: c?.p ? { ...c.p, turn: 0 } : null, turn: 0, lastUserText: "", prevReply, offer: c?.o ?? null, busy: false, lastActivity: now };
+    const s: AssistantSession = { id: sid, userId, bid, messages, turns: [], pending: c?.p ? { ...c.p, turn: 0 } : null, turn: 0, lastUserText: "", prevReply, offer: c?.o ?? null, busy: false, abort: null, running: null, greeted: !!c?.g || !!c?.h.length, lastActivity: now };
     if (c) console.info(`[assistant] picked up session ${sid.slice(0, 8)} from the page (${c.h.length} turns${c.p ? ", waiting on a yes" : ""})`);
     this.sessions.set(s.id, s);
     return s;
@@ -328,7 +359,7 @@ export class Assistant {
       if (last && last.r === r) last.c = `${last.c}\n${c}`.slice(-1200);
       else h.push({ r, c: c.slice(0, 1200) });
     }
-    const carry: Carry = { u: s.userId, b: s.bid, e: this.s.clock() + TTL, h: h.slice(-20), p: s.pending, o: s.offer };
+    const carry: Carry = { u: s.userId, b: s.bid, e: this.s.clock() + TTL, h: h.slice(-20), p: s.pending, o: s.offer, ...(s.greeted ? { g: 1 as const } : {}) };
     const payload = Buffer.from(JSON.stringify(carry)).toString("base64url");
     return `${payload}.${carrySign(payload)}`;
   }
@@ -521,7 +552,7 @@ export class Assistant {
       t.push(
         { name: "list_appointments", strict: true, description: "Appointments and calendar events from a local date for N days.", input_schema: obj({ from_date: { type: "string", description: "YYYY-MM-DD" }, days: { type: "integer" } }) },
         {
-          name: "create_appointment", strict: true, description: "Book an appointment or put an event on the calendar (customer_name = who it's with, or the event's name for internal events like \"Staff meeting\").",
+          name: "create_appointment", strict: true, description: "Book an appointment or put an event on the calendar (customer_name = who it's with, or the event's name for internal events like \"Staff meeting\"). Works on any day and time, closed days and after hours included. duration_min: 60 unless the owner said otherwise.",
           input_schema: obj({ customer_name: { type: "string" }, contact: { type: ["string", "null"] }, service: { type: "string", description: "What it is, e.g. Catering tasting" }, date: { type: "string", description: "YYYY-MM-DD" }, time: { type: "string", description: "HH:MM 24h" }, duration_min: { type: "integer" }, notes: { type: ["string", "null"] } }),
         },
         {
@@ -622,6 +653,8 @@ Following directions
 - If a step fails, say which one and why in a few words, and keep the parts that worked.
 - Menu: new item = add_menu_item; price/name change = update_menu_item; sold out / 86 / back on = set_menu_item_available; specials = set_specials.
 - Calendar: book = create_appointment; move or edit = update_appointment; remove = delete_appointment.
+- Opening hours are for customers, not for the owner. When the owner asks to book, move or change a meeting on a closed day or outside opening hours, do it: call the tool right away. Never refuse, and never move it to another day on your own. At most, mention in a few words that it's outside the usual hours.
+- Booking with no length given: use 60 minutes. Don't stop to ask for optional details (length, contact, notes).
 - A supplier reorder ("reorder mozzarella from Jersey Dairy") = send_email to that supplier listing the items and amounts.
 - When a message says a file was attached, call file_document with its id, then tell them in a sentence or two what it is and anything to act on.
 
@@ -652,7 +685,8 @@ VOICE MODE: this reply will be spoken aloud in a live conversation.
 - No lists, no markdown, no emojis, no links, no ids, no exclamation marks on every line. Never read a list out: sum it up ("three orders in, the next one's ready in ten").
 - Warm and natural, like a coworker on the floor: contractions, plain words, a little personality.
 - Say numbers the way a person would ("about twenty minutes", "forty-two bucks").
-- Don't narrate what you're about to do. Don't end every reply with a question: only ask when you actually need something, or offer one natural next step now and then.`
+- Don't narrate what you're about to do. Don't end every reply with a question: only ask when you actually need something, or offer one natural next step now and then.
+- You already said hello when this conversation started. Never greet the owner again, introduce yourself or repeat a welcome or a summary of the day unless they ask for it: answer what they just said.`
   : `
 TEXT MODE: be concise and practical; short Markdown lists are fine when they help.`}
 
@@ -666,8 +700,15 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
    * A short spoken greeting for the start of a voice session, built only from live numbers
    * (no model call, so it's instant and can't invent anything). It joins the session history.
    */
-  greet(userId: string, userName: string, bid: string, sessionId: string | null, carry: string | null = null): { sessionId: string; reply: string; carry: string } {
+  greet(userId: string, userName: string, bid: string, sessionId: string | null, carry: string | null = null): { sessionId: string; reply: string; carry: string; already?: true } {
     const s = this.session(sessionId, userId, bid, carry);
+    // Once per conversation: reopening the panel (or a second tap) carries on without a new hello,
+    // and a conversation that already started never gets one.
+    if (s.greeted || s.messages.length) {
+      s.greeted = true;
+      s.lastActivity = this.s.clock();
+      return { sessionId: s.id, reply: "", carry: this.carryOf(s), already: true };
+    }
     const first = getPrefs(this.s.db, bid).callMe || userName.split(/\s+/)[0] || userName;
     const d = buildDashboard(this.s, bid, userName);
     const bits: string[] = [];
@@ -687,18 +728,19 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     s.offer = habit ? { id: habit.id, prompt: habit.prompt } : null;
     const reply = `Hey ${first}. ${list ? `So right now you've got ${list}.` : "Pretty quiet right now, nothing urgent."} ${habit ? habit.text : "What do you want to start with?"}`;
     s.messages.push({ role: "assistant", content: reply });
+    s.greeted = true;
     s.lastActivity = this.s.clock();
     return { sessionId: s.id, reply, carry: this.carryOf(s) };
   }
 
   /** `carry` is the snapshot from the previous reply, so any server instance can continue the conversation. */
-  async chat(userId: string, userName: string, bid: string, sessionId: string | null, text: string, mode: ChatMode = "text", carry: string | null = null, onSay?: OnSay): Promise<{ sessionId: string; reply: string; actions: AssistantAction[]; tools: string[]; carry: string; trace: TurnTrace }> {
+  async chat(userId: string, userName: string, bid: string, sessionId: string | null, text: string, mode: ChatMode = "text", carry: string | null = null, onSay?: OnSay, signal?: AbortSignal): Promise<{ sessionId: string; reply: string; actions: AssistantAction[]; tools: string[]; carry: string; trace: TurnTrace }> {
     if (!this.s.ai.available) throw new AIUnavailableError();
     const s = this.session(sessionId, userId, bid, carry);
     const started = Date.now();
     const trace: TurnTrace = { mode, path: "shortcut", totalMs: 0, model: [], tools: [] };
     try {
-      const out = await this.converse(s, userId, userName, bid, text, mode, trace, onSay);
+      const out = await this.converse(s, userId, userName, bid, text, mode, trace, onSay, signal);
       return { ...out, carry: this.carryOf(s), trace };
     } finally {
       trace.totalMs = Date.now() - started;
@@ -708,9 +750,18 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     }
   }
 
-  private async converse(s: AssistantSession, userId: string, userName: string, bid: string, text: string, mode: ChatMode, trace: TurnTrace, onSay?: OnSay): Promise<{ sessionId: string; reply: string; actions: AssistantAction[]; tools: string[] }> {
+  private async converse(s: AssistantSession, userId: string, userName: string, bid: string, text: string, mode: ChatMode, trace: TurnTrace, onSay?: OnSay, signal?: AbortSignal): Promise<{ sessionId: string; reply: string; actions: AssistantAction[]; tools: string[] }> {
     let msg = String(text ?? "").trim().slice(0, 4000);
     if (!msg) throw new PlatformError(400, "Type a message first.");
+    if (signal?.aborted) throw new AIAbortedError();
+    // A newer message replaces the one still running (the owner talked over it, or corrected
+    // themselves): stop that one, give it a moment to let go, then answer this one.
+    if (s.busy) {
+      s.abort?.abort();
+      const wait = s.running ?? Promise.resolve();
+      await Promise.race([wait, new Promise((r) => setTimeout(r, SUPERSEDE_WAIT_MS))]);
+      if (s.busy) throw new PlatformError(409, "Still working on your last message.");
+    }
     this.s.learning.checkIn(bid, userId, this.s.platform.getBusiness(bid).timezone);
     // Answer to a learned suggestion: yes runs it, no is remembered (twice = never again).
     if (s.offer && !s.busy) {
@@ -729,6 +780,12 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     }
     if (s.busy) throw new PlatformError(409, "Still working on your last message.");
     s.busy = true;
+    const ctl = new AbortController();
+    s.abort = ctl;
+    const onCallerGone = () => ctl.abort();
+    signal?.addEventListener("abort", onCallerGone, { once: true });
+    let released!: () => void;
+    s.running = new Promise<void>((r) => { released = r; });
     s.lastActivity = this.s.clock();
     const snapshot = s.messages.length;
     const actions: AssistantAction[] = [];
@@ -745,6 +802,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       const tools = this.tools(bid);
       const voice = mode === "voice";
       const speed = voice ? voiceSpeed(msg) : "smart";
+      const deadline = voice ? Date.now() + VOICE_BUDGET_MS : undefined;
       // Streaming: sentences of the round being written go out as they complete.
       let speech = onSay ? new SentenceStream((t) => onSay(t, "say")) : null;
       let saidAnything = false;
@@ -805,6 +863,13 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         }
       }
       for (let round = 0; round < MAX_ROUNDS; round++) {
+        if (ctl.signal.aborted) throw new AIAbortedError();
+        // Out of time for another model call: say what's done instead of going silent.
+        if (deadline && round > 0 && deadline - Date.now() < 4000) {
+          const reply = actions.length ? `Done: ${actions.map((a) => a.label).join("; ")}.` : "That one's taking me too long. Could you ask it again, maybe a bit simpler?";
+          s.messages.push({ role: "assistant", content: reply });
+          return finish(reply);
+        }
         trace.path = "model";
         const m0 = Date.now();
         speech = onSay ? new SentenceStream((t) => { saidAnything = true; spokenSoFar += (spokenSoFar ? " " : "") + t; onSay(t, "say"); }, gate) : null;
@@ -812,6 +877,8 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           system, messages: recent(s.messages), tools, maxTokens: voice ? 1500 : 6000, effort: voice ? "low" : "medium",
           ...(speed === "fast" ? { speed } : {}),
           ...(speech ? { onText: (d: string) => speech!.push(d) } : {}),
+          ...(voice ? { timeoutMs: VOICE_CALL_MS, deadline } : {}),
+          signal: ctl.signal,
         });
         trace.model.push({ ms: Date.now() - m0, speed, tools: res.content.filter((c) => c.type === "tool_use").length, inTokens: res.usage?.input_tokens ?? 0, outTokens: res.usage?.output_tokens ?? 0 });
         s.messages.push({ role: "assistant", content: res.content as ContentBlock[] });
@@ -871,9 +938,13 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       return { sessionId: s.id, reply: "I did several steps but ran out of room to finish. Here's what's done so far — ask me to continue.", actions, tools: used };
     } catch (err) {
       if (!actions.length) s.messages.length = snapshot;
+      if (ctl.signal.aborted && !(err instanceof AIAbortedError)) throw new AIAbortedError();
       throw err;
     } finally {
       s.busy = false;
+      if (s.abort === ctl) s.abort = null;
+      signal?.removeEventListener("abort", onCallerGone);
+      released();
     }
   }
 
@@ -1361,10 +1432,14 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       case "create_appointment": {
         const i = input as { customer_name: string; contact: string | null; service: string; date: string; time: string; duration_min: number; notes: string | null };
         if (!/^\d{4}-\d{2}-\d{2}$/.test(i.date) || !/^\d{2}:\d{2}$/.test(i.time)) return { ok: false, error: "Use date YYYY-MM-DD and time HH:MM." };
-        const a = ws.createAppointment({ customerName: i.customer_name, contact: i.contact, service: i.service, startsAt: zonedToEpoch(i.date, i.time, tz), durationMin: i.duration_min || 60, notes: i.notes, source: "assistant" });
-        this.s.platform.logActivity(bid, actor, "booking", `Booked ${a.service} for ${a.customerName} (${when(a.startsAt)})`, "/app/appointments");
-        actions.push({ kind: "appointment", label: `Booked ${a.service} — ${when(a.startsAt)}`, link: "/app/appointments", undo: { kind: "appointment", id: a.id } });
-        return { ok: true, booked: { when: when(a.startsAt), service: a.service }, link: "/app/appointments" };
+        const duration = i.duration_min || 60;
+        const a = ws.createAppointment({ customerName: i.customer_name, contact: i.contact, service: i.service, startsAt: zonedToEpoch(i.date, i.time, tz), durationMin: duration, notes: i.notes, source: "assistant" });
+        // The page opens on the week of the booking, so it shows up right away.
+        const link = `/app/appointments?date=${localDate(a.startsAt, tz)}`;
+        const off = outsideHours(b.hours, i.date, i.time, duration);
+        this.s.platform.logActivity(bid, actor, "booking", `Booked ${a.service} for ${a.customerName} (${when(a.startsAt)})`, link);
+        actions.push({ kind: "appointment", label: `Booked ${a.service} — ${when(a.startsAt)}`, link, undo: { kind: "appointment", id: a.id } });
+        return { ok: true, booked: { when: when(a.startsAt), service: a.service, with: a.customerName }, link, ...(off ? { outside_hours: off, note: HOURS_NOTE[off] } : {}) };
       }
       case "search_documents": {
         const docs = this.s.docs.list(bid, { q: (input as { query: string }).query });
@@ -1574,7 +1649,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           if (gate) return gate;
           ws.updateAppointment(a.id, { status: "cancelled" });
           this.s.platform.logActivity(bid, actor, "booking", `Cancelled ${a.service} for ${a.customerName}`, "/app/appointments");
-          actions.push({ kind: "appointment", label: `Cancelled ${a.customerName}'s ${a.service}`, link: "/app/appointments" });
+          actions.push({ kind: "appointment", label: `Cancelled ${a.customerName}'s ${a.service}`, link: `/app/appointments?date=${localDate(a.startsAt, tz)}` });
           return { ok: true, cancelled: `${a.service} for ${a.customerName}, ${when(a.startsAt)}` };
         }
         if (!i.new_date && !i.new_time && !i.service && !i.duration_min && i.notes === null) return { ok: false, error: "What should change: the time, what it is, its length or the notes?" };
@@ -1592,9 +1667,15 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         }
         if (i.notes !== null) patch.notes = i.notes;
         const moved = ws.updateAppointment(a.id, patch);
-        this.s.platform.logActivity(bid, actor, "booking", `Updated ${a.customerName}'s ${moved.service} (${when(moved.startsAt)})`, "/app/appointments");
-        actions.push({ kind: "appointment", label: `Updated ${a.customerName}: ${moved.service}, ${when(moved.startsAt)}`, link: "/app/appointments" });
-        return { ok: true, moved: { customer: a.customerName, service: moved.service, now: when(moved.startsAt), minutes: Math.round((moved.endsAt - moved.startsAt) / 60_000) } };
+        const newDate = localDate(moved.startsAt, tz);
+        const link = `/app/appointments?date=${newDate}`;
+        const minutes = Math.round((moved.endsAt - moved.startsAt) / 60_000);
+        const off = patch.startsAt !== undefined || patch.durationMin !== undefined
+          ? outsideHours(b.hours, newDate, new Date(moved.startsAt).toLocaleTimeString("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }), minutes)
+          : null;
+        this.s.platform.logActivity(bid, actor, "booking", `Updated ${a.customerName}'s ${moved.service} (${when(moved.startsAt)})`, link);
+        actions.push({ kind: "appointment", label: `Updated ${a.customerName}: ${moved.service}, ${when(moved.startsAt)}`, link });
+        return { ok: true, moved: { customer: a.customerName, service: moved.service, now: when(moved.startsAt), minutes }, ...(off ? { outside_hours: off, note: HOURS_NOTE[off] } : {}) };
       }
       case "update_document": {
         const i = input as { query: string; new_title: string | null; category: string | null; expires_on: string | null };
@@ -1849,7 +1930,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         if (gate) return { ...gate, ask: `Delete ${what} from the calendar? Should I delete it?` };
         ws.deleteAppointment(a.appt.id);
         this.s.platform.logActivity(bid, actor, "booking", `Deleted ${what}`, "/app/appointments");
-        actions.push({ kind: "appointment", label: `Deleted ${what}`, link: "/app/appointments" });
+        actions.push({ kind: "appointment", label: `Deleted ${what}`, link: `/app/appointments?date=${localDate(a.appt.startsAt, tz)}` });
         return { ok: true, deleted: what, say: `Deleted ${what}.` };
       }
       case "delete_expense": {

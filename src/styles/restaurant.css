@@ -26,7 +26,7 @@
   --radius-sm: 12px;
   --shadow: 0 1px 2px rgba(33, 37, 56, 0.06), 0 8px 24px -8px rgba(33, 37, 56, 0.14);
   --font: "Outfit Variable", Outfit, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-display: "Josefin Sans Variable", "Josefin Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Josefin Sans", ui-sans-serif, system-ui, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
   color-scheme: light;
 }

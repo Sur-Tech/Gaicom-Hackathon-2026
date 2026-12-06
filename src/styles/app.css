@@ -36,7 +36,7 @@
   --sh-lg: 0 20px 50px -20px rgba(33, 37, 56, 0.45);
   --sidebar: 252px;
   --font: "Outfit Variable", Outfit, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-display: "Josefin Sans Variable", "Josefin Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Josefin Sans", ui-sans-serif, system-ui, sans-serif;
 }
 
 body.platform { background: var(--c-bg); color: var(--c-ink); font-family: var(--font); }
@@ -138,6 +138,14 @@ button.list-item { width: 100%; border: 0; background: none; text-align: left; c
 .list-item .main { flex: 1; min-width: 0; }
 .list-item .main b { display: block; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list-item .main span { display: block; font-size: 0.84rem; color: var(--c-ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Appointments: a fixed-width time column, so "10:30 AM–11:30 AM" never runs into the title. */
+.list-item.appt-row { display: grid; grid-template-columns: minmax(175px, max-content) minmax(0, 1fr) auto auto; gap: 16px; }
+.appt-row .appt-time { white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 650; }
+.appt-row .main { min-width: 0; }
+@media (max-width: 640px) {
+  .list-item.appt-row { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 4px; }
+  .appt-row .appt-time { grid-column: 1 / -1; }
+}
 .list-item .lead-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; background: var(--c-brand-soft); color: var(--c-brand); flex: none; }
 
 .tbl { width: 100%; border-collapse: collapse; font-size: 0.9rem; }

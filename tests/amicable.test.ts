@@ -175,12 +175,14 @@ describe("hands-free voice helpers", () => {
     for (const s of ["stop the order", "is that all the orders?", "Show me the kitchen"]) expect(STOP_PHRASE.test(s)).toBe(false);
   });
 
-  it("ignores its own voice coming back through the mic", async () => {
-    const { isEcho } = await import("../src/voice");
-    const spoken = "Hey Sam, Amicable here. You've got three orders going.";
-    expect(isEcho("three orders going", spoken)).toBe(true);
-    expect(isEcho("uh", spoken)).toBe(true);
-    expect(isEcho("show me the kitchen", spoken)).toBe(false);
+  it("recognizes its own words coming back through the mic", async () => {
+    const { isOwnVoice } = await import("../src/voice");
+    const spoken = "Hey Sam. You've got three orders going. That's all for now.";
+    expect(isOwnVoice("three orders going", spoken)).toBe(true);
+    expect(isOwnVoice("That's all.", spoken)).toBe(true); // a stop phrase it said itself doesn't stop it
+    expect(isOwnVoice("stop", spoken)).toBe(false);
+    expect(isOwnVoice("show me the kitchen", spoken)).toBe(false);
+    expect(isOwnVoice("", spoken)).toBe(false);
   });
 });
 
