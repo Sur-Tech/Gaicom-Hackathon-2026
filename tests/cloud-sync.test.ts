@@ -221,4 +221,27 @@ describe("registered businesses on serverless hosting (cloud sync)", () => {
     expect((await a.app.inject({ method: "PUT", url: `/api/b/${bid}/profile`, cookies: cookie, payload: { name: "Quiet Slice 2" } })).statusCode).toBe(200);
     expect(versions()).not.toBe(before);
   });
+
+  it("right after Amicable books something, the Appointments page on another instance shows it at once", async () => {
+    process.env.SESSION_SECRET = "test-secret-0123456789abcdef";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const store = fakeStorage();
+    vi.stubGlobal("fetch", store.fetchFn);
+    const a = await instance();
+    const b = await instance();
+    const reg = await a.app.inject({ method: "POST", url: "/api/auth/register", payload: { name: "Sam", email: "sam@fresh.example", password: "password123", business: { name: "Fresh Slice", categories: ["restaurant"], timezone: "America/New_York" } } });
+    const bid = reg.json().createdBusinessId as string;
+    const cookies = { sd_session: reg.cookies.find((c) => c.name === "sd_session")!.value };
+    expect((await a.app.inject({ method: "POST", url: `/api/b/${bid}/tools/appointments/enable`, cookies })).statusCode).toBe(200);
+    vi.setSystemTime(Date.now() + 5000);
+    const from = Date.now() - 86_400_000;
+    const list = (app: typeof a.app, headers: Record<string, string> = {}) => app.inject({ method: "GET", url: `/api/b/${bid}/appointments?from=${from}&to=${from + 7 * 86_400_000}`, cookies, headers }).then((r) => r.json() as unknown[]);
+    expect(await list(b.app)).toHaveLength(0); // B has looked at the business just now
+    const book = await a.app.inject({ method: "POST", url: `/api/b/${bid}/appointments`, cookies, payload: { customerName: "Edwin Zheng", service: "Foot Washing", startsAt: Date.now() + 86_400_000, durationMin: 60 } });
+    expect(book.statusCode).toBe(201);
+    vi.setSystemTime(Date.now() + 10);
+    // Within B's few-second window a plain read is still the old copy; the page's fresh read isn't.
+    expect(await list(b.app)).toHaveLength(0);
+    expect(await list(b.app, { "x-amicable-fresh": "1" })).toHaveLength(1);
+  });
 });

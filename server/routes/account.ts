@@ -380,14 +380,17 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
     raw.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Accel-Buffering": "no" });
     const send = (o: Record<string, unknown>) => { raw.write(`${JSON.stringify(o)}
 `); };
+    // The page gave up on this turn (a newer one replaced it, or the tab closed): stop working on it.
+    const gone = new AbortController();
+    raw.on("close", () => { if (!raw.writableEnded) gone.abort(); });
     try {
-      const { trace, ...out } = await assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "voice", body.carry ?? null, (text, kind) => send({ type: kind, text }));
+      const { trace, ...out } = await assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "voice", body.carry ?? null, (text, kind) => { if (!gone.signal.aborted) send({ type: kind, text }); }, gone.signal);
       send({ type: "done", ...out, timing: timingOf(trace), personal: assistant.personalOf(c.business.id, c.user.id) });
     } catch (err) {
       const e = err as Error & { status?: number };
       const known = typeof e.status === "number" && e.status < 600;
       if (!known) console.error("[assistant] stream failed:", err);
-      send({ type: "error", status: known ? e.status : 500, message: known ? e.message : "Something went wrong on our side. Please try again." });
+      if (!gone.signal.aborted) send({ type: "error", status: known ? e.status : 500, message: known ? e.message : "Something went wrong on our side. Please try again." });
     }
     try {
       await (req as typeof req & { saveCloud?: () => Promise<void> }).saveCloud?.();

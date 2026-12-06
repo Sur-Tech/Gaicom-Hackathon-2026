@@ -334,7 +334,9 @@ export class CloudSync implements CloudHooks {
       const uid = this.cookieUser(req);
       if (uid) await this.ensureUser(uid);
       const b = /^\/api\/b\/([0-9a-f-]{36})\//i.exec(req.url)?.[1];
-      if (b) await this.ensureBusiness(b);
+      // Right after Amicable changed something (a booking, a menu edit), the page asks for a
+      // fresh check, so a copy that looked a second ago doesn't show the old list.
+      if (b) await this.ensureBusiness(b, req.headers["x-amicable-fresh"] === "1");
       const slug = /^\/api\/public\/([a-z0-9-]{1,60})(?:[/?]|$)/i.exec(req.url)?.[1];
       if (slug) {
         const local = this.db.prepare("SELECT id FROM businesses WHERE slug = ?").get(slug) as { id: string } | undefined;

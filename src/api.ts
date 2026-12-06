@@ -22,12 +22,23 @@ function failure(res: Response, data: { error?: string; details?: string[] } | n
   return new ApiError(res.status, `${what} failed (${res.status})`);
 }
 
+// Right after Amicable changes something, reads ask the server to check for the newest saved copy
+// (on serverless hosting another server copy may answer, and it only looks every few seconds).
+let freshUntil = 0;
+/** Amicable just changed something: the next reads for a few seconds get the newest data. */
+export function markFresh(ms = 15_000): void {
+  freshUntil = Date.now() + ms;
+}
+export function freshHeaders(): Record<string, string> {
+  return Date.now() < freshUntil ? { "X-Amicable-Fresh": "1" } : {};
+}
+
 export async function api<T>(path: string, init: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
       method: init.method ?? (init.body ? "POST" : "GET"),
-      headers: init.body ? { "Content-Type": "application/json" } : undefined,
+      headers: { ...(init.body ? { "Content-Type": "application/json" } : {}), ...freshHeaders() },
       body: init.body ? JSON.stringify(init.body) : undefined,
       credentials: "same-origin",
       signal: init.signal,
@@ -45,11 +56,12 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
  * POST and read the answer as it's written: one JSON object per line (NDJSON), each handed to
  * `onEvent` the moment its line arrives.
  */
-export async function streamLines<T>(path: string, body: unknown, onEvent: (ev: T) => void): Promise<void> {
+export async function streamLines<T>(path: string, body: unknown, onEvent: (ev: T) => void, signal?: AbortSignal): Promise<void> {
   let res: Response;
   try {
-    res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), credentials: "same-origin" });
-  } catch {
+    res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), credentials: "same-origin", signal });
+  } catch (err) {
+    if (signal?.aborted) throw err; // cancelled on purpose (a newer turn replaced it)
     throw new ApiError(0, "Can't reach the server right now. Check your connection and try again.");
   }
   if (!res.ok || !res.body) throw failure(res, parseBody(await res.text()), "Request");
@@ -66,7 +78,8 @@ export async function streamLines<T>(path: string, body: unknown, onEvent: (ev: 
     let chunk: ReadableStreamReadResult<Uint8Array>;
     try {
       chunk = await reader.read();
-    } catch {
+    } catch (err) {
+      if (signal?.aborted) throw err;
       throw new ApiError(0, "The connection dropped. Please try again.");
     }
     if (chunk.done) break;

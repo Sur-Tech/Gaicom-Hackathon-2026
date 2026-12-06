@@ -38,6 +38,12 @@ export interface ModelRequest {
   tools?: ToolDef[];
   tool_choice?: { type: "auto" } | { type: "tool"; name: string };
   effort?: "low" | "medium" | "high";
+  /** Longest one model call may take (ms); defaults to the client's own timeout. */
+  timeoutMs?: number;
+  /** Epoch ms by which the whole request (every fallback model included) must be done. */
+  deadline?: number;
+  /** The caller gave up (a newer voice turn replaced this one, or the browser hung up). */
+  signal?: AbortSignal;
 }
 export interface ModelResponse {
   content: ContentBlock[];
@@ -63,10 +69,43 @@ export class AIUnavailableError extends Error {
 }
 
 export class AIRequestError extends Error {
-  status = 502;
-  constructor(message = "The AI service didn't respond properly. Please try again in a moment.") {
+  constructor(message = "The AI service didn't respond properly. Please try again in a moment.", public status = 502) {
     super(message);
   }
+}
+/** Every model was rate-limited. */
+export class AIRateLimitError extends AIRequestError {
+  constructor() {
+    super("The AI service is rate-limited for a few seconds. Please try again shortly.", 429);
+  }
+}
+/** No model answered within the time allowed. */
+export class AITimeoutError extends AIRequestError {
+  constructor() {
+    super("The AI took too long to answer. Please try again.", 504);
+  }
+}
+/** The caller cancelled the request (it was replaced by a newer one). */
+export class AIAbortedError extends Error {
+  status = 499;
+  constructor() {
+    super("Cancelled: a newer message replaced this one.");
+  }
+}
+
+/** Time left before a request's deadline, under the per-call cap. */
+export function callBudget(req: Pick<ModelRequest, "timeoutMs" | "deadline">, fallbackMs: number, now = Date.now()): number {
+  const cap = req.timeoutMs ?? fallbackMs;
+  return req.deadline ? Math.max(0, Math.min(cap, req.deadline - now)) : cap;
+}
+/** Too little time left (or the caller gave up) to start another model. */
+export function outOfTime(req: Pick<ModelRequest, "deadline" | "signal">, now = Date.now()): boolean {
+  return !!req.signal?.aborted || (!!req.deadline && req.deadline - now < 1500);
+}
+/** The fetch signal for one model call: its own time limit, plus the caller's cancel. */
+function callSignal(req: ModelRequest, fallbackMs: number): AbortSignal {
+  const t = AbortSignal.timeout(Math.max(1, callBudget(req, fallbackMs)));
+  return req.signal ? AbortSignal.any([t, req.signal]) : t;
 }
 
 // ---------- Groq ----------
@@ -228,7 +267,7 @@ export class GroqClient implements ModelClient {
       // One retry: covers a model that skipped a forced tool call, returned unparseable tool
       // arguments, timed out, or was rate-limited / briefly unavailable.
       const retryable = !(err instanceof GroqHTTPError) || err.code === "tool_use_failed" || err.status === 429 || err.status >= 500;
-      if (!retryable) throw err;
+      if (!retryable || outOfTime(req)) throw err;
       // Only the vision model can read images, so image requests retry on the same model.
       const second = hasImage ? first : first === this.model ? this.visionModel : this.model;
       console.warn(`[ai] ${first} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); retrying on ${second}`);
@@ -244,7 +283,7 @@ export class GroqClient implements ModelClient {
       return await streamCall(this.streamConfig(), first, req, tell);
     } catch (err) {
       const retryable = !said && (!(err instanceof GroqHTTPError) || err.code === "tool_use_failed" || err.status === 429 || err.status >= 500);
-      if (!retryable) throw err;
+      if (!retryable || outOfTime(req)) throw err;
       const second = first === this.model ? this.visionModel : this.model;
       console.warn(`[ai] ${first} stream failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); retrying on ${second}`);
       return await streamCall(this.streamConfig(), second, req, onText);
@@ -277,7 +316,7 @@ export class GroqClient implements ModelClient {
       method: "POST",
       headers: { Authorization: `Bearer ${this.apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: callSignal(req, this.timeoutMs),
     });
     // Gemini wraps errors in a list; Groq sends one object.
     const raw = (await res.json().catch(() => null)) as OAIResponse | OAIResponse[] | null;
@@ -334,7 +373,7 @@ async function streamCall(
     method: "POST",
     headers: { Authorization: `Bearer ${client.apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(client.timeoutMs),
+    signal: callSignal(req, client.timeoutMs),
   });
   if (!res.ok || !res.body) {
     const raw = (await res.json().catch(() => null)) as OAIResponse | OAIResponse[] | null;
@@ -430,7 +469,7 @@ export class GeminiClient extends GroqClient {
         return await streamCall(this.streamConfig(), m, req, tell);
       } catch (err) {
         last = err;
-        if (!this.failed(m, err) || said) throw err;
+        if (!this.failed(m, err) || said || outOfTime(req)) throw err;
         console.warn(`[ai] ${m} stream failed (${err instanceof Error ? err.message.slice(0, 120) : String(err)}); trying the next Gemini model`);
       }
     }
@@ -473,7 +512,7 @@ export class GeminiClient extends GroqClient {
           const wait = Number(/retry in ([\d.]+)s/i.exec(err instanceof Error ? err.message : "")?.[1]) || 3600;
           this.coolUntil.set(m, Date.now() + wait * 1000);
         }
-        if (!retryable) throw err;
+        if (!retryable || outOfTime(req)) throw err;
         console.warn(`[ai] ${m} failed (${err instanceof Error ? err.message.slice(0, 120) : String(err)}); trying the next Gemini model`);
       }
     }
@@ -492,6 +531,7 @@ export class FallbackClient implements ModelClient {
     try {
       return await this.primary.create(req);
     } catch (err) {
+      if (outOfTime(req)) throw err;
       console.warn(`[ai] ${this.primary.name ?? "main AI"} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); using ${this.backup.name ?? "the backup"}`);
       // The other provider can't take this one's tool-call history (Gemini wants its own thought
       // signatures, Groq its own call format), so earlier tool steps go over as plain text.
@@ -505,7 +545,7 @@ export class FallbackClient implements ModelClient {
     try {
       return this.primary.stream ? await this.primary.stream(req, tell) : await this.primary.create(req).then((r) => { const t = textOf(r.content); if (t) tell(t); return r; });
     } catch (err) {
-      if (said) throw err;
+      if (said || outOfTime(req)) throw err;
       console.warn(`[ai] ${this.primary.name ?? "main AI"} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); using ${this.backup.name ?? "the backup"}`);
       const backupReq = { ...req, messages: toolsAsText(req.messages) };
       return this.backup.stream ? await this.backup.stream(backupReq, onText) : await this.backup.create(backupReq).then((r) => { const t = textOf(r.content); if (t) onText(t); return r; });
@@ -600,6 +640,10 @@ export class AI {
       speed?: "fast" | "smart";
       /** Stream: called with each piece of reply text as it's generated. */
       onText?: OnText;
+      /** Cap on one model call, the whole request's deadline, and the caller's cancel (see ModelRequest). */
+      timeoutMs?: number;
+      deadline?: number;
+      signal?: AbortSignal;
     },
   ): Promise<ModelResponse> {
     if (!this.client) throw new AIUnavailableError();
@@ -614,12 +658,19 @@ export class AI {
         ...(params.toolChoice ? { tool_choice: params.toolChoice } : {}),
         effort: params.effort ?? "low",
         ...(params.speed ? { speed: params.speed } : {}),
+        ...(params.timeoutMs ? { timeoutMs: params.timeoutMs } : {}),
+        ...(params.deadline ? { deadline: params.deadline } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
       };
       const onText = params.onText;
       response = onText && this.client.stream ? await this.client.stream(req, onText) : await this.client.create(req);
       if (onText && !this.client.stream) { const t = textOf(response.content); if (t) onText(t); }
     } catch (err) {
+      if (params.signal?.aborted) throw new AIAbortedError();
       console.error(`[ai] ${feature} failed after ${Date.now() - started} ms:`, err instanceof Error ? err.message : err);
+      // Say what went wrong, so the voice can answer the right way (wait a few seconds, or just ask again).
+      if (err instanceof GroqHTTPError && err.status === 429) throw new AIRateLimitError();
+      if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) throw new AITimeoutError();
       throw new AIRequestError();
     }
     console.info(`[ai] ${feature}: ${response.stop_reason} in ${Date.now() - started} ms`);

@@ -5,7 +5,13 @@ import App from "./App";
 import { SessionProvider } from "./session";
 // Self-hosted fonts (the production CSP only allows same-origin fonts).
 import "@fontsource-variable/outfit";
-import "@fontsource-variable/josefin-sans";
+// Josefin Sans as static weights, not the variable font: the variable file's "x" (and "k", "X")
+// is drawn as overlapping outlines without the overlap flag, which some renderers fill with a
+// gap where the strokes cross ("Expense Tracker" showed a broken x). Static fonts don't have that problem.
+import "@fontsource/josefin-sans/400.css";
+import "@fontsource/josefin-sans/500.css";
+import "@fontsource/josefin-sans/600.css";
+import "@fontsource/josefin-sans/700.css";
 import "./styles/restaurant.css";
 import "./styles/app.css";
 import "./styles/glass.css";
