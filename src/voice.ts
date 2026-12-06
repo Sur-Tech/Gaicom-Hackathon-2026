@@ -261,6 +261,14 @@ export function useVoiceChat(onHeard: (text: string) => void) {
 // ---------- hands-free conversation ----------
 
 export type TalkPhase = "idle" | "listening" | "thinking" | "speaking";
+
+/**
+ * When each stage of one spoken turn happened (ms since the epoch; 0 = didn't happen).
+ * speechEnd: the last words were heard. sent: the transcript went to the server (after the
+ * silence wait). reply: the answer came back. firstByte: the first piece of natural-voice audio
+ * arrived. playing: sound started (natural or browser voice).
+ */
+export interface TurnTiming { text: string; speechEnd: number; sent: number; reply: number; firstByte: number; playing: number; voice: "natural" | "browser" | "none" }
 const SILENCE_MS = 1200;
 
 /**
@@ -377,6 +385,8 @@ export interface HandsFreeOptions {
   onWake?: () => void;
   /** A short spoken "Yeah?" after the wake word, when no command followed it. */
   ackLine?: () => string | null;
+  /** Called with a turn's timings once its audio starts (or it ends without audio). */
+  onTiming?: (t: TurnTiming) => void;
 }
 
 /**
@@ -401,12 +411,26 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
     base: 0, len: 0, wakeIdx: -1, text: "", timer: 0 as unknown as ReturnType<typeof setTimeout>,
     queue: [] as { text: string; audio: Promise<Blob | null> }[], utter: null as SpeechSynthesisUtterance | null,
     audio: null as HTMLAudioElement | null, reply: "", fails: 0, speakId: 0,
+    /** When the latest words were heard, and the timing record of the turn in flight. */
+    heardAt: 0, turn: null as TurnTiming | null,
   });
+  /** Finish the turn's timing record and hand it over. */
+  const timed = (patch: Partial<TurnTiming>) => {
+    const t = r.current.turn;
+    if (!t) return;
+    Object.assign(t, patch);
+    if (t.playing || patch.voice === "none") {
+      r.current.turn = null;
+      optsRef.current.onTiming?.({ ...t });
+    }
+  };
   const setPhase = (p: TalkPhase) => { r.current.phase = p; setPhaseState(p); };
   const setDozing = (on: boolean) => { r.current.dozing = on; setDozingState(on); };
 
-  const silence = () => {
+  /** Stop any speech. keepTurn: about to say the reply, so the turn's timing record stays open. */
+  const silence = (keepTurn = false) => {
     const c = r.current;
+    if (c.turn?.reply && !keepTurn) timed({ voice: "none" });
     c.speakId++;
     c.queue = [];
     c.utter = null;
@@ -470,6 +494,8 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
     setSaying(next.text);
     const blob = await next.audio.catch(() => null);
     if (id !== c.speakId || !c.active) return; // interrupted while the audio was loading
+    const firstPiece = !!c.turn && !c.turn.playing;
+    if (firstPiece && blob) timed({ firstByte: c.turn!.firstByte || Date.now() });
     const rate = voicePrefs().rate;
     // Never silent: the natural voice first; if its recording can't play, the browser's voice says it.
     const browserVoice = () => {
@@ -481,6 +507,7 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
       const words = next.text.split(/\s+/).length;
       const watchdog = setTimeout(() => { if (r.current.utter === u) { window.speechSynthesis.cancel(); void speakNext(); } }, (words / (2.6 * u.rate)) * 1000 + 2500);
       u.onend = u.onerror = () => { clearTimeout(watchdog); if (r.current.utter === u) void speakNext(); };
+      if (firstPiece) u.onstart = () => timed({ playing: Date.now(), voice: "browser" });
       r.current.utter = u;
       window.speechSynthesis.speak(u);
     };
@@ -499,6 +526,7 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
       };
       el.onended = () => done(false);
       el.onerror = () => done(true);
+      if (firstPiece) el.onplaying = () => timed({ playing: Date.now(), voice: "natural" });
       c.audio = el;
       el.play().catch((err: unknown) => {
         if (err instanceof DOMException && err.name === "NotAllowedError") {
@@ -520,13 +548,14 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
     const words = next.text.split(/\s+/).length;
     const watchdog = setTimeout(() => { if (r.current.utter === u) { window.speechSynthesis.cancel(); void speakNext(); } }, (words / (2.6 * u.rate)) * 1000 + 2500);
     u.onend = u.onerror = () => { clearTimeout(watchdog); if (r.current.utter === u) void speakNext(); };
+    if (firstPiece) u.onstart = () => timed({ playing: Date.now(), voice: "browser" });
     c.utter = u;
     window.speechSynthesis.speak(u);
   };
 
   const say = (text: string) => {
     const c = r.current;
-    silence();
+    silence(true);
     c.reply = text;
     setReply(text);
     const fetchAudio = optsRef.current.fetchAudio;
@@ -536,7 +565,9 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
     c.queue = pieces.map((piece, i) => ({
       text: piece,
       audio: fetchAudio
-        ? fetchAudio(piece, { prev: pieces.slice(0, i).join(" ").slice(-300) || undefined, next: pieces.slice(i + 1).join(" ").slice(0, 300) || undefined }).catch(() => null)
+        ? fetchAudio(piece, { prev: pieces.slice(0, i).join(" ").slice(-300) || undefined, next: pieces.slice(i + 1).join(" ").slice(0, 300) || undefined })
+          .then((blob) => { if (i === 0 && blob && r.current.turn && !r.current.turn.firstByte) r.current.turn.firstByte = Date.now(); return blob; })
+          .catch(() => null)
         : Promise.resolve(null),
     }));
     setPhase("speaking");
@@ -555,15 +586,18 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
       return;
     }
     setPhase("thinking");
+    const sent = Date.now();
+    c.turn = { text, speechEnd: c.heardAt || sent, sent, reply: 0, firstByte: 0, playing: 0, voice: "none" };
     let answer: string | null;
     try {
       answer = await askRef.current(text);
     } catch (e) {
       answer = e instanceof Error && e.message ? e.message : "Sorry, I lost that one. Could you say it again?";
     }
-    if (!c.active) return;
+    if (c.turn) c.turn.reply = Date.now();
+    if (!c.active) { timed({ voice: "none" }); return; }
     if (answer) say(answer);
-    else toListening();
+    else { timed({ voice: "none" }); toListening(); }
   };
 
   /** Text heard since `base`, without the wake word itself. */
@@ -661,6 +695,7 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
         silence();
         setPhase("listening");
       }
+      if (text !== c.text) c.heardAt = Date.now();
       c.text = text;
       setHeard(text);
       armSilence();
@@ -733,7 +768,10 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
     setHeard(text);
     if (STOP_PHRASE.test(text)) { setReply("Talk soon!"); return; }
     setPhase("thinking");
+    const sent = Date.now();
+    c.turn = { text, speechEnd: 0, sent, reply: 0, firstByte: 0, playing: 0, voice: "none" };
     const answer = await askRef.current(text).catch((e) => (e instanceof Error ? e.message : "Something went wrong."));
+    timed({ reply: Date.now(), voice: "none" });
     setReply(answer ?? "");
     setPhase("idle");
     // eslint-disable-next-line react-hooks/exhaustive-deps

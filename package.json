@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit -p . && node scripts/bundle-vercel.mjs",
     "vercel:bundle": "node scripts/bundle-vercel.mjs",
     "render:start": "rm -f \"${DATABASE_FILE:-data/demo.db}\"* && npm run seed:demo && npm start",
-    "demo:reset":"rm -f data/demo.db data/demo.db-wal data/demo.db-shm"
+    "demo:reset": "rm -f data/demo.db data/demo.db-wal data/demo.db-shm",
+    "eval": "tsx --env-file-if-exists=.env scripts/eval-amicable.ts"
   },
   "repository": {
     "type": "git",

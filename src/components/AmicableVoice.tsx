@@ -9,7 +9,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { Ear, EarOff, Mic, Paperclip, Send, Square, Upload, X } from "lucide-react";
 import { api, upload } from "../api";
 import { useBiz, useSession } from "../session";
-import { DEFAULT_RATE, canPlaySound, englishVoices, pickVoice, setVoicePrefs, speakable, ttsAvailable, useHandsFree, voicePrefs, SpeechRecognitionImpl, type TalkPhase } from "../voice";
+import { DEFAULT_RATE, canPlaySound, englishVoices, pickVoice, setVoicePrefs, speakable, ttsAvailable, useHandsFree, voicePrefs, SpeechRecognitionImpl, type TalkPhase, type TurnTiming } from "../voice";
 import "../styles/memory.css";
 import "../styles/amicable-voice.css";
 import { notify } from "../notify";
@@ -17,7 +17,18 @@ import { keepPersonal, loadPersonal } from "../personal";
 import { SmartChips } from "./SmartChips";
 
 interface Action { kind: string; label: string; link?: string; undo?: { kind: string; id: string; available?: boolean } }
-interface Reply { sessionId: string; reply: string; actions?: Action[]; carry?: string; personal?: unknown }
+/** Where the server's time went on a turn (model calls and each tool, in ms). */
+interface ServerTiming { totalMs: number; path: "shortcut" | "model"; model: number[]; tools: { name: string; ms: number; ok: boolean }[] }
+interface Reply { sessionId: string; reply: string; actions?: Action[]; carry?: string; personal?: unknown; timing?: ServerTiming }
+const DEBUG_KEY = "amicable.debug";
+/** The timing overlay: on in development, or after opening the app once with ?debug=voice (?debug=off hides it). */
+function debugOn(): boolean {
+  if (typeof window === "undefined") return false;
+  const q = new URLSearchParams(window.location.search).get("debug");
+  if (q === "voice") localStorage.setItem(DEBUG_KEY, "1");
+  if (q === "off") localStorage.removeItem(DEBUG_KEY);
+  return import.meta.env.DEV || localStorage.getItem(DEBUG_KEY) === "1";
+}
 interface Toast { id: number; text: string; undo?: Action["undo"] }
 /** The command bar (Ctrl+K) asks Amicable through these events. */
 export const ASK_EVENT = "amicable:ask";
@@ -103,6 +114,17 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
   const sid = useRef<string | null>(sessionStorage.getItem(key));
   const where = useRef(loc.pathname);
   where.current = loc.pathname;
+  const [debug] = useState(debugOn);
+  const serverTiming = useRef<ServerTiming | null>(null);
+  const [timing, setTiming] = useState<{ client: TurnTiming; server: ServerTiming | null } | null>(null);
+  const onTiming = (client: TurnTiming) => {
+    const server = serverTiming.current;
+    serverTiming.current = null;
+    if (!debug) return;
+    setTiming({ client, server });
+    // Into the server log too, next to the server's own line for this turn.
+    void api(b("/amicable/timing"), { body: { ...stages(client, server), voice: client.voice, path: server?.path ?? null, tools: server?.tools.map((t) => t.name) ?? [] } }).catch(() => undefined);
+  };
 
   // Voice status, and stay in sync with the Settings page.
   useEffect(() => {
@@ -148,6 +170,7 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
     const started = Date.now();
     try {
       r = await api<Reply>(b("/assistant"), { body: { sessionId: sid.current, text, mode: "voice", carry: carry.current, personal: loadPersonal(business.id) } });
+      serverTiming.current = r.timing ?? null;
       keepPersonal(business.id, r.personal);
       // A long task finished while the owner looked elsewhere: tell them.
       if (Date.now() - started > 8000 && document.hidden) notify("amicable", "Amicable is done", r.reply.split("```")[0].slice(0, 140));
@@ -181,6 +204,7 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
     wake,
     onWake: () => setOpen(true),
     ackLine: () => ACKS[Math.floor(Math.random() * ACKS.length)],
+    onTiming,
   });
   // Warm the short replies in the natural voice so the wake-up answer is instant.
   useEffect(() => {
@@ -304,6 +328,7 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
             {talk.phase === "thinking" && <p className="amv-dots" aria-label="Thinking"><i /><i /><i /></p>}
           </div>
 
+          {debug && timing && <TimingOverlay t={timing} />}
           {talk.error && <p className="amv-error" role="alert">{talk.error}</p>}
           {attaching && <p className="amv-note" role="status">Uploading {attaching}…</p>}
           {!talk.canListen && <p className="amv-note">Voice isn't supported in this browser (try Chrome or Edge), so type instead.</p>}
@@ -338,6 +363,43 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
         {talk.dozing && !soundOk && !live && <em className="amv-fab-tip">click anywhere once so I can talk</em>}
       </button>
     </>
+  );
+}
+
+/** A turn's stages in ms: the wait for silence, the server, the network, the voice. null = didn't happen. */
+export function stages(c: TurnTiming, server: ServerTiming | null) {
+  const d = (a: number, b: number) => (a && b ? Math.max(0, b - a) : null);
+  const round = d(c.sent, c.reply);
+  return {
+    endpointMs: d(c.speechEnd, c.sent),
+    serverMs: server?.totalMs ?? null,
+    modelMs: server?.model.reduce((x, y) => x + y, 0) ?? null,
+    toolMs: server?.tools.reduce((x, y) => x + y.ms, 0) ?? null,
+    networkMs: round != null && server ? Math.max(0, round - server.totalMs) : null,
+    firstByteMs: d(c.reply, c.firstByte),
+    playMs: d(c.firstByte || c.reply, c.playing),
+    totalMs: d(c.speechEnd || c.sent, c.playing),
+  };
+}
+
+/** Dev-only: where the time went on the last turn. */
+function TimingOverlay({ t }: { t: { client: TurnTiming; server: ServerTiming | null } }) {
+  const st = stages(t.client, t.server);
+  const ms = (x: number | null) => (x == null ? "–" : `${x} ms`);
+  const rows: [string, number | null][] = [
+    ["speech end → sent (silence wait)", st.endpointMs],
+    [`server (${t.server?.path ?? "?"})`, st.serverMs],
+    [`  model ${t.server?.model.length ?? 0}× ${t.server?.model.join(" + ") ?? ""}`, st.modelMs],
+    ...(t.server?.tools ?? []).map((x): [string, number | null] => [`  ${x.name}${x.ok ? "" : " (failed)"}`, x.ms]),
+    ["network + overhead", st.networkMs],
+    ["reply → first audio byte", st.firstByteMs],
+    [`→ sound starts (${t.client.voice})`, st.playMs],
+    ["TOTAL speech end → sound", st.totalMs],
+  ];
+  return (
+    <div className="amv-timing" aria-label="Turn timing (dev)">
+      {rows.map(([k, v]) => <div key={k}><span>{k}</span><b>{ms(v)}</b></div>)}
+    </div>
   );
 }
 

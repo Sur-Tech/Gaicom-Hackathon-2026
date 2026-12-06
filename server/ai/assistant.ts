@@ -66,6 +66,22 @@ export interface AssistantAction {
 const MAX_ROUNDS = 8;
 export type ChatMode = "text" | "voice";
 
+/** What happened in one turn and how long each part took (server log, eval harness, dev overlay). */
+export interface TurnTrace {
+  mode: ChatMode;
+  /** "shortcut" = answered without a model call; "model" = at least one model call. */
+  path: "shortcut" | "model";
+  totalMs: number;
+  /** Each model call, in order: how long it took and how many tools it asked for. */
+  model: { ms: number; tools: number; inTokens: number; outTokens: number }[];
+  /** Each tool run, in order. */
+  tools: { name: string; input: unknown; ms: number; ok: boolean; result: string }[];
+}
+/** The part of a trace that's safe and small enough to send to the browser. */
+export function timingOf(t: TurnTrace) {
+  return { totalMs: t.totalMs, path: t.path, model: t.model.map((m) => m.ms), tools: t.tools.map((x) => ({ name: x.name, ms: x.ms, ok: x.ok })) };
+}
+
 /** A clear "yes" in the owner's latest words (and no "no"). */
 const YES = /\b(yes|yeah|yep|yup|sure|ok(ay)?|go ahead|do it|confirm(ed)?|please do|sounds good|absolutely|correct|that'?s right|affirmative)\b/i;
 const NO = /\b(no|nope|don'?t|do not|cancel that|stop|wait|hold on|never ?mind)\b/i;
@@ -647,14 +663,23 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
   }
 
   /** `carry` is the snapshot from the previous reply, so any server instance can continue the conversation. */
-  async chat(userId: string, userName: string, bid: string, sessionId: string | null, text: string, mode: ChatMode = "text", carry: string | null = null): Promise<{ sessionId: string; reply: string; actions: AssistantAction[]; tools: string[]; carry: string }> {
+  async chat(userId: string, userName: string, bid: string, sessionId: string | null, text: string, mode: ChatMode = "text", carry: string | null = null): Promise<{ sessionId: string; reply: string; actions: AssistantAction[]; tools: string[]; carry: string; trace: TurnTrace }> {
     if (!this.s.ai.available) throw new AIUnavailableError();
     const s = this.session(sessionId, userId, bid, carry);
-    const out = await this.converse(s, userId, userName, bid, text, mode);
-    return { ...out, carry: this.carryOf(s) };
+    const started = Date.now();
+    const trace: TurnTrace = { mode, path: "shortcut", totalMs: 0, model: [], tools: [] };
+    try {
+      const out = await this.converse(s, userId, userName, bid, text, mode, trace);
+      return { ...out, carry: this.carryOf(s), trace };
+    } finally {
+      trace.totalMs = Date.now() - started;
+      // One line per turn: where the time went.
+      const tools = trace.tools.map((t) => `${t.name}${t.ok ? "" : "!"}:${t.ms}`).join(" ") || "-";
+      console.info(`[turn] ${mode} ${trace.totalMs}ms ${trace.path} model=${trace.model.map((m) => m.ms).join("+") || "-"} tools=${tools}`);
+    }
   }
 
-  private async converse(s: AssistantSession, userId: string, userName: string, bid: string, text: string, mode: ChatMode): Promise<{ sessionId: string; reply: string; actions: AssistantAction[]; tools: string[] }> {
+  private async converse(s: AssistantSession, userId: string, userName: string, bid: string, text: string, mode: ChatMode, trace: TurnTrace): Promise<{ sessionId: string; reply: string; actions: AssistantAction[]; tools: string[] }> {
     let msg = String(text ?? "").trim().slice(0, 4000);
     if (!msg) throw new PlatformError(400, "Type a message first.");
     this.s.learning.checkIn(bid, userId, this.s.platform.getBusiness(bid).timezone);
@@ -699,12 +724,29 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       };
       // Shortcuts: "yes" to a pending action, "show me the kitchen", "mark order 12 ready" run
       // directly, without a model call: instant, and they don't use up the AI rate limit.
+      /** Run a tool and record it in the trace. */
+      const runTimed = async (name: string, input: unknown) => {
+        const t0 = Date.now();
+        const row = { name, input, ms: 0, ok: false, result: "" };
+        trace.tools.push(row);
+        try {
+          const out = await this.run(b, s, userName, name, input, actions);
+          row.ok = !(out && typeof out === "object" && (out as { ok?: unknown }).ok === false);
+          row.result = JSON.stringify(out).slice(0, 4000);
+          return out;
+        } catch (err) {
+          row.result = JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) });
+          throw err;
+        } finally {
+          row.ms = Date.now() - t0;
+        }
+      };
       const direct = this.shortcut(bid, s, msg);
       if (direct) {
         let out: Record<string, unknown> | null = null;
         try {
           used.push(direct.name);
-          out = (await this.run(b, s, userName, direct.name, direct.input, actions)) as Record<string, unknown>;
+          out = (await runTimed(direct.name, direct.input)) as Record<string, unknown>;
         } catch (err) {
           if (!(err instanceof PlatformError || err instanceof ServiceError)) throw err;
         }
@@ -715,9 +757,12 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         }
       }
       for (let round = 0; round < MAX_ROUNDS; round++) {
+        trace.path = "model";
+        const m0 = Date.now();
         const res = await this.s.ai.create(bid, "assistant", {
           system, messages: recent(s.messages), tools, maxTokens: voice ? 1500 : 6000, effort: voice ? "low" : "medium",
         });
+        trace.model.push({ ms: Date.now() - m0, tools: res.content.filter((c) => c.type === "tool_use").length, inTokens: res.usage?.input_tokens ?? 0, outTokens: res.usage?.output_tokens ?? 0 });
         s.messages.push({ role: "assistant", content: res.content as ContentBlock[] });
         const uses = res.content.filter((c): c is ToolUseBlock => c.type === "tool_use");
         if (res.stop_reason !== "tool_use" || !uses.length) return finish(textOf(res.content as ContentBlock[]) || "Done.");
@@ -727,7 +772,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           let isError = false;
           try {
             used.push(u.name);
-            out = await this.run(b, s, userName, u.name, u.input, actions);
+            out = await runTimed(u.name, u.input);
           } catch (err) {
             isError = true;
             const known = err instanceof PlatformError || err instanceof ServiceError || err instanceof AIUnavailableError;

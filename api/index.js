@@ -5734,6 +5734,9 @@ function simulateWeek(live, bid, days = 7) {
 var formatDay = (date) => (/* @__PURE__ */ new Date(`${date}T12:00:00Z`)).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "short", day: "numeric" });
 var listWords = (xs) => xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : xs[0] ?? "";
 var MAX_ROUNDS = 8;
+function timingOf(t) {
+  return { totalMs: t.totalMs, path: t.path, model: t.model.map((m) => m.ms), tools: t.tools.map((x) => ({ name: x.name, ms: x.ms, ok: x.ok })) };
+}
 var YES = /\b(yes|yeah|yep|yup|sure|ok(ay)?|go ahead|do it|confirm(ed)?|please do|sounds good|absolutely|correct|that'?s right|affirmative)\b/i;
 var NO = /\b(no|nope|don'?t|do not|cancel that|stop|wait|hold on|never ?mind)\b/i;
 var saysYes = (text) => YES.test(text) && !NO.test(text);
@@ -6346,10 +6349,18 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
   async chat(userId, userName, bid, sessionId, text, mode = "text", carry = null) {
     if (!this.s.ai.available) throw new AIUnavailableError();
     const s = this.session(sessionId, userId, bid, carry);
-    const out = await this.converse(s, userId, userName, bid, text, mode);
-    return { ...out, carry: this.carryOf(s) };
+    const started = Date.now();
+    const trace = { mode, path: "shortcut", totalMs: 0, model: [], tools: [] };
+    try {
+      const out = await this.converse(s, userId, userName, bid, text, mode, trace);
+      return { ...out, carry: this.carryOf(s), trace };
+    } finally {
+      trace.totalMs = Date.now() - started;
+      const tools = trace.tools.map((t) => `${t.name}${t.ok ? "" : "!"}:${t.ms}`).join(" ") || "-";
+      console.info(`[turn] ${mode} ${trace.totalMs}ms ${trace.path} model=${trace.model.map((m) => m.ms).join("+") || "-"} tools=${tools}`);
+    }
   }
-  async converse(s, userId, userName, bid, text, mode) {
+  async converse(s, userId, userName, bid, text, mode, trace) {
     let msg = String(text ?? "").trim().slice(0, 4e3);
     if (!msg) throw new PlatformError(400, "Type a message first.");
     this.s.learning.checkIn(bid, userId, this.s.platform.getBusiness(bid).timezone);
@@ -6388,12 +6399,28 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         if (!voice) this.s.memory.observe(bid, userId, userName, b.name, s.turns);
         return { sessionId: s.id, reply, actions, tools: used };
       };
+      const runTimed = async (name, input) => {
+        const t0 = Date.now();
+        const row = { name, input, ms: 0, ok: false, result: "" };
+        trace.tools.push(row);
+        try {
+          const out = await this.run(b, s, userName, name, input, actions);
+          row.ok = !(out && typeof out === "object" && out.ok === false);
+          row.result = JSON.stringify(out).slice(0, 4e3);
+          return out;
+        } catch (err) {
+          row.result = JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) });
+          throw err;
+        } finally {
+          row.ms = Date.now() - t0;
+        }
+      };
       const direct = this.shortcut(bid, s, msg);
       if (direct) {
         let out = null;
         try {
           used.push(direct.name);
-          out = await this.run(b, s, userName, direct.name, direct.input, actions);
+          out = await runTimed(direct.name, direct.input);
         } catch (err) {
           if (!(err instanceof PlatformError || err instanceof ServiceError)) throw err;
         }
@@ -6404,6 +6431,8 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         }
       }
       for (let round = 0; round < MAX_ROUNDS; round++) {
+        trace.path = "model";
+        const m0 = Date.now();
         const res = await this.s.ai.create(bid, "assistant", {
           system,
           messages: recent(s.messages),
@@ -6411,6 +6440,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           maxTokens: voice ? 1500 : 6e3,
           effort: voice ? "low" : "medium"
         });
+        trace.model.push({ ms: Date.now() - m0, tools: res.content.filter((c) => c.type === "tool_use").length, inTokens: res.usage?.input_tokens ?? 0, outTokens: res.usage?.output_tokens ?? 0 });
         s.messages.push({ role: "assistant", content: res.content });
         const uses = res.content.filter((c) => c.type === "tool_use");
         if (res.stop_reason !== "tool_use" || !uses.length) return finish(textOf(res.content) || "Done.");
@@ -6420,7 +6450,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           let isError = false;
           try {
             used.push(u.name);
-            out = await this.run(b, s, userName, u.name, u.input, actions);
+            out = await runTimed(u.name, u.input);
           } catch (err) {
             isError = true;
             const known2 = err instanceof PlatformError || err instanceof ServiceError || err instanceof AIUnavailableError;
@@ -9078,8 +9108,29 @@ The link works once. If you didn't ask for this, ignore this email; your passwor
     const c = ctx(req);
     const body = parse(z2.object({ sessionId: z2.string().max(80).nullish(), text: z2.string().min(1).max(4e3), mode: z2.enum(["text", "voice"]).optional(), carry: z2.string().max(12e4).nullish(), personal: z2.unknown().optional() }), req.body);
     assistant.adopt(c.business.id, c.user.id, personalFrom(body.personal));
-    const out = await assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "text", body.carry ?? null);
-    return { ...out, personal: assistant.personalOf(c.business.id, c.user.id) };
+    const { trace, ...out } = await assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "text", body.carry ?? null);
+    return { ...out, timing: timingOf(trace), personal: assistant.personalOf(c.business.id, c.user.id) };
+  });
+  const timingLimit = limiter(120, 6e4);
+  app.post("/api/b/:bid/amicable/timing", async (req) => {
+    timingLimit(req, "timing");
+    const n = z2.number().int().min(0).max(6e5).nullable();
+    const t = parse(z2.object({
+      endpointMs: n,
+      serverMs: n,
+      modelMs: n,
+      toolMs: n,
+      networkMs: n,
+      firstByteMs: n,
+      playMs: n,
+      totalMs: n,
+      voice: z2.enum(["natural", "browser", "none"]),
+      path: z2.enum(["shortcut", "model"]).nullable(),
+      tools: z2.array(z2.string().max(60)).max(20)
+    }), req.body);
+    const f = (x) => x == null ? "-" : String(x);
+    console.info(`[voice-turn] total=${f(t.totalMs)} silence=${f(t.endpointMs)} server=${f(t.serverMs)} (model=${f(t.modelMs)} tools=${f(t.toolMs)}) net=${f(t.networkMs)} firstByte=${f(t.firstByteMs)} play=${f(t.playMs)} voice=${t.voice} path=${t.path ?? "-"} ${t.tools.join(",")}`);
+    return { ok: true };
   });
   app.post("/api/b/:bid/amicable/undo", async (req) => {
     const c = ctx(req);
@@ -9155,7 +9206,11 @@ The link works once. If you didn't ask for this, ignore this email; your passwor
       prev: z2.string().max(1e3).optional(),
       next: z2.string().max(1e3).optional()
     }), req.body);
+    const t0 = Date.now();
     const out = await s.voice.speak(c.business.id, body.text, { prev: body.prev, next: body.next });
+    const ms = Date.now() - t0;
+    console.info(`[tts] ${out ? "audio" : "browser voice"} for ${body.text.length} chars in ${ms}ms`);
+    reply.header("x-tts-ms", String(ms));
     if (!out) return reply.status(204).send();
     return reply.header("Content-Type", out.type).header("Cache-Control", "private, max-age=3600").send(out.audio);
   });

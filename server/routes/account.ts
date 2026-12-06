@@ -2,7 +2,7 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import type { Services } from "../services";
-import type { Assistant } from "../ai/assistant";
+import { timingOf, type Assistant } from "../ai/assistant";
 import { SESSION_COOKIE, SESSION_TTL_MS, RESET_TTL_MS, AuthError } from "../auth";
 import { BUSINESS_CATEGORIES, ROLES, TIMEZONES, WEEKDAYS } from "../../shared/platform";
 import type { MeResponse } from "../../shared/platformTypes";
@@ -337,8 +337,23 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
     // carry: the signed snapshot from the last reply, so another server instance can continue the conversation.
     const body = parse(z.object({ sessionId: z.string().max(80).nullish(), text: z.string().min(1).max(4000), mode: z.enum(["text", "voice"]).optional(), carry: z.string().max(120_000).nullish(), personal: z.unknown().optional() }), req.body);
     assistant.adopt(c.business.id, c.user.id, personalFrom(body.personal));
-    const out = await assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "text", body.carry ?? null);
-    return { ...out, personal: assistant.personalOf(c.business.id, c.user.id) };
+    const { trace, ...out } = await assistant.chat(c.user.id, c.user.name, c.business.id, body.sessionId ?? null, body.text, body.mode ?? "text", body.carry ?? null);
+    // timing: where the server's time went (model calls, each tool), for the dev overlay.
+    return { ...out, timing: timingOf(trace), personal: assistant.personalOf(c.business.id, c.user.id) };
+  });
+
+  // The browser's side of a voice turn's timing (dev overlay on): into the server log, one line.
+  const timingLimit = limiter(120, 60_000);
+  app.post("/api/b/:bid/amicable/timing", async (req) => {
+    timingLimit(req, "timing");
+    const n = z.number().int().min(0).max(600_000).nullable();
+    const t = parse(z.object({
+      endpointMs: n, serverMs: n, modelMs: n, toolMs: n, networkMs: n, firstByteMs: n, playMs: n, totalMs: n,
+      voice: z.enum(["natural", "browser", "none"]), path: z.enum(["shortcut", "model"]).nullable(), tools: z.array(z.string().max(60)).max(20),
+    }), req.body);
+    const f = (x: number | null) => (x == null ? "-" : String(x));
+    console.info(`[voice-turn] total=${f(t.totalMs)} silence=${f(t.endpointMs)} server=${f(t.serverMs)} (model=${f(t.modelMs)} tools=${f(t.toolMs)}) net=${f(t.networkMs)} firstByte=${f(t.firstByteMs)} play=${f(t.playMs)} voice=${t.voice} path=${t.path ?? "-"} ${t.tools.join(",")}`);
+    return { ok: true };
   });
 
   // Undo something Amicable just did (task, booking, menu toggle, expense, memory note).
@@ -427,7 +442,11 @@ export function accountRoutes(app: FastifyInstance, s: Services, assistant: Assi
       prev: z.string().max(1000).optional(),
       next: z.string().max(1000).optional(),
     }), req.body);
+    const t0 = Date.now();
     const out = await s.voice.speak(c.business.id, body.text, { prev: body.prev, next: body.next });
+    const ms = Date.now() - t0;
+    console.info(`[tts] ${out ? "audio" : "browser voice"} for ${body.text.length} chars in ${ms}ms`);
+    reply.header("x-tts-ms", String(ms));
     if (!out) return reply.status(204).send();
     return reply.header("Content-Type", out.type).header("Cache-Control", "private, max-age=3600").send(out.audio);
   });
