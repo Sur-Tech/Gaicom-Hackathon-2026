@@ -854,7 +854,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     // Only for today: another day ("tomorrow", "Friday night") goes to get_weather / get_expected_crowd,
     // and a request that just mentions a weather word ("rename the cooler temperature log") isn't one.
     const otherDay = /\b(tomorrow|yesterday|week|weekend|next|mon|monday|tue|tues|tuesday|wed|wednesday|thu|thur|thurs|thursday|fri|friday|sat|saturday|sun|sunday|\d{1,2}(st|nd|rd|th))\b/.test(said);
-    const notWeather = /\b(email|call|text|task|remind|order for|orders?|kitchen|tickets?|queue|oven|reorder|rename|delete|remove|file|document|log|checklist|cooler|menu|add|update|change|set|book|invoice|expense|draft|write)\b/.test(said);
+    const notWeather = /\b(email|call|text|task|remind|order for|orders?|kitchen|prep|prepare|plan|staff|schedule|tickets?|queue|oven|reorder|rename|delete|remove|file|document|log|checklist|cooler|menu|add|update|change|set|book|invoice|expense|draft|write)\b/.test(said);
     if ((tonight || /\b(weather|rain|snow|temperature|how busy|busy tonight|crowd|rush|how slammed)\b/.test(said)) && said.split(" ").length <= 16 && !otherDay && !notWeather) {
       return { name: "today_outlook", input: { crowd: this.on(bid, "kitchen_display") || this.on(bid, "menu") } };
     }

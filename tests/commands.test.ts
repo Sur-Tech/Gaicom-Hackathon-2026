@@ -154,7 +154,7 @@ describe("20 commands, every tool", () => {
     const env = await makeEnv({ client: m.client });
     const r = await restaurant(env.s, "Slice Spot");
     const a = new Assistant(env.s);
-    for (const say of ["What's the weather tomorrow?", "How busy will we be Friday night?", "Rename the cooler temperature log to Cooler log", "How busy is the kitchen right now?"]) {
+    for (const say of ["What's the weather tomorrow?", "How busy will we be Friday night?", "Rename the cooler temperature log to Cooler log", "How busy is the kitchen right now?", "What should I prep before the dinner rush tonight?"]) {
       const before = m.calls.length;
       await a.chat(r.user.id, "Sam", r.business.id, null, say, "voice");
       expect(m.calls.length, say).toBeGreaterThan(before);
