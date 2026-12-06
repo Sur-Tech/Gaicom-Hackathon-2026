@@ -283,6 +283,21 @@ export function auditMarkdown(local: AuditReport, live: AuditReport | null): str
     "|---|---|---|---|",
     ...local.env.map((e) => `| ${e.name} | ${e.for} | ${e.set ? "yes" : "no"} | ${live ? (live.env.find((x) => x.name === e.name)?.set ? "yes" : "no") : "?"} |`),
     "",
+    `Missing on Vercel: ${live ? live.env.filter((e) => !e.set).map((e) => e.name).join(", ") || "none" : "not checked"}.`,
+    "",
+    "## Following directions",
+    "",
+    "tests/commands.test.ts runs 20 commands that cover every tool with a scripted model and checks the arguments and results; scripts/command-eval.ts runs the same 20 against the real model on the live site (results in docs/command-eval.md).",
+    "",
+    "## Still shaky: avoid in the demo",
+    "",
+    "- **Real phone calls.** Twilio refuses every call until the account's identity check (Trust Hub / KYC) is approved. Amicable reads the call back, and if you say yes it says in one sentence that Twilio is blocking it. Show the read-back and say \"no\".",
+    "- **Follow-ups that depend on something you just changed, on the demo login.** Vercel runs several copies of the server and the demo restaurant isn't shared between them (on purpose, so visitors can't break each other's demo). Now and then a follow-up (\"move that booking\") lands on a copy that never saw the first step. Put multi-step requests in one sentence, or sign up a real business: real businesses are saved in Supabase and work across copies.",
+    "- **Rapid-fire requests.** The free AI tiers allow only so many words a minute. Leave a few seconds between commands; if it's swamped Amicable says so and you can repeat. Switching providers mid-task now works.",
+    "- **Wake word outside Chrome/Edge.** It uses the browser's speech service (Chrome, Edge, Safari; not Firefox), and the page needs one click before Amicable can talk. In a loud room it can't pick out one voice.",
+    "- **Emailing made-up addresses.** Email really sends from the connected Gmail; demo suppliers use .example addresses that bounce. Email yourself for the demo.",
+    "- **Simulate a week** only works on the demo restaurant and fills the server copy that ran it.",
+    "",
   ];
   return lines.join("\n");
 }
