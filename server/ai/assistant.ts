@@ -503,7 +503,7 @@ export class Assistant {
     }
     if (this.on(bid, "doc_generator")) {
       t.push({
-        name: "draft_document", strict: true, description: "Write and SAVE a document draft (letter, proposal, service agreement, form, policy). Returns a link the user can open and edit.",
+        name: "draft_document", strict: true, description: "Write and SAVE a document draft (letter, thank-you note, proposal, service agreement, form, policy). Use it whenever the owner asks you to draft or write one of these: never write the letter in the chat instead. Returns a link the user can open and edit.",
         input_schema: obj({ doc_type: { type: "string", enum: Object.keys(DOC_TYPES) }, instructions: { type: "string", description: "Everything the document should contain, including names, amounts and terms the user gave." } }),
       });
     }
@@ -774,7 +774,11 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     }
     // Weather / "how busy tonight": answered from live data on the server (no model call, nothing invented).
     const tonight = /\b(how'?s|how is|what'?s|what is|how does|how do)\b.*\b(tonight|this evening|dinner rush|the night)\b.*\b(look|looking|shaping up|going to be|gonna be|seem)\b/.test(said);
-    if ((tonight || /\b(weather|rain|snow|temperature|how busy|busy tonight|crowd|rush|how slammed)\b/.test(said)) && said.split(" ").length <= 16 && !/\b(email|call|text|task|remind|order for|reorder)\b/.test(said)) {
+    // Only for today: another day ("tomorrow", "Friday night") goes to get_weather / get_expected_crowd,
+    // and a request that just mentions a weather word ("rename the cooler temperature log") isn't one.
+    const otherDay = /\b(tomorrow|yesterday|week|weekend|next|mon|monday|tue|tues|tuesday|wed|wednesday|thu|thur|thurs|thursday|fri|friday|sat|saturday|sun|sunday|\d{1,2}(st|nd|rd|th))\b/.test(said);
+    const notWeather = /\b(email|call|text|task|remind|order for|reorder|rename|delete|remove|file|document|log|checklist|cooler|menu|add|update|change|set|book|invoice|expense|draft|write)\b/.test(said);
+    if ((tonight || /\b(weather|rain|snow|temperature|how busy|busy tonight|crowd|rush|how slammed)\b/.test(said)) && said.split(" ").length <= 16 && !otherDay && !notWeather) {
       return { name: "today_outlook", input: { crowd: this.on(bid, "kitchen_display") || this.on(bid, "menu") } };
     }
     const ord = said.match(/^mark (?:order )?(?:number )?#?(\d+) (?:as )?(ready|completed|complete|picked up|preparing|baking|in the oven)$/);
@@ -915,18 +919,18 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     const now = this.s.clock();
     const q = String(who ?? "").toLowerCase().trim();
     // Loose on purpose: "Casey's tasting", "Casey Lee", "the tasting" all find it; a wrong date falls back to any date.
-    const words = q.replace(/'s/g, "").split(/s+/).filter((w) => w.length > 2 && !["the", "with", "for", "appointment", "booking", "event"].includes(w));
+    const words = q.replace(/['’]s\b/g, "").split(/\s+/).filter((w) => w.length > 2 && !["the", "with", "for", "appointment", "booking", "event"].includes(w));
     const hit = (a: { customerName: string; service: string }) => {
       const n = a.customerName.toLowerCase();
       const sv = a.service.toLowerCase();
-      return n.includes(q) || sv.includes(q) || (!!n && q.includes(n)) || words.some((w) => n.split(/s+/).includes(w)) || (words.length > 0 && words.every((w) => sv.includes(w)));
+      return n.includes(q) || sv.includes(q) || (!!n && q.includes(n)) || words.some((w) => n.split(/\s+/).includes(w)) || (words.length > 0 && words.every((w) => sv.includes(w)));
     };
     const all = ws.listAppointments(now - 86_400_000, now + 120 * 86_400_000).filter((a) => a.status !== "cancelled" && hit(a));
     let list = all.filter((a) => !date || localDate(a.startsAt, tz) === date);
     if (!list.length && date) list = all;
     // A name and a service together ("Casey's tasting") narrow it down.
     if (list.length > 1) {
-      const both = list.filter((a) => words.some((w) => a.customerName.toLowerCase().split(/s+/).includes(w)) && words.some((w) => a.service.toLowerCase().includes(w)));
+      const both = list.filter((a) => words.some((w) => a.customerName.toLowerCase().split(/\s+/).includes(w)) && words.some((w) => a.service.toLowerCase().includes(w)));
       if (both.length) list = both;
     }
     if (!list.length) return { error: `No upcoming appointment for "${who}"${date ? ` on ${date}` : ""}.` };

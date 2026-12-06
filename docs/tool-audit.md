@@ -1,6 +1,6 @@
 # Amicable tool audit
 
-Local run: 2026-12-06T01:43:21.208Z · Vercel run: 2026-12-06T01:43:30.940Z · business: Amicable
+Local run: 2026-12-06T02:08:14.912Z · Vercel run: 2026-12-06T02:08:25.160Z · business: Amicable
 
 Each tool is called the way Amicable calls it (same code and yes-gates) with a correct input, a missing input and a bad input, on a throwaway copy of a freshly seeded demo database. Email and calls are captured, never sent. Actions that send, delete or spend must ask for a yes first; the correct case answers yes.
 

@@ -4,7 +4,8 @@
 import { describe, expect, it } from "vitest";
 import { makeEnv, restaurant, scriptedClient, text, toolUse, lastToolResults } from "./helpers";
 import { Assistant } from "../server/ai/assistant";
-import { COMMAND_SUITE } from "../server/ai/commandSuite";
+import { COMMAND_SUITE, FULL_SUITE } from "../server/ai/commandSuite";
+import { TOOLS } from "../shared/platform";
 import { Mailer } from "../server/mailer";
 import { Caller } from "../server/caller";
 import { getSetting } from "../server/db";
@@ -123,5 +124,40 @@ describe("20 commands, every tool", () => {
     const out = await new Assistant(env.s).chat(r.user.id, "Sam", r.business.id, null, "Add a stromboli to the menu", "text");
     expect(out.reply).toBe("What's the price for Stromboli?");
     expect(getSetting<Menu>(env.s.db, r.business.id, "menu")!.items.some((i) => i.name === "Stromboli")).toBe(false);
+  });
+
+  it("the full command set (scripts/command-eval.ts) drives every one of Amicable's tools", async () => {
+    const env = await makeEnv();
+    const r = await restaurant(env.s, "Slice Spot");
+    env.s.db.prepare("UPDATE businesses SET is_demo = 1 WHERE id = ?").run(r.business.id);
+    env.s.platform.chooseTools(r.business.id, TOOLS.map((t) => t.id), null);
+    const covered = new Set(FULL_SUITE.flatMap((c) => c.tools));
+    expect(new Assistant(env.s).toolNames(r.business.id).filter((t) => !covered.has(t))).toEqual([]);
+  });
+
+  it("finds an appointment by \"Casey Lee's tasting\" (name with 's plus the service)", async () => {
+    const m = scriptedClient((req) => (lastToolResults(req.messages) ? text("Done.") : toolUse({ name: "update_appointment", input: { customer_name: "Casey Lee's tasting", date: null, new_date: null, new_time: "16:00", service: null, duration_min: null, notes: null, cancel: false } })));
+    const env = await makeEnv({ client: m.client });
+    const r = await restaurant(env.s, "Slice Spot");
+    env.s.platform.chooseTools(r.business.id, TOOLS.map((t) => t.id), null);
+    const ws = env.s.workspace(r.business.id);
+    const start = env.s.clock() + 86_400_000;
+    ws.createAppointment({ customerName: "Casey Lee", service: "Catering tasting", startsAt: start, durationMin: 45 });
+    await new Assistant(env.s).chat(r.user.id, "Sam", r.business.id, null, "Move Casey Lee's tasting to 4 PM", "voice");
+    const res = lastToolResults(m.calls[m.calls.length - 1].messages)![0] as { ok: boolean; error?: string };
+    expect(res.error).toBeUndefined();
+    expect(res.ok).toBe(true);
+  });
+
+  it("the quick weather answer is only for today: other days and other requests go to the model", async () => {
+    const m = scriptedClient(() => text("ok"));
+    const env = await makeEnv({ client: m.client });
+    const r = await restaurant(env.s, "Slice Spot");
+    const a = new Assistant(env.s);
+    for (const say of ["What's the weather tomorrow?", "How busy will we be Friday night?", "Rename the cooler temperature log to Cooler log"]) {
+      const before = m.calls.length;
+      await a.chat(r.user.id, "Sam", r.business.id, null, say, "voice");
+      expect(m.calls.length, say).toBeGreaterThan(before);
+    }
   });
 });
