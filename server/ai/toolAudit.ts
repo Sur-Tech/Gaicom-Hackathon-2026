@@ -95,7 +95,7 @@ export const UI_ACTIONS: { page: string; action: string; tool: string | null }[]
   { page: "Demo", action: "Fill a realistic week of orders and bookings", tool: "simulate_week" },
 ];
 
-interface Ctx { today: string; tomorrow: string; order: number; customer: string; customerId: string; doc: string; docId: string; invoice: string; taskId: string; apptCustomer: string; expense: string }
+interface Ctx { onItem: string; today: string; tomorrow: string; order: number; customer: string; customerId: string; doc: string; docId: string; invoice: string; taskId: string; apptCustomer: string; expense: string }
 interface Case { kind: CaseKind; input: (c: Ctx) => unknown; expect?: "ok" | "refused" | "any"; confirm?: boolean }
 const c3 = (correct: (c: Ctx) => unknown, missing: unknown = {}, bad: unknown = { nonsense: 42 }, opts: { tolerant?: boolean; confirm?: boolean } = {}): Case[] => [
   { kind: "correct", input: correct, confirm: opts.confirm },
@@ -130,10 +130,10 @@ const CASES: Record<string, Case[]> = {
   set_order_status: c3((c) => ({ order_number: c.order, status: "ready" }), {}, { order_number: 999999, status: "ready" }),
   schedule_regular_order: c3(() => ({ customer_name: "Audit Rae", phone: null, items: [item("cheese", "large", 1)], days: ["Friday"], pickup_time: "6 PM", notes: null }), {}, { customer_name: "Rae", phone: null, items: [item("cheese", "large", 1)], days: ["Blursday"], pickup_time: "noonish", notes: null }, { confirm: true }),
   cancel_regular_order: c3(() => ({ customer_name: "Audit Rae" }), {}, { customer_name: "Nobody Atall" }, { confirm: true }),
-  add_menu_item: c3(() => ({ name: "Calzone", kind: "side", price_dollars: 14, size_prices: null, description: "Ricotta, mozzarella, ham" }), {}, { name: "Free Lunch", kind: "side", price_dollars: -5, size_prices: null, description: null }),
-  update_menu_item: c3(() => ({ item: "calzone", new_name: null, price_dollars: 15, size_prices: null, description: null }), {}, { item: "unicorn steak", new_name: null, price_dollars: 3, size_prices: null, description: null }),
-  set_menu_item_available: c3(() => ({ item: "garlic knots", available: false }), {}, { item: "unicorn steak", available: false }, { confirm: true }),
-  set_specials: c3((c) => ({ date: c.tomorrow, items: ["calzone"], note: null, replace: null }), {}, { date: "someday", items: ["unicorn steak"], note: null, replace: null }),
+  add_menu_item: c3(() => ({ name: "Audit Stromboli", kind: "side", price_dollars: 14, size_prices: null, description: "Ricotta, mozzarella, ham" }), {}, { name: "Free Lunch", kind: "side", price_dollars: -5, size_prices: null, description: null }),
+  update_menu_item: c3(() => ({ item: "audit stromboli", new_name: null, price_dollars: 15, size_prices: null, description: null }), {}, { item: "unicorn steak", new_name: null, price_dollars: 3, size_prices: null, description: null }),
+  set_menu_item_available: c3((c) => ({ item: c.onItem, available: false }), {}, { item: "unicorn steak", available: false }, { confirm: true }),
+  set_specials: c3((c) => ({ date: c.tomorrow, items: ["audit stromboli"], note: null, replace: null }), {}, { date: "someday", items: ["unicorn steak"], note: null, replace: null }),
   update_kitchen_settings: c3(() => ({ ovens: 8, cooks: null }), {}, { ovens: -3, cooks: null }),
   list_tasks: c3(() => ({ include_done: false }), {}, { include_done: "maybe" }, { tolerant: true }),
   create_task: c3((c) => ({ title: "Audit: call the plumber", notes: null, due_date: c.tomorrow, due_time: null, priority: "normal" }), {}, { title: "x", notes: null, due_date: "next blue moon", due_time: null, priority: "normal" }),
@@ -141,7 +141,7 @@ const CASES: Record<string, Case[]> = {
   complete_task: c3((c) => ({ task_id: c.taskId }), {}, { task_id: "no-such-task" }),
   delete_task: c3((c) => ({ task: c.taskId }), {}, { task: "no-such-task" }, { confirm: true }),
   find_customers: c3((c) => ({ query: c.customer }), {}, { query: 99 }, { tolerant: true }),
-  create_customer: c3(() => ({ name: "Audit Casey", phone: "(555) 010-3333", email: "casey@example.com", notes: null, lead_stage: null }), {}, { name: "", phone: null, email: null, notes: null, lead_stage: null }),
+  create_customer: c3(() => ({ name: "Audit Casey", phone: "(555) 010-3939", email: "audit.casey@example.com", notes: null, lead_stage: null }), {}, { name: "", phone: null, email: null, notes: null, lead_stage: null }),
   update_customer: c3(() => ({ customer: "Audit Casey", new_name: null, phone: null, email: null, notes: "Likes extra crispy", lead_stage: null }), {}, { customer: "Nobody Atall", new_name: null, phone: null, email: null, notes: "x", lead_stage: null }),
   delete_customer: c3(() => ({ customer: "Audit Casey" }), {}, { customer: "Nobody Atall" }, { confirm: true }),
   list_appointments: c3((c) => ({ from_date: c.today, days: 7 }), {}, { from_date: "whenever", days: -4 }, { tolerant: true }),
@@ -210,8 +210,11 @@ export async function runToolAudit(live: Services, bid: string, opts: { userId?:
     const doc = s.docs.createGenerated(bid, { title: "Audit walk-in cooler checklist", content: "Check the walk-in cooler is at 38F or below every morning. Log it on the clipboard.", category: "Other", docType: "other", aiDraft: false });
     const inv = ws.createInvoice({ kind: "invoice", customerName: "Audit Party", items: [{ description: "Tray", quantity: 1, unitCents: 5000 }], taxRatePct: 6.625, dueInDays: 14, status: "sent" });
     const task = ws.createTask({ title: "Audit: restock napkins", priority: "normal", source: "manual" });
+    // An item that's on the menu right now, to take off (and put back on afterwards in the copy).
+    const menuNow = s.orders(bid).getMenuOrNull();
+    const onItem = menuNow?.items.find((x) => x.available !== false && x.kind !== "pizza")?.name ?? "garlic knots";
     const ctx: Ctx = {
-      today, tomorrow: addDays(today, 1), order, customer: cust.name, customerId: cust.id, doc: doc.title, docId: doc.id, invoice: inv.number,
+      onItem, today, tomorrow: addDays(today, 1), order, customer: cust.name, customerId: cust.id, doc: doc.title, docId: doc.id, invoice: inv.number,
       taskId: task.id, apptCustomer: "Audit Morgan", expense: "Audit Supply",
     };
     const a = new Assistant(s);
