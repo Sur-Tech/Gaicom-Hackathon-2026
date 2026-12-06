@@ -45,7 +45,7 @@ interface AssistantSession {
   /** Plain user/assistant text of recent turns, for background learning. */
   turns: { user: string; assistant: string }[];
   /** An action waiting for the owner's "yes" (set by a tool that returned needs_confirmation). */
-  pending: { tool: string; key: string; turn: number; summary: string; input: unknown } | null;
+  pending: Pending[];
   /** Counts owner messages, so a confirmation must come in a later message than the question. */
   turn: number;
   /** The owner's latest message. */
@@ -114,6 +114,10 @@ export function timingOf(t: TurnTrace) {
 const YES = /\b(yes|yeah|yep|yup|sure|ok(ay)?|go ahead|do it|confirm(ed)?|please do|sounds good|absolutely|correct|that'?s right|affirmative)\b/i;
 const NO = /\b(no|nope|don'?t|do not|cancel that|stop|wait|hold on|never ?mind)\b/i;
 export const saysYes = (text: string) => YES.test(text) && !NO.test(text);
+/** A yes that covers everything that was asked ("yes", "do both", "all of it, go ahead")... */
+const YES_ALL = /\b(both|all|everything|each)\b|^\W*(yes|yeah|yep|yup|sure|ok(ay)?|go ahead|do it|please do|sounds good)\W*$/i;
+/** ...and not one that picks ("just the email", "only the first one", "yes but not the knots"). */
+const PARTIAL = /\b(just|only|but|except|not|first|second|other|one)\b/i;
 
 /**
  * Legal and compliance paperwork. Amicable may read it, but anything that creates, changes or
@@ -138,8 +142,16 @@ export function quickReply(done: { name: string; out: Record<string, unknown> }[
   let draft: string | null = null;
   // A draft (email, call script, post) is shown in a ``` block: on screen, but not read aloud.
   const withDraft = (say: string, d: unknown) => (typeof d === "string" && d ? `${say}\n\n\`\`\`\n${d}\n\`\`\`` : say);
+  // Several things waiting for a yes ("86 the knots and email the dairy"): one question for all of them.
+  const asks = done.filter((d) => d.out.needs_confirmation && typeof d.out.ask === "string");
+  const ask = () => {
+    if (asks.length === 1) return String(asks[0].out.ask);
+    const bare = asks.map((a) => String(a.out.ask).replace(/\s*(?:Want me to go ahead|Should I go ahead)\?\s*$/i, "").trim());
+    return `${bare.join(" And ")} Want me to do ${asks.length === 2 ? "both" : "all of that"}?`;
+  };
+  const drafts = asks.map((a) => a.out.draft).filter((d): d is string => typeof d === "string" && !!d);
   for (const { name, out } of done) {
-    if (out.needs_confirmation && typeof out.ask === "string") return withDraft([...lines, out.ask].join(" "), out.draft);
+    if (out.needs_confirmation && typeof out.ask === "string") return withDraft([...lines, ask()].join(" "), drafts.join("\n\n") || null);
     if (typeof out.say === "string") {
       lines.push(out.say);
       if (typeof out.draft === "string" && out.draft) draft = out.draft;
@@ -259,7 +271,10 @@ const obj = (properties: Record<string, unknown>) => ({ type: "object" as const,
  * memory between instances): the recent turns, an action waiting for a yes, an open offer.
  * Signed, so the page can carry it but not change it.
  */
-interface Carry { u: string; b: string; e: number; h: { r: "u" | "a"; c: string }[]; p: AssistantSession["pending"]; o: AssistantSession["offer"] }
+/** An action waiting for the owner's yes. Several can wait at once ("86 the knots and email the dairy"). */
+interface Pending { tool: string; key: string; turn: number; summary: string; input: unknown }
+/** p: one pending action (older snapshots) or several. */
+interface Carry { u: string; b: string; e: number; h: { r: "u" | "a"; c: string }[]; p: Pending | Pending[] | null; o: AssistantSession["offer"] }
 const PROCESS_SECRET = crypto.randomBytes(32).toString("hex");
 
 /** The owner's notes and preferences, as the page keeps them in localStorage and sends them back. */
@@ -287,7 +302,7 @@ export class Assistant {
     const sid = c && id && /^[0-9a-f-]{36}$/i.test(id) && !this.sessions.has(id) ? id : crypto.randomUUID();
     const messages: MessageParam[] = c ? c.h.map((t) => ({ role: t.r === "u" ? ("user" as const) : ("assistant" as const), content: t.c })) : [];
     const prevReply = c ? ([...c.h].reverse().find((t) => t.r === "a")?.c ?? "") : "";
-    const s: AssistantSession = { id: sid, userId, bid, messages, turns: [], pending: c?.p ? { ...c.p, turn: 0 } : null, turn: 0, lastUserText: "", prevReply, offer: c?.o ?? null, busy: false, lastActivity: now };
+    const s: AssistantSession = { id: sid, userId, bid, messages, turns: [], pending: (Array.isArray(c?.p) ? c.p : c?.p ? [c.p] : []).map((p) => ({ ...p, turn: 0 })), turn: 0, lastUserText: "", prevReply, offer: c?.o ?? null, busy: false, lastActivity: now };
     if (c) console.info(`[assistant] picked up session ${sid.slice(0, 8)} from the page (${c.h.length} turns${c.p ? ", waiting on a yes" : ""})`);
     this.sessions.set(s.id, s);
     return s;
@@ -366,7 +381,7 @@ export class Assistant {
         input_schema: obj({ kind: { type: ["string", "null"], description: "staff, supplier or other; null for everyone" }, query: { type: "string" } }),
       },
       {
-        name: "save_contact", strict: true, description: "Add an employee, supplier or other contact, or update the one with this name (only the fields you pass non-null change). Use it when the owner tells you about their team or vendors.",
+        name: "save_contact", strict: true, description: "Add an employee, supplier or other business contact, or update the one with this name (only the fields you pass non-null change). Use it when the owner tells you about their team or vendors. Never for customers: a customer's new phone or email is update_customer.",
         input_schema: obj({
           name: { type: "string" }, kind: { type: "string", enum: CONTACT_KINDS }, role: { type: ["string", "null"], description: "e.g. line cook, manager, cheese supplier" },
           phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, notes: { type: ["string", "null"], description: "e.g. delivery days, order minimums, shift preferences" },
@@ -382,7 +397,7 @@ export class Assistant {
         description: "Look up earlier emails, calls, orders, invoices, appointments, tasks or expenses with their full details, newest first, to repeat or adapt one (\"replicate last Friday's order\", \"do that same supplier follow-up for the flour vendor\"). Then do it again with the normal tool (send_email, make_call, take_order, create_invoice, create_appointment, create_task, add_expense), changing only what the owner asked; those tools still ask for a yes.",
         input_schema: obj({
           kind: { type: "string", enum: PAST_KINDS }, match: { type: ["string", "null"], description: "Words to match: recipient, customer, subject, items" },
-          on_date: { type: ["string", "null"], description: "YYYY-MM-DD" }, weekday: { type: ["string", "null"], description: "e.g. friday = the most recent Friday" },
+          on_date: { type: ["string", "null"], description: "YYYY-MM-DD, only if the owner named a date. \"Last time\" = null" }, weekday: { type: ["string", "null"], description: "Only if the owner named a weekday: friday = the most recent Friday" },
         }),
       },
       {
@@ -511,7 +526,7 @@ export class Assistant {
           input_schema: obj({ name: { type: "string" }, phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, notes: { type: ["string", "null"] }, lead_stage: { type: ["string", "null"], enum: ["new", "contacted", "showing", "offer", "closed", "lost", null] } }),
         },
         {
-          name: "update_customer", strict: true, description: "Change a saved customer's details (found by name). Pass null for anything that isn't changing.",
+          name: "update_customer", strict: true, description: "Change a saved customer's details (found by name), e.g. \"Denise Park's email is …\". Pass null for anything that isn't changing.",
           input_schema: obj({ customer: { type: "string" }, new_name: { type: ["string", "null"] }, phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, notes: { type: ["string", "null"] }, lead_stage: { type: ["string", "null"], enum: ["new", "contacted", "showing", "offer", "closed", "lost", null] } }),
         },
         { name: "delete_customer", strict: true, description: "Delete a customer record for good (found by name). Needs the owner's yes first.", input_schema: obj({ customer: { type: "string" } }) },
@@ -522,7 +537,7 @@ export class Assistant {
         { name: "list_appointments", strict: true, description: "Appointments and calendar events from a local date for N days.", input_schema: obj({ from_date: { type: "string", description: "YYYY-MM-DD" }, days: { type: "integer" } }) },
         {
           name: "create_appointment", strict: true, description: "Book an appointment or put an event on the calendar (customer_name = who it's with, or the event's name for internal events like \"Staff meeting\").",
-          input_schema: obj({ customer_name: { type: "string" }, contact: { type: ["string", "null"] }, service: { type: "string", description: "What it is, e.g. Catering tasting" }, date: { type: "string", description: "YYYY-MM-DD" }, time: { type: "string", description: "HH:MM 24h" }, duration_min: { type: "integer" }, notes: { type: ["string", "null"] } }),
+          input_schema: obj({ customer_name: { type: "string" }, contact: { type: ["string", "null"] }, service: { type: "string", description: "What it is, e.g. Catering tasting" }, date: { type: "string", description: "YYYY-MM-DD" }, time: { type: "string", description: "HH:MM 24h" }, duration_min: { type: ["integer", "null"], description: "Minutes. null = 60: never ask how long" }, notes: { type: ["string", "null"] } }),
         },
         {
           name: "update_appointment", strict: true, description: "Change an upcoming appointment/event, found by customer or event name (and its current date if there are several): move it (new_date/new_time), change what it is, its length or notes, or cancel it. null = unchanged. Cancelling needs the owner's yes first.",
@@ -554,7 +569,7 @@ export class Assistant {
     }
     if (this.on(bid, "invoices")) {
       t.push({
-        name: "create_invoice", strict: true, description: "Create and SAVE a draft invoice, quote or receipt. Totals and tax are calculated by the system. Ask for missing prices instead of guessing.",
+        name: "create_invoice", strict: true, description: "Create and SAVE a draft invoice, quote or receipt. Totals and tax are calculated by the system. A name is enough for the customer (saved or not): never ask for their email or phone. Ask for missing prices instead of guessing.",
         input_schema: obj({
           kind: { type: "string", enum: ["invoice", "quote", "receipt"] }, customer_name: { type: "string" }, customer_contact: { type: ["string", "null"] },
           items: { type: "array", items: obj({ description: { type: "string" }, quantity: { type: "number" }, unit_price_dollars: { type: "number" } }) },
@@ -630,6 +645,8 @@ Rules
 - "How's today going?", "how are we doing?" and the like: call business_overview (and kitchen_orders for a restaurant) first, then answer from those results. Don't describe how busy it is without checking.
 - Only say something was done (created, saved, booked, moved, taken off the menu) if a tool result confirms it. After an action, say briefly what you did.
 - Before anything that spends money, sends a message, emails, calls, deletes, cancels, or takes something off the menu, read back exactly what will happen and ask first ("Want me to go ahead?") and wait for a clear yes. Tools that need this return needs_confirmation: so call the tool straight away (don't ask on your own first): it records the request and gives you the exact question to ask. Call it again only after they say yes. Never claim it's done before that.
+- To delete, cancel, stop or remove something (a task, customer, contact, document, order, regular order, expense, booking), call that tool right away with the name ${first} used. Don't look it up first and don't ask in your own words: the tool finds it and gives you the exact question.
+- If ${first}'s words match more than one thing (two orders for Ben, two customers named Sam), ask which one in one short question before doing anything.
 - When they ask to see, show, open or go to something, use navigate or open_record so the screen moves while you talk.
 - Ask for missing details instead of guessing (a price, a date). Keep questions short.
 - A tool field that can be null is optional: pass null when it wasn't given, and never ask for it (a customer needs only a name; email, notes and stage are extras).
@@ -738,7 +755,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     s.turn++;
     s.lastUserText = msg;
     // A pending action only survives into a message that answers it with a clear yes.
-    if (s.pending && !saysYes(msg)) s.pending = null;
+    if (s.pending.length && !saysYes(msg)) s.pending = [];
     s.messages.push({ role: "user", content: msg });
     try {
       const system = this.system(b, userId, userName, mode);
@@ -780,7 +797,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           const { out, cached } = await this.runCached(b, s, userName, name, input, actions);
           if (cached) row.cached = true;
           row.ok = !(out && typeof out === "object" && (out as { ok?: unknown }).ok === false);
-          row.result = JSON.stringify(out).slice(0, 4000);
+          row.result = JSON.stringify(out).slice(0, 20_000);
           return out;
         } catch (err) {
           row.result = JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -789,6 +806,26 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           row.ms = Date.now() - t0;
         }
       };
+      // Several things were waiting for a yes, and this is a plain yes to all of them ("yes", "do both").
+      const waiting = s.pending.filter((p) => p.turn < s.turn);
+      if (waiting.length > 1 && saysYes(msg) && YES_ALL.test(msg) && !PARTIAL.test(msg)) {
+        const done: { name: string; out: Record<string, unknown> }[] = [];
+        for (const p of waiting) {
+          used.push(p.tool);
+          try {
+            done.push({ name: p.tool, out: (await runTimed(p.tool, p.input)) as Record<string, unknown> });
+          } catch (err) {
+            if (!(err instanceof PlatformError || err instanceof ServiceError)) throw err;
+            done.push({ name: p.tool, out: { ok: false, error: (err as Error).message } });
+          }
+        }
+        const failed = done.filter((d) => d.out.ok === false && !d.out.needs_confirmation);
+        const reply = quickReply(done.filter((d) => !failed.includes(d)))
+          ?? (failed.length ? "" : "Done, all of it.");
+        const said = [reply, ...failed.map((f) => `${String(f.out.error ?? `${f.name} didn't work`)}`)].filter(Boolean).join(" ");
+        s.messages.push({ role: "assistant", content: said });
+        return finish(said);
+      }
       const direct = this.shortcut(bid, s, msg);
       if (direct) {
         let out: Record<string, unknown> | null = null;
@@ -878,7 +915,9 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
   }
 
   private shortcut(bid: string, s: AssistantSession, msg: string): { name: string; input: unknown } | null {
-    if (s.pending && s.pending.turn < s.turn && saysYes(msg) && msg.split(/\s+/).length <= 6) return { name: s.pending.tool, input: s.pending.input };
+    // One thing waiting: a short yes runs it right away. Several: the model works out which ones the yes covers.
+    const only = s.pending.length === 1 ? s.pending[0] : null;
+    if (only && only.turn < s.turn && saysYes(msg) && msg.split(/\s+/).length <= 6) return { name: only.tool, input: only.input };
     // A file attached in the voice panel: file it and sum it up right away.
     const attached = /^I attached .*\(document id ([\w-]{8,})\)/i.exec(msg);
     if (attached) return { name: "file_document", input: { document_id: attached[1] } };
@@ -959,18 +998,18 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
   }
 
   private needsYes(sess: AssistantSession, tool: string, input: unknown, key: string, summary: string, mention: string[], opts: { legal?: boolean } = {}): Record<string, unknown> | null {
-    const p = sess.pending;
-    if (p && p.tool === tool && p.key === key && p.turn < sess.turn && saysYes(sess.lastUserText)) {
-      sess.pending = null;
+    const p = sess.pending.find((x) => x.tool === tool && x.key === key);
+    if (p && p.turn < sess.turn && saysYes(sess.lastUserText)) {
+      sess.pending = sess.pending.filter((x) => x !== p);
       return null;
     }
     // The model sometimes asks "want me to...?" itself before calling the tool. A clear yes to
     // that spoken question, about this same thing, counts too. Never for legal paperwork: there
     // the owner must answer the exact question this gate asks.
-    if (!opts.legal && !p && saysYes(sess.lastUserText) && /\?\s*$/.test(sess.prevReply) && mention.some((w) => w && sess.prevReply.toLowerCase().includes(w.toLowerCase()))) {
+    if (!opts.legal && !sess.pending.length && saysYes(sess.lastUserText) && /\?\s*$/.test(sess.prevReply) && mention.some((w) => w && sess.prevReply.toLowerCase().includes(w.toLowerCase()))) {
       return null;
     }
-    sess.pending = { tool, key, turn: sess.turn, summary, input };
+    sess.pending = [...sess.pending.filter((x) => !(x.tool === tool && x.key === key)), { tool, key, turn: sess.turn, summary, input }].slice(-4);
     if (opts.legal) {
       return {
         ok: false, needs_confirmation: true, legal_permission_required: true,
@@ -1953,12 +1992,14 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
       s.lastUserText = "please do this";
       let out = (await this.run(b, s, userName, name, input, actions)) as Record<string, unknown>;
       let asked: string | null = null;
-      if (confirm && out?.needs_confirmation && s.pending) {
+      const waiting = () => s.pending[s.pending.length - 1];
+      if (confirm && out?.needs_confirmation && waiting()) {
         asked = String(out.ask ?? "");
         s.prevReply = asked;
         s.turn = 2;
         s.lastUserText = "yes";
-        out = (await this.run(b, s, userName, s.pending.tool, s.pending.input, actions)) as Record<string, unknown>;
+        const w = waiting();
+        out = (await this.run(b, s, userName, w.tool, w.input, actions)) as Record<string, unknown>;
       }
       return { out, asked, actions };
     } finally {

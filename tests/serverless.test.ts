@@ -56,7 +56,7 @@ describe("the owner's Amicable conversation continues on another instance", () =
     const first = await new Assistant(env.s).chat(r.user.id, "Sam", r.business.id, null, "Take an order for 2 large pepperonis for John", "voice");
     const [payload, sig] = first.carry.split(".");
     const changed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    changed.p.input.items[0].quantity = 20;
+    changed.p[0].input.items[0].quantity = 20;
     const tampered = `${Buffer.from(JSON.stringify(changed)).toString("base64url")}.${sig}`;
     const again = await new Assistant(env.s).chat(r.user.id, "Sam", r.business.id, first.sessionId, "yes", "voice", tampered);
     expect(again.reply).toMatch(/Should I send it to the kitchen\?$/);

@@ -29,6 +29,7 @@ export function spokenNumbers(text: string): number[] {
 export function sourceNumbers(texts: string[], tz: string): number[] {
   const nums: number[] = [];
   const add = (n: number) => { if (Number.isFinite(n)) nums.push(n); };
+  let calendarOnly = false;
   const walk = (v: unknown) => {
     if (typeof v === "number") {
       add(v);
@@ -37,10 +38,15 @@ export function sourceNumbers(texts: string[], tz: string): number[] {
         // A timestamp: its local date and clock parts.
         const p = new Intl.DateTimeFormat("en-US", { timeZone: tz, day: "numeric", month: "numeric", hour: "numeric", minute: "numeric", hour12: true }).formatToParts(v);
         for (const x of p) if (/^\d+$/.test(x.value)) add(Number(x.value));
-        add(Math.round((v - Date.now()) / 60_000));
+        if (!calendarOnly) add(Math.round((v - Date.now()) / 60_000));
       }
     } else if (typeof v === "string") {
       for (const m of v.matchAll(/\d[\d,]*(?:\.\d+)?/g)) { const n = Number(m[0].replace(/,/g, "")); add(n); if (m[0].includes(".")) { add(Math.floor(n)); add(Number(m[0].split(".")[1])); } }
+      // Phone numbers are stored as +15550147781 but said as 555-014-7781: add the parts.
+      for (const m of v.matchAll(/\+?\d[\d\s().-]{8,}\d/g)) {
+        const d = m[0].replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "");
+        if (d.length === 10) for (const part of [d.slice(0, 3), d.slice(3, 6), d.slice(6), d.slice(3)]) add(Number(part));
+      }
     } else if (Array.isArray(v)) {
       add(v.length);
       const byStatus = new Map<string, number>();
@@ -51,6 +57,8 @@ export function sourceNumbers(texts: string[], tz: string): number[] {
   };
   for (const t of texts) { try { walk(JSON.parse(t)); } catch { walk(t); } }
   // Today and tomorrow (dates, weekdays) are always fair game.
+  // (Only their calendar parts: "in 10080 minutes" would excuse any number near it.)
+  calendarOnly = true;
   for (const d of [0, 1, 2, 7]) walk(Date.now() + d * 86_400_000);
   return nums;
 }

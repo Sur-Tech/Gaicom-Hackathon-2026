@@ -34,5 +34,9 @@ describe("made-up numbers", () => {
     expect(unsupported("Three orders in, two in the oven, order 418 is next, $18.99 total, about nineteen bucks", src)).toEqual([]);
     // (157: not a date or clock part, so the test doesn't depend on the time it runs)
     expect(unsupported("We did 157 orders today", src)).toEqual([157]);
+    // Phones are stored as +15550147781 and said as (555) 014-7781.
+    const phone = sourceNumbers([JSON.stringify({ customers: [{ name: "Denise Park", phone: "+15550147781" }] })], "America/New_York");
+    expect(unsupported("Denise's number is 555-014-7781.", phone)).toEqual([]);
+    expect(unsupported("Denise's number is (555) 014-9999.", phone)).toEqual([9999]);
   });
 });

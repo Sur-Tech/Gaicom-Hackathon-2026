@@ -5635,6 +5635,7 @@ function sourceNumbers(texts, tz) {
   const add = (n) => {
     if (Number.isFinite(n)) nums.push(n);
   };
+  let calendarOnly = false;
   const walk = (v) => {
     if (typeof v === "number") {
       add(v);
@@ -5646,7 +5647,7 @@ function sourceNumbers(texts, tz) {
       if (v > 15e11) {
         const p = new Intl.DateTimeFormat("en-US", { timeZone: tz, day: "numeric", month: "numeric", hour: "numeric", minute: "numeric", hour12: true }).formatToParts(v);
         for (const x of p) if (/^\d+$/.test(x.value)) add(Number(x.value));
-        add(Math.round((v - Date.now()) / 6e4));
+        if (!calendarOnly) add(Math.round((v - Date.now()) / 6e4));
       }
     } else if (typeof v === "string") {
       for (const m of v.matchAll(/\d[\d,]*(?:\.\d+)?/g)) {
@@ -5656,6 +5657,10 @@ function sourceNumbers(texts, tz) {
           add(Math.floor(n));
           add(Number(m[0].split(".")[1]));
         }
+      }
+      for (const m of v.matchAll(/\+?\d[\d\s().-]{8,}\d/g)) {
+        const d = m[0].replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "");
+        if (d.length === 10) for (const part of [d.slice(0, 3), d.slice(3, 6), d.slice(6), d.slice(3)]) add(Number(part));
       }
     } else if (Array.isArray(v)) {
       add(v.length);
@@ -5672,6 +5677,7 @@ function sourceNumbers(texts, tz) {
       walk(t);
     }
   }
+  calendarOnly = true;
   for (const d of [0, 1, 2, 7]) walk(Date.now() + d * 864e5);
   return nums;
 }
@@ -6114,6 +6120,8 @@ function timingOf(t) {
 var YES = /\b(yes|yeah|yep|yup|sure|ok(ay)?|go ahead|do it|confirm(ed)?|please do|sounds good|absolutely|correct|that'?s right|affirmative)\b/i;
 var NO = /\b(no|nope|don'?t|do not|cancel that|stop|wait|hold on|never ?mind)\b/i;
 var saysYes = (text) => YES.test(text) && !NO.test(text);
+var YES_ALL = /\b(both|all|everything|each)\b|^\W*(yes|yeah|yep|yup|sure|ok(ay)?|go ahead|do it|please do|sounds good)\W*$/i;
+var PARTIAL = /\b(just|only|but|except|not|first|second|other|one)\b/i;
 var LEGAL_DOC_TYPES = /* @__PURE__ */ new Set(["agreement", "policy"]);
 var LEGAL_CATEGORIES = /* @__PURE__ */ new Set(["Contracts", "Licenses & Permits", "Insurance", "Tax"]);
 function recent(messages, max = 12) {
@@ -6131,8 +6139,15 @@ function quickReply(done) {
 \`\`\`
 ${d}
 \`\`\`` : say;
+  const asks = done.filter((d) => d.out.needs_confirmation && typeof d.out.ask === "string");
+  const ask = () => {
+    if (asks.length === 1) return String(asks[0].out.ask);
+    const bare = asks.map((a) => String(a.out.ask).replace(/\s*(?:Want me to go ahead|Should I go ahead)\?\s*$/i, "").trim());
+    return `${bare.join(" And ")} Want me to do ${asks.length === 2 ? "both" : "all of that"}?`;
+  };
+  const drafts = asks.map((a) => a.out.draft).filter((d) => typeof d === "string" && !!d);
   for (const { name, out } of done) {
-    if (out.needs_confirmation && typeof out.ask === "string") return withDraft([...lines, out.ask].join(" "), out.draft);
+    if (out.needs_confirmation && typeof out.ask === "string") return withDraft([...lines, ask()].join(" "), drafts.join("\n\n") || null);
     if (typeof out.say === "string") {
       lines.push(out.say);
       if (typeof out.draft === "string" && out.draft) draft = out.draft;
@@ -6264,7 +6279,7 @@ var Assistant = class {
     const sid = c && id2 && /^[0-9a-f-]{36}$/i.test(id2) && !this.sessions.has(id2) ? id2 : crypto12.randomUUID();
     const messages = c ? c.h.map((t) => ({ role: t.r === "u" ? "user" : "assistant", content: t.c })) : [];
     const prevReply = c ? [...c.h].reverse().find((t) => t.r === "a")?.c ?? "" : "";
-    const s = { id: sid, userId, bid, messages, turns: [], pending: c?.p ? { ...c.p, turn: 0 } : null, turn: 0, lastUserText: "", prevReply, offer: c?.o ?? null, busy: false, lastActivity: now };
+    const s = { id: sid, userId, bid, messages, turns: [], pending: (Array.isArray(c?.p) ? c.p : c?.p ? [c.p] : []).map((p) => ({ ...p, turn: 0 })), turn: 0, lastUserText: "", prevReply, offer: c?.o ?? null, busy: false, lastActivity: now };
     if (c) console.info(`[assistant] picked up session ${sid.slice(0, 8)} from the page (${c.h.length} turns${c.p ? ", waiting on a yes" : ""})`);
     this.sessions.set(s.id, s);
     return s;
@@ -6343,7 +6358,7 @@ ${c}`.slice(-1200);
       {
         name: "save_contact",
         strict: true,
-        description: "Add an employee, supplier or other contact, or update the one with this name (only the fields you pass non-null change). Use it when the owner tells you about their team or vendors.",
+        description: "Add an employee, supplier or other business contact, or update the one with this name (only the fields you pass non-null change). Use it when the owner tells you about their team or vendors. Never for customers: a customer's new phone or email is update_customer.",
         input_schema: obj({
           name: { type: "string" },
           kind: { type: "string", enum: CONTACT_KINDS },
@@ -6367,8 +6382,8 @@ ${c}`.slice(-1200);
         input_schema: obj({
           kind: { type: "string", enum: PAST_KINDS },
           match: { type: ["string", "null"], description: "Words to match: recipient, customer, subject, items" },
-          on_date: { type: ["string", "null"], description: "YYYY-MM-DD" },
-          weekday: { type: ["string", "null"], description: "e.g. friday = the most recent Friday" }
+          on_date: { type: ["string", "null"], description: 'YYYY-MM-DD, only if the owner named a date. "Last time" = null' },
+          weekday: { type: ["string", "null"], description: "Only if the owner named a weekday: friday = the most recent Friday" }
         })
       },
       {
@@ -6526,7 +6541,7 @@ ${c}`.slice(-1200);
         {
           name: "update_customer",
           strict: true,
-          description: "Change a saved customer's details (found by name). Pass null for anything that isn't changing.",
+          description: `Change a saved customer's details (found by name), e.g. "Denise Park's email is \u2026". Pass null for anything that isn't changing.`,
           input_schema: obj({ customer: { type: "string" }, new_name: { type: ["string", "null"] }, phone: { type: ["string", "null"] }, email: { type: ["string", "null"] }, notes: { type: ["string", "null"] }, lead_stage: { type: ["string", "null"], enum: ["new", "contacted", "showing", "offer", "closed", "lost", null] } })
         },
         { name: "delete_customer", strict: true, description: "Delete a customer record for good (found by name). Needs the owner's yes first.", input_schema: obj({ customer: { type: "string" } }) }
@@ -6539,7 +6554,7 @@ ${c}`.slice(-1200);
           name: "create_appointment",
           strict: true,
           description: `Book an appointment or put an event on the calendar (customer_name = who it's with, or the event's name for internal events like "Staff meeting").`,
-          input_schema: obj({ customer_name: { type: "string" }, contact: { type: ["string", "null"] }, service: { type: "string", description: "What it is, e.g. Catering tasting" }, date: { type: "string", description: "YYYY-MM-DD" }, time: { type: "string", description: "HH:MM 24h" }, duration_min: { type: "integer" }, notes: { type: ["string", "null"] } })
+          input_schema: obj({ customer_name: { type: "string" }, contact: { type: ["string", "null"] }, service: { type: "string", description: "What it is, e.g. Catering tasting" }, date: { type: "string", description: "YYYY-MM-DD" }, time: { type: "string", description: "HH:MM 24h" }, duration_min: { type: ["integer", "null"], description: "Minutes. null = 60: never ask how long" }, notes: { type: ["string", "null"] } })
         },
         {
           name: "update_appointment",
@@ -6585,7 +6600,7 @@ ${c}`.slice(-1200);
       t.push({
         name: "create_invoice",
         strict: true,
-        description: "Create and SAVE a draft invoice, quote or receipt. Totals and tax are calculated by the system. Ask for missing prices instead of guessing.",
+        description: "Create and SAVE a draft invoice, quote or receipt. Totals and tax are calculated by the system. A name is enough for the customer (saved or not): never ask for their email or phone. Ask for missing prices instead of guessing.",
         input_schema: obj({
           kind: { type: "string", enum: ["invoice", "quote", "receipt"] },
           customer_name: { type: "string" },
@@ -6664,6 +6679,8 @@ Rules
 - "How's today going?", "how are we doing?" and the like: call business_overview (and kitchen_orders for a restaurant) first, then answer from those results. Don't describe how busy it is without checking.
 - Only say something was done (created, saved, booked, moved, taken off the menu) if a tool result confirms it. After an action, say briefly what you did.
 - Before anything that spends money, sends a message, emails, calls, deletes, cancels, or takes something off the menu, read back exactly what will happen and ask first ("Want me to go ahead?") and wait for a clear yes. Tools that need this return needs_confirmation: so call the tool straight away (don't ask on your own first): it records the request and gives you the exact question to ask. Call it again only after they say yes. Never claim it's done before that.
+- To delete, cancel, stop or remove something (a task, customer, contact, document, order, regular order, expense, booking), call that tool right away with the name ${first} used. Don't look it up first and don't ask in your own words: the tool finds it and gives you the exact question.
+- If ${first}'s words match more than one thing (two orders for Ben, two customers named Sam), ask which one in one short question before doing anything.
 - When they ask to see, show, open or go to something, use navigate or open_record so the screen moves while you talk.
 - Ask for missing details instead of guessing (a price, a date). Keep questions short.
 - A tool field that can be null is optional: pass null when it wasn't given, and never ask for it (a customer needs only a name; email, notes and stage are extras).
@@ -6762,7 +6779,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     const b = this.s.platform.getBusiness(bid);
     s.turn++;
     s.lastUserText = msg;
-    if (s.pending && !saysYes(msg)) s.pending = null;
+    if (s.pending.length && !saysYes(msg)) s.pending = [];
     s.messages.push({ role: "user", content: msg });
     try {
       const system = this.system(b, userId, userName, mode);
@@ -6794,7 +6811,7 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           const { out, cached } = await this.runCached(b, s, userName, name, input, actions);
           if (cached) row.cached = true;
           row.ok = !(out && typeof out === "object" && out.ok === false);
-          row.result = JSON.stringify(out).slice(0, 4e3);
+          row.result = JSON.stringify(out).slice(0, 2e4);
           return out;
         } catch (err) {
           row.result = JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -6803,6 +6820,24 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
           row.ms = Date.now() - t0;
         }
       };
+      const waiting = s.pending.filter((p) => p.turn < s.turn);
+      if (waiting.length > 1 && saysYes(msg) && YES_ALL.test(msg) && !PARTIAL.test(msg)) {
+        const done = [];
+        for (const p of waiting) {
+          used.push(p.tool);
+          try {
+            done.push({ name: p.tool, out: await runTimed(p.tool, p.input) });
+          } catch (err) {
+            if (!(err instanceof PlatformError || err instanceof ServiceError)) throw err;
+            done.push({ name: p.tool, out: { ok: false, error: err.message } });
+          }
+        }
+        const failed = done.filter((d) => d.out.ok === false && !d.out.needs_confirmation);
+        const reply = quickReply(done.filter((d) => !failed.includes(d))) ?? (failed.length ? "" : "Done, all of it.");
+        const said = [reply, ...failed.map((f) => `${String(f.out.error ?? `${f.name} didn't work`)}`)].filter(Boolean).join(" ");
+        s.messages.push({ role: "assistant", content: said });
+        return finish(said);
+      }
       const direct = this.shortcut(bid, s, msg);
       if (direct) {
         let out = null;
@@ -6891,7 +6926,8 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     }
   }
   shortcut(bid, s, msg) {
-    if (s.pending && s.pending.turn < s.turn && saysYes(msg) && msg.split(/\s+/).length <= 6) return { name: s.pending.tool, input: s.pending.input };
+    const only = s.pending.length === 1 ? s.pending[0] : null;
+    if (only && only.turn < s.turn && saysYes(msg) && msg.split(/\s+/).length <= 6) return { name: only.tool, input: only.input };
     const attached = /^I attached .*\(document id ([\w-]{8,})\)/i.exec(msg);
     if (attached) return { name: "file_document", input: { document_id: attached[1] } };
     const said = msg.toLowerCase().replace(/[.!?,]/g, "").replace(/\s+/g, " ").trim().replace(/^(hey |hi |ok |okay )?amicable /, "").replace(/^(can you |could you |please )/, "").replace(/ please$/, "");
@@ -6975,15 +7011,15 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
     return { message, phone: o.phone, customer: o.customerName };
   }
   needsYes(sess, tool, input, key2, summary, mention, opts = {}) {
-    const p = sess.pending;
-    if (p && p.tool === tool && p.key === key2 && p.turn < sess.turn && saysYes(sess.lastUserText)) {
-      sess.pending = null;
+    const p = sess.pending.find((x) => x.tool === tool && x.key === key2);
+    if (p && p.turn < sess.turn && saysYes(sess.lastUserText)) {
+      sess.pending = sess.pending.filter((x) => x !== p);
       return null;
     }
-    if (!opts.legal && !p && saysYes(sess.lastUserText) && /\?\s*$/.test(sess.prevReply) && mention.some((w) => w && sess.prevReply.toLowerCase().includes(w.toLowerCase()))) {
+    if (!opts.legal && !sess.pending.length && saysYes(sess.lastUserText) && /\?\s*$/.test(sess.prevReply) && mention.some((w) => w && sess.prevReply.toLowerCase().includes(w.toLowerCase()))) {
       return null;
     }
-    sess.pending = { tool, key: key2, turn: sess.turn, summary, input };
+    sess.pending = [...sess.pending.filter((x) => !(x.tool === tool && x.key === key2)), { tool, key: key2, turn: sess.turn, summary, input }].slice(-4);
     if (opts.legal) {
       return {
         ok: false,
@@ -7974,12 +8010,14 @@ ${body}`;
       s.lastUserText = "please do this";
       let out = await this.run(b, s, userName, name, input, actions);
       let asked = null;
-      if (confirm && out?.needs_confirmation && s.pending) {
+      const waiting = () => s.pending[s.pending.length - 1];
+      if (confirm && out?.needs_confirmation && waiting()) {
         asked = String(out.ask ?? "");
         s.prevReply = asked;
         s.turn = 2;
         s.lastUserText = "yes";
-        out = await this.run(b, s, userName, s.pending.tool, s.pending.input, actions);
+        const w = waiting();
+        out = await this.run(b, s, userName, w.tool, w.input, actions);
       }
       return { out, asked, actions };
     } finally {

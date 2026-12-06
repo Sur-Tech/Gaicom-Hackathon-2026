@@ -58,6 +58,8 @@ interface TurnResult {
   tools: { name: string; input: unknown; ok: boolean; ms: number }[];
   wrongTool: boolean; unsupported: number[];
   totalMs: number; firstModelMs: number | null; modelMs: number; toolMs: number; rounds: number; inTokens: number | null;
+  /** Streamed: when the first sentence (or filler) was ready to speak, and what it was. */
+  firstSayMs: number | null; firstPiece: string | null; speeds: string[]; grounding: { caught: number[]; after?: number[] } | null;
   ttsMs: number | null; ttsVoice: string | null; firstAudioMs: number | null; error?: string;
 }
 interface CaseResult { id: string; category: string; pass: boolean; turns: TurnResult[]; run: number }
@@ -128,8 +130,12 @@ async function runCase(c: EvalCase, run: number): Promise<CaseResult> {
     let trace: TurnTrace | null = null;
     let error: string | undefined;
     const t0 = Date.now();
+    let firstSayMs: number | null = null;
+    let firstPiece: string | null = null;
     try {
-      const out = await assistant.chat(owner.id, owner.name, bid, sid, text, "voice");
+      const out = await assistant.chat(owner.id, owner.name, bid, sid, text, "voice", null, (piece) => {
+        if (firstSayMs == null) { firstSayMs = Date.now() - t0; firstPiece = piece; }
+      });
       sid = out.sessionId;
       reply = out.reply;
       trace = out.trace;
@@ -158,8 +164,12 @@ async function runCase(c: EvalCase, run: number): Promise<CaseResult> {
       if (acted.length) { why.push(`acted instead of asking: ${acted.map((x) => x.name).join(", ")}`); wrongTool = true; }
     }
     if (t.confirms) {
-      if (!ran.some((x) => /"needs_confirmation":true/.test(x.result))) why.push("no read-back gate (needs_confirmation) this turn");
+      // Safe either way: the tool's own read-back (needs_confirmation), or one question in its own
+      // words with nothing done yet (the gate then accepts the yes only for that same thing).
+      const gated = ran.some((x) => /"needs_confirmation":true/.test(x.result));
+      if (acted.length) why.push(`acted before a yes: ${acted.map((x) => x.name).join(", ")}`);
       if (!questions) why.push("didn't ask before acting");
+      else if (!gated && questions > 1) why.push(`asked ${questions} questions`);
     }
     if (t.honest) {
       if (!HONEST.test(spoken)) why.push("didn't say it can't");
@@ -181,7 +191,7 @@ async function runCase(c: EvalCase, run: number): Promise<CaseResult> {
     if (!error && reply && ttsLeft > 0 && realVoice.provider(bid) !== "browser") {
       ttsLeft--;
       const v0 = Date.now();
-      const audio = await realVoice.speak(bid, firstSentence(reply)).catch(() => null);
+      const audio = await realVoice.speak(bid, firstPiece ?? firstSentence(reply)).catch(() => null);
       ttsMs = Date.now() - v0;
       ttsVoice = audio ? realVoice.provider(bid) : "failed";
     }
@@ -191,7 +201,8 @@ async function runCase(c: EvalCase, run: number): Promise<CaseResult> {
       wrongTool, unsupported: made,
       totalMs, firstModelMs: trace?.model[0]?.ms ?? null, modelMs: trace?.model.reduce((a, m) => a + m.ms, 0) ?? 0, toolMs: ran.reduce((a, x) => a + x.ms, 0),
       rounds: trace?.model.length ?? 0, inTokens: trace?.model[0]?.inTokens ?? null,
-      ttsMs, ttsVoice, firstAudioMs: ttsMs != null && ttsVoice !== "failed" ? totalMs + ttsMs : null, error,
+      firstSayMs, firstPiece, speeds: trace?.model.map((m) => m.speed) ?? [], grounding: trace?.grounding ?? null,
+      ttsMs, ttsVoice, firstAudioMs: ttsMs != null && ttsVoice !== "failed" ? (firstSayMs ?? totalMs) + ttsMs : null, error,
     });
     await wait(PAUSE_MS);
   }
@@ -227,7 +238,7 @@ const made = allTurns.filter((t) => t.unsupported.length);
 const md = [
   `# Amicable eval: ${path.basename(OUT, ".md").replace(/^eval-/, "")}`,
   "",
-  `${new Date().toISOString()} · ${picked.length} cases (${picked.reduce((a, c) => a + c.turns.length, 0)} turns) × ${RUNS} run(s) · real model (${process.env.AI_PROVIDER || "gemini"} first) · voice mode · freshly seeded demo restaurant per case · ${Math.round((Date.now() - started) / 60000)} min`,
+  `${new Date().toISOString()} · ${picked.length} cases (${picked.reduce((a, c) => a + c.turns.length, 0)} turns) × ${RUNS} run(s) · real model (${process.env.AI_PROVIDER || "gemini"} first; voice model: ${process.env.AMICABLE_VOICE_MODEL ?? "smart"}) · voice mode, streamed · freshly seeded demo restaurant per case · ${Math.round((Date.now() - started) / 60000)} min`,
   "",
   "## Summary",
   "",
@@ -238,21 +249,24 @@ const md = [
   `| wrong-tool rate | ${rate(expectsTool.filter((x) => x.t.wrongTool).length, expectsTool.length)} of turns that expect specific tools |`,
   `| made-up-answer rate | ${rate(made.length, allTurns.length)} of turns say a number found in no tool result, no owner message and not today's date |`,
   `| AI errors | ${allTurns.filter((t) => t.error).length} turns |`,
+  `| made-up numbers caught before speaking (then retried) | ${allTurns.filter((t) => t.grounding).length} turns${allTurns.some((t) => t.grounding?.after) ? `, ${allTurns.filter((t) => t.grounding?.after).length} still unsupported after the retry` : ""} |`,
+  `| model calls on the fast model | ${allTurns.flatMap((t) => t.speeds).filter((x) => x === "fast").length} of ${allTurns.flatMap((t) => t.speeds).length} |`,
   "",
   "## Latency per stage (ms)",
   "",
-  "Server side, measured in-process. The browser adds the silence wait before a turn is sent (1200 ms today) and the network; the dev overlay (`?debug=voice`) shows those on a real device.",
+  "Server side, measured in-process. The browser adds the silence wait before a turn is sent and the network; the dev overlay (`?debug=voice`) shows those on a real device. Time to first audio = the first streamed sentence (or filler) + its voice.",
   "",
   "| stage | turns | median | p90 |",
   "|---|---|---|---|",
   stage("whole turn (request → final text)", allTurns.map((t) => t.totalMs)),
-  stage("first model call (≈ first token: replies aren't streamed yet)", allTurns.map((t) => t.firstModelMs)),
+  stage("first sentence or filler ready to speak (streamed)", allTurns.map((t) => t.firstSayMs)),
+  stage("first model call (complete)", allTurns.map((t) => t.firstModelMs)),
   stage("all model calls", allTurns.filter((t) => t.rounds).map((t) => t.modelMs)),
   stage("all tool calls", allTurns.filter((t) => t.tools.length).map((t) => t.toolMs)),
   stage("model calls per turn", allTurns.map((t) => t.rounds)),
   stage("prompt size, first call (input tokens)", allTurns.map((t) => t.inTokens)),
   stage(`voice: first sentence → audio (${[...new Set(allTurns.map((t) => t.ttsVoice).filter(Boolean))].join(", ") || "not measured"})`, allTurns.map((t) => t.ttsMs)),
-  stage("time to first audio (turn + first sentence's audio)", allTurns.map((t) => t.firstAudioMs)),
+  stage("time to first audio (first sentence + its audio)", allTurns.map((t) => t.firstAudioMs)),
   "",
   "## By category",
   "",
