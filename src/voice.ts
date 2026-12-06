@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 // Minimal typings for the Web Speech API (Chrome/Edge/Safari expose it with a webkit prefix).
-interface SpeechRecognitionResultLike { isFinal: boolean; 0: { transcript: string } }
+interface SpeechRecognitionResultLike { isFinal: boolean; 0: { transcript: string; confidence?: number } }
 interface SpeechRecognitionEventLike { resultIndex: number; results: ArrayLike<SpeechRecognitionResultLike> }
 export interface SpeechRecognitionLike {
   lang: string;
@@ -263,8 +263,51 @@ export function useVoiceChat(onHeard: (text: string) => void) {
 export type TalkPhase = "idle" | "listening" | "thinking" | "speaking";
 const SILENCE_MS = 1200;
 
-/** "Amicable", "Hey Amicable"... Speech engines sometimes hear the name a little differently. */
-export const WAKE_WORD = /\b(?:(?:hey|hi|hello|ok|okay|yo)[ ,]+)?(?:amicable|amicabl[ea]|amica bull|ami cable|a mickable|amigable|amicabel)\b[,.!?]?/i;
+/**
+ * "Hey Amicable", or just "Amicable". Speech engines sometimes hear the name a little
+ * differently ("hey amiable", "ami cable"); "amiable" alone is an everyday word, so it only
+ * counts after "hey". Everything else said while dozing is ignored.
+ */
+export const WAKE_WORD = /\b(?:(?:hey|hi|hello|ok|okay|yo)[ ,]+(?:amicable|amicabl[ea]|amica bull|ami cable|a mickable|amigable|amicabel|amiable|amicabe|i'?m a cable)|amicable|amicabl[ea]|amica bull|ami cable|a mickable|amicabel)\b[,.!?]?/i;
+
+/** A one-word answer worth sending ("yes", "no", "stop"); other single words are usually noise. */
+const SHORT_OK = /^(yes|yeah|yep|yup|no|nope|nah|sure|ok(ay)?|stop|cancel|thanks|thank you|done|go|correct|right|please|hi|hello|\d+)[.!?]?$/i;
+/** Too short or too unsure to act on: a cough, a stray word, a mumble. */
+export function tooShort(text: string): boolean {
+  const t = text.trim();
+  if (t.length < 2) return true;
+  return t.split(/\s+/).length === 1 && !SHORT_OK.test(t);
+}
+/** Below this the speech engine is mostly guessing (0 means it didn't say). */
+export const MIN_CONFIDENCE = 0.45;
+
+/**
+ * Talking over Amicable only interrupts it when it's clearly a person, not its own voice coming
+ * back through the speakers: at least three words that mostly aren't what it's saying.
+ */
+export function isBargeIn(heard: string, spoken: string): boolean {
+  const words = heard.toLowerCase().match(/[a-z0-9']+/g) ?? [];
+  return words.length >= 3 && !isEcho(heard, spoken);
+}
+
+// ---------- a cleaner microphone ----------
+// The browser's speech recognizer opens the mic itself; asking for the same mic with echo
+// cancellation, noise suppression and automatic gain turns that processing on for the device
+// where the browser supports it. It reduces background noise and echo; it can't single out one voice.
+let micStream: MediaStream | null = null;
+let micAsk: Promise<MediaStream | null> | null = null;
+export const MIC_CONSTRAINTS: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } };
+export function cleanMic(on: boolean): void {
+  if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) return;
+  if (!on) {
+    micStream?.getTracks().forEach((tr) => tr.stop());
+    micStream = null;
+    micAsk = null;
+    return;
+  }
+  if (micStream || micAsk) return;
+  micAsk = navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS).then((s) => { micStream = s; return s; }).catch(() => null).finally(() => { micAsk = null; });
+}
 
 /** Split a sentence that's too long for one speech request (at commas, then spaces). */
 export function chunks(sentence: string, max = 180): string[] {
@@ -399,6 +442,7 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
     } else {
       setDozing(false);
       stopRecognition();
+      cleanMic(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -427,21 +471,42 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
     const blob = await next.audio.catch(() => null);
     if (id !== c.speakId || !c.active) return; // interrupted while the audio was loading
     const rate = voicePrefs().rate;
+    // Never silent: the natural voice first; if its recording can't play, the browser's voice says it.
+    const browserVoice = () => {
+      if (!ttsAvailable || id !== r.current.speakId || !r.current.active) { void speakNext(); return; }
+      const u = new SpeechSynthesisUtterance(next.text);
+      const v = pickVoice();
+      if (v) u.voice = v;
+      u.rate = rate;
+      const words = next.text.split(/\s+/).length;
+      const watchdog = setTimeout(() => { if (r.current.utter === u) { window.speechSynthesis.cancel(); void speakNext(); } }, (words / (2.6 * u.rate)) * 1000 + 2500);
+      u.onend = u.onerror = () => { clearTimeout(watchdog); if (r.current.utter === u) void speakNext(); };
+      r.current.utter = u;
+      window.speechSynthesis.speak(u);
+    };
     if (blob) {
       const el = new Audio(URL.createObjectURL(blob));
       el.playbackRate = rate;
-      const done = () => {
+      let finished = false;
+      const done = (failed: boolean) => {
+        if (finished) return;
+        finished = true;
         URL.revokeObjectURL(el.src);
-        if (r.current.audio === el) { r.current.audio = null; void speakNext(); }
+        if (r.current.audio !== el) return;
+        r.current.audio = null;
+        if (failed) browserVoice();
+        else void speakNext();
       };
-      el.onended = done;
-      el.onerror = done;
+      el.onended = () => done(false);
+      el.onerror = () => done(true);
       c.audio = el;
       el.play().catch((err: unknown) => {
         if (err instanceof DOMException && err.name === "NotAllowedError") {
           setError("Click anywhere on the page once so I can talk out loud (browsers block sound until you do).");
+          done(false);
+          return;
         }
-        done();
+        done(true);
       });
       return;
     }
@@ -506,6 +571,8 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
     const c = r.current;
     let text = "";
     for (let i = Math.min(c.base, results.length); i < results.length; i++) {
+      const conf = results[i][0].confidence ?? 0;
+      if (results[i].isFinal && conf > 0 && conf < MIN_CONFIDENCE) continue; // a mumble the engine guessed at
       let tr = results[i][0].transcript;
       if (i === c.wakeIdx) {
         const m = tr.match(WAKE_WORD);
@@ -521,7 +588,15 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
     clearTimeout(c.timer);
     c.timer = setTimeout(() => {
       const said = r.current.text.trim();
-      if (r.current.active && r.current.phase === "listening" && said) void submit(said);
+      if (!r.current.active || r.current.phase !== "listening" || !said) return;
+      if (tooShort(said)) {
+        // A stray word or a cough: drop it and keep listening.
+        r.current.base = r.current.len;
+        r.current.text = "";
+        setHeard("");
+        return;
+      }
+      void submit(said);
     }, SILENCE_MS);
   };
 
@@ -580,7 +655,8 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
       }
       if (c.phase === "speaking") {
         if (STOP_PHRASE.test(text)) { stop(); return; }
-        if (isEcho(text, c.reply)) return;
+        // Not listening while it talks: only a clear interruption (or its name) stops it.
+        if (!WAKE_WORD.test(text) && !isBargeIn(text, c.reply)) return;
         // Barge-in: they started talking, so stop and listen.
         silence();
         setPhase("listening");
@@ -621,6 +697,7 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
       if (c.active || c.dozing) setTimeout(startRecognition, c.fails ? 600 * c.fails : 120);
     };
     c.rec = rec;
+    cleanMic(true);
     try {
       rec.start();
     } catch {
@@ -700,7 +777,7 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
       }
     } else if (c.dozing) {
       setDozing(false);
-      if (!c.active) stopRecognition();
+      if (!c.active) { stopRecognition(); cleanMic(false); }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opts.wake]);
@@ -712,6 +789,7 @@ export function useHandsFree(ask: (text: string) => Promise<string | null>, opts
     clearTimeout(c.timer);
     silence();
     stopRecognition();
+    cleanMic(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

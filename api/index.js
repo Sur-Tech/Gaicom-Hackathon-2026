@@ -717,10 +717,43 @@ var FallbackClient = class {
       return await this.primary.create(req);
     } catch (err) {
       console.warn(`[ai] ${this.primary.name ?? "main AI"} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); using ${this.backup.name ?? "the backup"}`);
-      return await this.backup.create(req);
+      return await this.backup.create({ ...req, messages: toolsAsText(req.messages) });
     }
   }
 };
+function toolsAsText(messages) {
+  const names = /* @__PURE__ */ new Map();
+  const out = [];
+  for (const m of messages) {
+    if (typeof m.content === "string") {
+      out.push(m);
+      continue;
+    }
+    if (m.role === "assistant") {
+      const parts2 = [];
+      for (const b of m.content) {
+        if (b.type === "text" && b.text.trim()) parts2.push(b.text.trim());
+        if (b.type === "tool_use") {
+          names.set(b.id, b.name);
+          parts2.push(`(I used the tool ${b.name} with ${JSON.stringify(b.input ?? {})})`);
+        }
+      }
+      out.push({ role: "assistant", content: parts2.join("\n") || "(working on it)" });
+      continue;
+    }
+    const parts = [];
+    let other = false;
+    for (const b of m.content) {
+      if (b.type === "tool_result") parts.push(`(Result of ${names.get(b.tool_use_id) ?? "the tool"}${b.is_error ? ", an error" : ""}: ${String(b.content).slice(0, 4e3)})`);
+      else if (b.type === "text") parts.push(b.text);
+      else other = true;
+    }
+    if (other) out.push(m);
+    else out.push({ role: "user", content: `${parts.join("\n")}
+Continue: answer the owner or call the next tool.` });
+  }
+  return out;
+}
 function clientFromEnv(env = process.env) {
   const geminiKey = env.GEMINI_API_KEY?.trim();
   const groqKey = env.GROQ_API_KEY?.trim();
@@ -5926,8 +5959,8 @@ ${c}`.slice(-1200);
       {
         name: "list_contacts",
         strict: true,
-        description: `The business's team (staff) and suppliers/vendors with role, phone and email. query matches a name, role ("cheese supplier") or notes; empty lists everyone.`,
-        input_schema: obj({ kind: { type: ["string", "null"], enum: [...CONTACT_KINDS, null] }, query: { type: "string" } })
+        description: `The business's team (staff) and suppliers/vendors with role, phone and email. query matches a name, role ("cheese supplier") or notes; empty lists everyone. Not needed before send_email or make_call: those find the person by name themselves.`,
+        input_schema: obj({ kind: { type: ["string", "null"], description: "staff, supplier or other; null for everyone" }, query: { type: "string" } })
       },
       {
         name: "save_contact",
@@ -6415,6 +6448,8 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
   }
   shortcut(bid, s, msg) {
     if (s.pending && s.pending.turn < s.turn && saysYes(msg) && msg.split(/\s+/).length <= 6) return { name: s.pending.tool, input: s.pending.input };
+    const attached = /^I attached .*\(document id ([\w-]{8,})\)/i.exec(msg);
+    if (attached) return { name: "file_document", input: { document_id: attached[1] } };
     const said = msg.toLowerCase().replace(/[.!?,]/g, "").replace(/\s+/g, " ").trim().replace(/^(hey |hi |ok |okay )?amicable /, "").replace(/^(can you |could you |please )/, "").replace(/ please$/, "");
     const nav = said.match(/^(?:show me|open(?: up)?|go to|take me to|pull up|bring up|switch to|jump to) (?:the |my )?([a-z ]+?)(?: page| screen| tab| board)?$/);
     if (nav) {
@@ -6985,7 +7020,10 @@ ${body}`;
       }
       case "list_contacts": {
         const i = input;
-        const list = this.s.contacts.list(bid, { kind: i.kind ?? void 0, q: i.query });
+        const k = String(i.kind ?? "").toLowerCase();
+        const kind = /staff|employee|team|worker|crew/.test(k) ? "staff" : /supplier|vendor/.test(k) ? "supplier" : CONTACT_KINDS.includes(k) ? k : void 0;
+        let list = this.s.contacts.list(bid, { kind, q: i.query });
+        if (!list.length && kind) list = this.s.contacts.list(bid, { q: i.query });
         const contacts = list.map((c) => ({ name: c.name, kind: c.kind, role: c.role, phone: c.phone, email: c.email, notes: c.notes }));
         if (!list.length && i.query?.trim()) {
           for (const c of ws.listCustomers({ q: i.query.trim(), limit: 5 })) {

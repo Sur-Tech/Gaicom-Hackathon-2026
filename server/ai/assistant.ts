@@ -317,8 +317,8 @@ export class Assistant {
       },
       { name: "forget", strict: true, description: "Delete saved notes about the user that mention these words, when they ask you to forget something.", input_schema: obj({ about: { type: "string" } }) },
       {
-        name: "list_contacts", strict: true, description: "The business's team (staff) and suppliers/vendors with role, phone and email. query matches a name, role (\"cheese supplier\") or notes; empty lists everyone.",
-        input_schema: obj({ kind: { type: ["string", "null"], enum: [...CONTACT_KINDS, null] }, query: { type: "string" } }),
+        name: "list_contacts", strict: true, description: "The business's team (staff) and suppliers/vendors with role, phone and email. query matches a name, role (\"cheese supplier\") or notes; empty lists everyone. Not needed before send_email or make_call: those find the person by name themselves.",
+        input_schema: obj({ kind: { type: ["string", "null"], description: "staff, supplier or other; null for everyone" }, query: { type: "string" } }),
       },
       {
         name: "save_contact", strict: true, description: "Add an employee, supplier or other contact, or update the one with this name (only the fields you pass non-null change). Use it when the owner tells you about their team or vendors.",
@@ -760,6 +760,9 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
 
   private shortcut(bid: string, s: AssistantSession, msg: string): { name: string; input: unknown } | null {
     if (s.pending && s.pending.turn < s.turn && saysYes(msg) && msg.split(/\s+/).length <= 6) return { name: s.pending.tool, input: s.pending.input };
+    // A file attached in the voice panel: file it and sum it up right away.
+    const attached = /^I attached .*\(document id ([\w-]{8,})\)/i.exec(msg);
+    if (attached) return { name: "file_document", input: { document_id: attached[1] } };
     const said = msg.toLowerCase().replace(/[.!?,]/g, "").replace(/\s+/g, " ").trim()
       .replace(/^(hey |hi |ok |okay )?amicable /, "").replace(/^(can you |could you |please )/, "").replace(/ please$/, "");
     const nav = said.match(/^(?:show me|open(?: up)?|go to|take me to|pull up|bring up|switch to|jump to) (?:the |my )?([a-z ]+?)(?: page| screen| tab| board)?$/);
@@ -1324,8 +1327,12 @@ ${businessContext(b)}${this.s.memory.promptBlock(b.id, userId, userName)}${this.
         return { ok: true, to: spoken, to_name: who, status: call.status };
       }
       case "list_contacts": {
-        const i = input as { kind: ContactKind | null; query: string };
-        const list = this.s.contacts.list(bid, { kind: i.kind ?? undefined, q: i.query });
+        const i = input as { kind: string | null; query: string };
+        // A loose filter: "employee" / "team" mean staff, "vendor" means supplier, anything else = everyone.
+        const k = String(i.kind ?? "").toLowerCase();
+        const kind: ContactKind | undefined = /staff|employee|team|worker|crew/.test(k) ? "staff" : /supplier|vendor/.test(k) ? "supplier" : (CONTACT_KINDS as string[]).includes(k) ? (k as ContactKind) : undefined;
+        let list = this.s.contacts.list(bid, { kind, q: i.query });
+        if (!list.length && kind) list = this.s.contacts.list(bid, { q: i.query });
         const contacts = list.map((c) => ({ name: c.name, kind: c.kind as string, role: c.role, phone: c.phone, email: c.email, notes: c.notes }));
         // Someone not saved as a contact may still be on the customer list with an email or phone.
         if (!list.length && i.query?.trim()) {

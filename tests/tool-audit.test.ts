@@ -4,11 +4,31 @@
 import { describe, expect, it } from "vitest";
 import { makeEnv, restaurant, scriptedClient, text, toolUse } from "./helpers";
 import { runToolAudit } from "../server/ai/toolAudit";
+import { FallbackClient } from "../server/ai/client";
 
 const ANALYSIS = {
   suggested_title: "Cooler checklist", category: "Other", summary: "A daily walk-in cooler temperature check. Keep it at 38F or below.", key_details: [], missing_information: [],
   action_items: ["Log the temperature every morning"], important_dates: [], expiration_date: null, form_sections: [],
 };
+
+describe("switching AI providers mid-task", () => {
+  it("the backup gets earlier tool steps as plain text (it can't read the other provider's tool calls)", async () => {
+    const seen: unknown[] = [];
+    const primary = { name: "gemini", create: async () => { throw new Error("429 rate limit"); } };
+    const backup = { name: "groq", create: async (req: { messages: unknown[] }) => { seen.push(...req.messages); return { content: [{ type: "text" as const, text: "ok" }], stop_reason: "end_turn" }; } };
+    const fb = new FallbackClient(primary as never, backup as never);
+    await fb.create({ system: "s", messages: [
+      { role: "user", content: "what's cooking?" },
+      { role: "assistant", content: [{ type: "tool_use", id: "c1", name: "kitchen_orders", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "c1", content: "{\"ok\":true,\"active\":[]}" }] },
+    ] } as never);
+    expect(seen).toEqual([
+      { role: "user", content: "what's cooking?" },
+      { role: "assistant", content: "(I used the tool kitchen_orders with {})" },
+      { role: "user", content: "(Result of kitchen_orders: {\"ok\":true,\"active\":[]})\nContinue: answer the owner or call the next tool." },
+    ]);
+  });
+});
 
 describe("tool audit", () => {
   it("every tool passes its correct, missing and bad input, and every UI action has a tool", async () => {

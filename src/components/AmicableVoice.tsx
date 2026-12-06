@@ -6,7 +6,7 @@
 // to the browser's voice. Actions Amicable takes show up right away, with a toast.
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Ear, EarOff, Mic, Send, Square, Upload, X } from "lucide-react";
+import { Ear, EarOff, Mic, Paperclip, Send, Square, Upload, X } from "lucide-react";
 import { api, upload } from "../api";
 import { useBiz, useSession } from "../session";
 import { DEFAULT_RATE, canPlaySound, englishVoices, pickVoice, setVoicePrefs, speakable, ttsAvailable, useHandsFree, voicePrefs, SpeechRecognitionImpl, type TalkPhase } from "../voice";
@@ -97,6 +97,8 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [wake, setWakeState] = useState(wakeOn);
   const [status, setStatus] = useState<VoiceStatus | null>(null);
+  const [attaching, setAttaching] = useState<string | null>(null);
+  const fileIn = useRef<HTMLInputElement>(null);
   const key = `amicable.voice.${business.id}`;
   const sid = useRef<string | null>(sessionStorage.getItem(key));
   const where = useRef(loc.pathname);
@@ -210,6 +212,19 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
     talk.stop();
     setOpen(false);
   };
+  // Attach a file: it's uploaded to Documents, then Amicable files it and sums it up out loud.
+  const attach = async (file: File) => {
+    setAttaching(file.name);
+    try {
+      const doc = await upload<{ id: string; title: string }>(b("/documents/upload"), file);
+      onChanged();
+      await talk.send(`I attached "${doc.title}" (document id ${doc.id}). File it and summarize it.`);
+    } catch (e) {
+      talk.setError(e instanceof Error ? e.message : "Couldn't upload that file.");
+    } finally {
+      setAttaching(null);
+    }
+  };
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const t = typed.trim();
@@ -261,10 +276,10 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
             <AmicableOrb phase={talk.phase} size={40} dozing={talk.dozing} />
             <div className="amv-title">
               <b>Amicable</b>
-              <span className={`amv-state amv-s-${talk.phase}`}>{talk.canListen ? (talk.dozing && !live ? "Waiting for “Amicable”" : LABEL[talk.phase]) : "Typing mode"}</span>
+              <span className={`amv-state amv-s-${talk.phase}`}>{talk.canListen ? (talk.dozing && !live ? "Listening for “Hey Amicable”" : LABEL[talk.phase]) : "Typing mode"}</span>
             </div>
             {talk.canListen && (
-              <button className={`icon-btn amv-wake${wake ? " on" : ""}`} onClick={() => setWake(!wake)} aria-pressed={wake} title={wake ? "Wake word on: say “Amicable” any time" : "Turn on the wake word"} aria-label="Wake word">
+              <button className={`icon-btn amv-wake${wake ? " on" : ""}`} onClick={() => setWake(!wake)} aria-pressed={wake} title={wake ? "Wake word on: say “Hey Amicable” any time this tab is open" : "Turn on the wake word"} aria-label="Wake word">
                 {wake ? <Ear size={16} /> : <EarOff size={16} />}
               </button>
             )}
@@ -274,7 +289,7 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
           <div className="amv-captions" aria-live="polite">
             {!talk.heard && !talk.reply && (
               <p className="amv-hint">
-                {talk.canListen ? <>Just talk. Try <q>How's today going?</q>, <q>Show me the kitchen</q> or <q>Take the garlic knots off the menu</q>. Say <q>that's all</q> when you're done.{wake ? <> Any time, just say <q>Amicable</q>.</> : null}</> : "Ask me anything about the business, or tell me what to open or change."}
+                {talk.canListen ? <>Just talk. Try <q>How's today going?</q>, <q>Add a calzone for $14 and put it on tomorrow's specials</q> or <q>Take the garlic knots off the menu</q>. Attach a file with the clip and I'll file it. Say <q>that's all</q> when you're done.{wake ? <> Any time, just say <q>Hey Amicable</q>.</> : null}</> : "Ask me anything about the business, or tell me what to open or change."}
               </p>
             )}
             {!live && <SmartChips onPick={(p) => void talk.send(p)} refreshKey={chipKey} />}
@@ -290,10 +305,13 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
           </div>
 
           {talk.error && <p className="amv-error" role="alert">{talk.error}</p>}
+          {attaching && <p className="amv-note" role="status">Uploading {attaching}…</p>}
           {!talk.canListen && <p className="amv-note">Voice isn't supported in this browser (try Chrome or Edge), so type instead.</p>}
 
           <form className="amv-type" onSubmit={submit}>
             <label className="sr-only" htmlFor="amv-in">Type to Amicable</label>
+            <button type="button" className="b b-sm b-ghost" onClick={() => fileIn.current?.click()} disabled={!!attaching} aria-label="Attach a document" title="Attach a document: Amicable files it and sums it up"><Paperclip size={15} /></button>
+            <input ref={fileIn} type="file" hidden accept=".pdf,.docx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void attach(f); }} />
             <input id="amv-in" className="in" placeholder={live ? "Or type here…" : "Type a message…"} value={typed} onChange={(e) => setTyped(e.target.value)} maxLength={4000} />
             <button className="b b-sm" disabled={!typed.trim()} aria-label="Send"><Send size={15} /></button>
           </form>
@@ -410,10 +428,11 @@ export function VoiceSettings() {
         <label className="mem-switch">
           <input type="checkbox" role="switch" checked={wake} onChange={(e) => { setWake(e.target.checked); setWakeState(e.target.checked); }} />
           <span className="mem-track" aria-hidden="true"><i /></span>
-          <span>Wake word: say <b>“Amicable”</b> any time this tab is open</span>
+          <span>Wake word: say <b>“Hey Amicable”</b> any time this tab is open</span>
         </label>
       )}
-      {wake && <p className="amv-set-note">While it's on, the browser listens for the name (its speech service hears the audio). Turn it off when you don't need it.</p>}
+      {wake && <p className="amv-set-note">While it's on, the browser listens only for “Hey Amicable” (its speech service hears the audio) and ignores everything else. Turn it off when you don't need it.</p>}
+      <p className="amv-set-note"><b>Microphone:</b> Amicable asks the browser for echo cancellation, noise suppression and automatic volume, stops listening while it talks (unless you clearly talk over it), and ignores very short or unclear snippets. That cuts background noise and echo a lot, but it can't fully pick out one person's voice in a loud room, so speak toward the mic when it's busy.</p>
 
       {status?.provider === "browser" && ttsAvailable && (
         <label>

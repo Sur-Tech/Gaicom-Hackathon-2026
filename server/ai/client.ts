@@ -334,9 +334,42 @@ export class FallbackClient implements ModelClient {
       return await this.primary.create(req);
     } catch (err) {
       console.warn(`[ai] ${this.primary.name ?? "main AI"} failed (${err instanceof Error ? err.message.slice(0, 160) : String(err)}); using ${this.backup.name ?? "the backup"}`);
-      return await this.backup.create(req);
+      // The other provider can't take this one's tool-call history (Gemini wants its own thought
+      // signatures, Groq its own call format), so earlier tool steps go over as plain text.
+      return await this.backup.create({ ...req, messages: toolsAsText(req.messages) });
     }
   }
+}
+
+/** Earlier tool calls and results as plain text, so any provider can continue the conversation. */
+export function toolsAsText(messages: MessageParam[]): MessageParam[] {
+  const names = new Map<string, string>();
+  const out: MessageParam[] = [];
+  for (const m of messages) {
+    if (typeof m.content === "string") { out.push(m); continue; }
+    if (m.role === "assistant") {
+      const parts: string[] = [];
+      for (const b of m.content as ContentBlock[]) {
+        if (b.type === "text" && b.text.trim()) parts.push(b.text.trim());
+        if (b.type === "tool_use") {
+          names.set(b.id, b.name);
+          parts.push(`(I used the tool ${b.name} with ${JSON.stringify(b.input ?? {})})`);
+        }
+      }
+      out.push({ role: "assistant", content: parts.join("\n") || "(working on it)" });
+      continue;
+    }
+    const parts: string[] = [];
+    let other = false;
+    for (const b of m.content) {
+      if (b.type === "tool_result") parts.push(`(Result of ${names.get(b.tool_use_id) ?? "the tool"}${b.is_error ? ", an error" : ""}: ${String(b.content).slice(0, 4000)})`);
+      else if (b.type === "text") parts.push(b.text);
+      else other = true;
+    }
+    if (other) out.push(m);
+    else out.push({ role: "user", content: `${parts.join("\n")}\nContinue: answer the owner or call the next tool.` });
+  }
+  return out;
 }
 
 // ---------- the AI service used by features ----------
