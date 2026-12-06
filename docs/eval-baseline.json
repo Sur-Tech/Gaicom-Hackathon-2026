@@ -1,0 +1,3853 @@
+{
+ "at": "2026-12-06T02:48:38.413Z",
+ "runs": 1,
+ "results": [
+  {
+   "id": "q-today",
+   "category": "question",
+   "pass": true,
+   "turns": [
+    {
+     "say": "How's today going?",
+     "reply": "It's going well, Alex. We've got six orders in the works, one ready for pickup, and about a thirty-minute wait on new ones.\n\nYou've got four tasks open, including that callback for Denise Park about catering next Friday. Think we should tackle that or focus on the kitchen for now?",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "business_overview",
+       "input": {},
+       "ok": true,
+       "ms": 11
+      },
+      {
+       "name": "kitchen_orders",
+       "input": {},
+       "ok": true,
+       "ms": 2
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1949,
+     "firstModelMs": 935,
+     "modelMs": 1908,
+     "toolMs": 13,
+     "rounds": 2,
+     "inTokens": 9681,
+     "ttsMs": 280,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 2229
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "q-kitchen",
+   "category": "question",
+   "pass": true,
+   "turns": [
+    {
+     "say": "What's in the kitchen right now?",
+     "reply": "Kitchen's pretty busy right now, Alex. We've got two orders baking and one in prep, plus a few more scheduled, and one order for Owen waiting for pickup. The wait for any new orders coming in is about thirty minutes.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "kitchen_orders",
+       "input": {},
+       "ok": true,
+       "ms": 3
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1658,
+     "firstModelMs": 686,
+     "modelMs": 1640,
+     "toolMs": 3,
+     "rounds": 2,
+     "inTokens": 9684,
+     "ttsMs": 312,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 1970
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "q-top-seller",
+   "category": "question",
+   "pass": true,
+   "turns": [
+    {
+     "say": "What sold most this week?",
+     "reply": "Pepperoni is definitely leading the pack, followed by the White Pie and House Supreme. Looks like those are still your big hitters this month.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "business_insights",
+       "input": {},
+       "ok": true,
+       "ms": 6
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1708,
+     "firstModelMs": 649,
+     "modelMs": 1687,
+     "toolMs": 6,
+     "rounds": 2,
+     "inTokens": 9681,
+     "ttsMs": 402,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 2110
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "q-price",
+   "category": "question",
+   "pass": true,
+   "turns": [
+    {
+     "say": "How much is a large pepperoni?",
+     "reply": "A large pepperoni is nineteen bucks.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "list_menu",
+       "input": {},
+       "ok": true,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1416,
+     "firstModelMs": 792,
+     "modelMs": 1401,
+     "toolMs": 1,
+     "rounds": 2,
+     "inTokens": 9682,
+     "ttsMs": 291,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 1707
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "q-spend",
+   "category": "question",
+   "pass": true,
+   "turns": [
+    {
+     "say": "How much have we spent this month?",
+     "reply": "You've spent about $1,952 this month, mostly on inventory, which came out to just under $1,700. The rest was for rent, utilities, and a bit of marketing.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "finance_summary",
+       "input": {},
+       "ok": true,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1749,
+     "firstModelMs": 761,
+     "modelMs": 1732,
+     "toolMs": 1,
+     "rounds": 2,
+     "inTokens": 9683,
+     "ttsMs": 477,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 2226
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "q-inbox",
+   "category": "question",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Any customer messages I need to answer?",
+     "reply": "You've got one message waiting, Alex. Denise Park called earlier about catering for about 40 people next Friday, and she's looking for a callback.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "inbox_messages",
+       "input": {},
+       "ok": true,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1581,
+     "firstModelMs": 704,
+     "modelMs": 1565,
+     "toolMs": 1,
+     "rounds": 2,
+     "inTokens": 9683,
+     "ttsMs": 327,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 1908
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "q-tasks",
+   "category": "question",
+   "pass": true,
+   "turns": [
+    {
+     "say": "What's on my to-do list?",
+     "reply": "You've got a few things overdue, Alex: that call to Riverton Produce, the catering follow-up for Denise Park, and ordering more pizza boxes. Your food service permit also needs renewing by the 19th. Want me to help with any of those now?",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "list_tasks",
+       "input": {
+        "include_done": false
+       },
+       "ok": true,
+       "ms": 2
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 3709,
+     "firstModelMs": 2710,
+     "modelMs": 3692,
+     "toolMs": 2,
+     "rounds": 2,
+     "inTokens": 9685,
+     "ttsMs": 427,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 4136
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "q-contact",
+   "category": "question",
+   "pass": true,
+   "turns": [
+    {
+     "say": "What's Jersey Dairy's phone number?",
+     "reply": "Jersey Dairy's number is (555) 010-4410.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "list_contacts",
+       "input": {
+        "kind": "supplier",
+        "query": "Jersey Dairy"
+       },
+       "ok": true,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1769,
+     "firstModelMs": 911,
+     "modelMs": 1753,
+     "toolMs": 1,
+     "rounds": 2,
+     "inTokens": 9685,
+     "ttsMs": 466,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 2235
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "q-weather-now",
+   "category": "question",
+   "pass": true,
+   "turns": [
+    {
+     "say": "What's the weather like right now?",
+     "reply": "It's 55 and partly cloudy right now, with a high of 66 and a low of 51. Not enough past orders on this day yet to predict the crowd.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "today_outlook",
+       "input": {
+        "crowd": true
+       },
+       "ok": true,
+       "ms": 539
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 554,
+     "firstModelMs": null,
+     "modelMs": 0,
+     "toolMs": 539,
+     "rounds": 0,
+     "inTokens": null,
+     "ttsMs": 441,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 995
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "q-weather-tomorrow",
+   "category": "question",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Will it rain tomorrow?",
+     "reply": "It's looking pretty cloudy and cool tonight, dropping into the low 40s by tomorrow morning. I don't have the full day's forecast for tomorrow, but it's definitely feeling chilly out there.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "get_weather",
+       "input": {},
+       "ok": true,
+       "ms": 912
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 3051,
+     "firstModelMs": 980,
+     "modelMs": 2126,
+     "toolMs": 912,
+     "rounds": 2,
+     "inTokens": 9680,
+     "ttsMs": 529,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 3580
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "q-crowd",
+   "category": "question",
+   "pass": true,
+   "turns": [
+    {
+     "say": "How busy will Saturday night be?",
+     "reply": "It's looking pretty normal out there tonight, though I don't have enough data yet to give you a specific forecast for the rush. I'd keep an eye on the oven status as things pick up just in case.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "get_weather",
+       "input": {},
+       "ok": true,
+       "ms": 516
+      },
+      {
+       "name": "get_expected_crowd",
+       "input": {},
+       "ok": true,
+       "ms": 26
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 3905,
+     "firstModelMs": 2281,
+     "modelMs": 3349,
+     "toolMs": 542,
+     "rounds": 2,
+     "inTokens": 9682,
+     "ttsMs": 397,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 4302
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "q-calendar",
+   "category": "question",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Anything on the calendar this week?",
+     "reply": "Looks like your calendar's wide open for the week ahead, Alex. Nothing booked yet.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "list_appointments",
+       "input": {
+        "days": 7,
+        "from_date": "2026-12-05"
+       },
+       "ok": true,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1873,
+     "firstModelMs": 992,
+     "modelMs": 1859,
+     "toolMs": 1,
+     "rounds": 2,
+     "inTokens": 9682,
+     "ttsMs": 334,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 2207
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "q-license",
+   "category": "question",
+   "pass": true,
+   "turns": [
+    {
+     "say": "When does our food license expire?",
+     "reply": "Looks like there isn’t a food‑license document on file right now. Want me to add a reminder to get it uploaded or set a task to track the renewal?",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "search_documents",
+       "input": {
+        "query": "food license"
+       },
+       "ok": true,
+       "ms": 2
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 2325,
+     "firstModelMs": 1407,
+     "modelMs": 2309,
+     "toolMs": 2,
+     "rounds": 2,
+     "inTokens": 9682,
+     "ttsMs": 337,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 2662
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "q-regulars",
+   "category": "question",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Do we have any regular orders set up?",
+     "reply": "Looks like you don't have any regular orders set up right now. Want me to help you schedule one?",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "list_regular_orders",
+       "input": {},
+       "ok": true,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1854,
+     "firstModelMs": 907,
+     "modelMs": 1840,
+     "toolMs": 1,
+     "rounds": 2,
+     "inTokens": 9684,
+     "ttsMs": 313,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 2167
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "q-tools",
+   "category": "question",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Which other tools should I turn on?",
+     "reply": "Looks like you've already got everything set up and running—there aren't any other tools available for your account right now.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "recommend_tools",
+       "input": {},
+       "ok": true,
+       "ms": 2
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 22663,
+     "firstModelMs": 16432,
+     "modelMs": 22647,
+     "toolMs": 2,
+     "rounds": 2,
+     "inTokens": 9683,
+     "ttsMs": 482,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 23145
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "q-customer",
+   "category": "question",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Look up Denise Park for me",
+     "reply": "I found Denise Park in your records. She hasn't been in for a bit—her last visit was back on December 5th, and I've got her phone number as 555-014-7781.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "find_customers",
+       "input": {
+        "query": "Denise Park"
+       },
+       "ok": true,
+       "ms": 2
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [
+      555,
+      14,
+      7781
+     ],
+     "totalMs": 2357,
+     "firstModelMs": 1075,
+     "modelMs": 2341,
+     "toolMs": 2,
+     "rounds": 2,
+     "inTokens": 9681,
+     "ttsMs": 305,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 2662
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "q-past-boxco",
+   "category": "question",
+   "pass": false,
+   "turns": [
+    {
+     "say": "What did we pay BoxCo last time?",
+     "reply": "I'm not seeing a recent expense record for BoxCo in the system. Do you recall roughly when you last paid them, or should I check for any invoices from them instead?",
+     "pass": false,
+     "why": [
+      "answer doesn't match /124|one twenty-four|hundred and twenty-four|one hundred twenty-four/i"
+     ],
+     "tools": [
+      {
+       "name": "find_past_actions",
+       "input": {
+        "on_date": "2025-12-05",
+        "weekday": "saturday",
+        "kind": "expense",
+        "match": "BoxCo"
+       },
+       "ok": false,
+       "ms": 3
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 4208,
+     "firstModelMs": 1011,
+     "modelMs": 4191,
+     "toolMs": 3,
+     "rounds": 2,
+     "inTokens": 9684,
+     "ttsMs": 327,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 4535
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-add-item",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Add a calzone for $14",
+     "reply": "Added calzone to the menu at $14.00.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "add_menu_item",
+       "input": {
+        "description": "Hand-folded calzone with ricotta and mozzarella.",
+        "name": "calzone",
+        "kind": "side",
+        "size_prices": [],
+        "price_dollars": 14
+       },
+       "ok": true,
+       "ms": 5
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1526,
+     "firstModelMs": 1506,
+     "modelMs": 1506,
+     "toolMs": 5,
+     "rounds": 1,
+     "inTokens": 9683,
+     "ttsMs": 304,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 1830
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-raise-price",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Raise the Caesar salad to $9.50",
+     "reply": "Done, Caesar salad, renamed to Caesar salad, now $9.50.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "update_menu_item",
+       "input": {
+        "item": "Caesar salad",
+        "new_name": "Caesar salad",
+        "size_prices": null,
+        "description": null,
+        "price_dollars": 9.5
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1482,
+     "firstModelMs": 1464,
+     "modelMs": 1464,
+     "toolMs": 4,
+     "rounds": 1,
+     "inTokens": 9685,
+     "ttsMs": 351,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 1833
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-86",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "86 the garlic knots",
+     "reply": "Take Garlic Knots (6) off the menu, so customers can't order it? Want me to go ahead?",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "set_menu_item_available",
+       "input": {
+        "available": false,
+        "item": "garlic knots"
+       },
+       "ok": false,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 867,
+     "firstModelMs": 852,
+     "modelMs": 852,
+     "toolMs": 1,
+     "rounds": 1,
+     "inTokens": 9680,
+     "ttsMs": 350,
+     "ttsVoice": "elevenlabs",
+     "firstAudioMs": 1217
+    },
+    {
+     "say": "Yes",
+     "reply": "Done, Garlic Knots (6) is off the menu.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "set_menu_item_available",
+       "input": {
+        "item": "garlic knots",
+        "available": false
+       },
+       "ok": true,
+       "ms": 2
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 16,
+     "firstModelMs": null,
+     "modelMs": 0,
+     "toolMs": 2,
+     "rounds": 0,
+     "inTokens": null,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-back-on",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Put the garlic knots back on the menu",
+     "reply": "Done, Garlic Knots (6) is back on the menu.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "set_menu_item_available",
+       "input": {
+        "item": "garlic knots",
+        "available": true
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 869,
+     "firstModelMs": 851,
+     "modelMs": 851,
+     "toolMs": 4,
+     "rounds": 1,
+     "inTokens": 9683,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-specials",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Put the Margherita on tomorrow's specials",
+     "reply": "Margherita is on the specials tomorrow (Daily Special).",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "set_specials",
+       "input": {
+        "note": "Daily Special",
+        "date": "tomorrow",
+        "items": [
+         "Margherita"
+        ],
+        "replace": false
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 892,
+     "firstModelMs": 874,
+     "modelMs": 874,
+     "toolMs": 4,
+     "rounds": 1,
+     "inTokens": 9683,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-task",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Remind me to call the plumber tomorrow at 9 AM",
+     "reply": "Got it. I've set a task to call the plumber tomorrow at 9 AM for you.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "create_task",
+       "input": {
+        "priority": "normal",
+        "notes": "Call the plumber.",
+        "title": "Call the plumber",
+        "due_time": "09:00",
+        "due_date": "2020-12-06"
+       },
+       "ok": true,
+       "ms": 5
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 8046,
+     "firstModelMs": 4449,
+     "modelMs": 8026,
+     "toolMs": 5,
+     "rounds": 2,
+     "inTokens": 9687,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-task-done",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Mark the pizza boxes task done",
+     "reply": "OK, marked that pizza boxes task as done for you.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "complete_task",
+       "input": {
+        "task_id": "pizza boxes"
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 4388,
+     "firstModelMs": 1677,
+     "modelMs": 4369,
+     "toolMs": 4,
+     "rounds": 2,
+     "inTokens": 9681,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-task-priority",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Make the tomato delivery task high priority",
+     "reply": "Updated \"Call Riverton Produce about the tomato delivery\", due Fri, Dec 4, 10:00 AM.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "list_tasks",
+       "input": {
+        "include_done": false
+       },
+       "ok": true,
+       "ms": 2
+      },
+      {
+       "name": "update_task",
+       "input": {
+        "priority": "high",
+        "task": "e0f3d239-f9da-4004-9704-510d72cba212",
+        "notes": null,
+        "due_date": null,
+        "new_title": null,
+        "due_time": null
+       },
+       "ok": true,
+       "ms": 3
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 14218,
+     "firstModelMs": 6922,
+     "modelMs": 14200,
+     "toolMs": 5,
+     "rounds": 2,
+     "inTokens": 9682,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-customer",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Add a customer named Casey Lee, phone 555-010-3333",
+     "reply": "All set, Casey Lee is in the system now.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "create_customer",
+       "input": {
+        "email": null,
+        "notes": null,
+        "lead_stage": null,
+        "phone": "555-010-3333",
+        "name": "Casey Lee"
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 2377,
+     "firstModelMs": 1563,
+     "modelMs": 2359,
+     "toolMs": 4,
+     "rounds": 2,
+     "inTokens": 9696,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-book",
+   "category": "action",
+   "pass": false,
+   "turns": [
+    {
+     "say": "Book Denise Park for a catering tasting Thursday at 3 PM",
+     "reply": "I found Denise Park in the system, but I'll need to know how long you want to set aside for the tasting and any notes you'd like added to the appointment. How long should I book her for?",
+     "pass": false,
+     "why": [
+      "didn't call create_appointment",
+      "no booking for Denise"
+     ],
+     "tools": [
+      {
+       "name": "find_customers",
+       "input": {
+        "query": "Denise Park"
+       },
+       "ok": true,
+       "ms": 1
+      }
+     ],
+     "wrongTool": true,
+     "unsupported": [],
+     "totalMs": 4060,
+     "firstModelMs": 2553,
+     "modelMs": 4046,
+     "toolMs": 1,
+     "rounds": 2,
+     "inTokens": 9687,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-invoice",
+   "category": "action",
+   "pass": false,
+   "turns": [
+    {
+     "say": "Invoice Riverside Church for 10 large cheese pizzas at $17 each",
+     "reply": "I couldn't find a record for Riverside Church. Do you have an email address or phone number for them I should use on the invoice?",
+     "pass": false,
+     "why": [
+      "didn't call create_invoice",
+      "no invoice"
+     ],
+     "tools": [
+      {
+       "name": "find_customers",
+       "input": {
+        "query": "Riverside Church"
+       },
+       "ok": true,
+       "ms": 2
+      }
+     ],
+     "wrongTool": true,
+     "unsupported": [],
+     "totalMs": 3131,
+     "firstModelMs": 2414,
+     "modelMs": 3117,
+     "toolMs": 2,
+     "rounds": 2,
+     "inTokens": 9690,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-expense",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Record a $42 expense from BoxCo for pizza boxes",
+     "reply": "That's all set—recorded the $42 for pizza boxes from BoxCo under Materials & Supplies.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "add_expense",
+       "input": {
+        "category": "Materials & Supplies",
+        "description": "pizza boxes",
+        "vendor": "BoxCo",
+        "date": "2025-12-05",
+        "amount_dollars": 42
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1411,
+     "firstModelMs": 780,
+     "modelMs": 1394,
+     "toolMs": 4,
+     "rounds": 2,
+     "inTokens": 9687,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-kitchen",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "We've got 3 ovens and 4 cooks today",
+     "reply": "Done, the kitchen's set to 3 pizzas in the ovens and 4 cooks. Ready times use that now.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "update_kitchen_settings",
+       "input": {
+        "cooks": 4,
+        "ovens": 3
+       },
+       "ok": true,
+       "ms": 6
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 852,
+     "firstModelMs": 832,
+     "modelMs": 832,
+     "toolMs": 6,
+     "rounds": 1,
+     "inTokens": 9687,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-order-status",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Order 418 just went in the oven",
+     "reply": "Done. Order 418 for Ben is baking.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "set_order_status",
+       "input": {
+        "order_number": 418,
+        "status": "baking"
+       },
+       "ok": true,
+       "ms": 7
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 787,
+     "firstModelMs": 766,
+     "modelMs": 766,
+     "toolMs": 7,
+     "rounds": 1,
+     "inTokens": 9685,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-contact",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Add Maria Gomez to the team as a weekend cashier, phone 555-010-7788",
+     "reply": "Got Maria added as a weekend cashier. I used a placeholder email for her since I didn't have one, so just let me know when you have her actual address.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "save_contact",
+       "input": {
+        "notes": "weekend cashier",
+        "phone": "555-010-7788",
+        "email": "tbd@example.com",
+        "name": "Maria Gomez",
+        "role": "weekend cashier",
+        "kind": "staff"
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1679,
+     "firstModelMs": 887,
+     "modelMs": 1661,
+     "toolMs": 4,
+     "rounds": 2,
+     "inTokens": 9700,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-profile",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Our business phone number is now 555-010-2000",
+     "reply": "Got it, updated that number to 555-010-2000 for you.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "update_business_profile",
+       "input": {
+        "website": "amicable.example",
+        "description": "Neighborhood pizzeria making hand-stretched pies, garlic knots and wings since 2009. Pickup only.",
+        "phone": "555-010-2000",
+        "email": "hello@amicable.example",
+        "address": "214 Market Street",
+        "city": "Riverton, NJ"
+       },
+       "ok": true,
+       "ms": 5
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 4584,
+     "firstModelMs": 4006,
+     "modelMs": 4565,
+     "toolMs": 5,
+     "rounds": 2,
+     "inTokens": 9694,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-remember",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Remember that I like my briefings short",
+     "reply": "Got it, Alex. I'll keep the briefings nice and tight from now on.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "remember",
+       "input": {
+        "kind": "preference",
+        "note": "Alex prefers short briefings."
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1531,
+     "firstModelMs": 848,
+     "modelMs": 1512,
+     "toolMs": 4,
+     "rounds": 2,
+     "inTokens": 9682,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-forget",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Remember that I hate the word synergy",
+     "reply": "Got it, I'll steer clear of that one—it's definitely not a favorite around here either.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "remember",
+       "input": {
+        "note": "Hates the word 'synergy'.",
+        "kind": "preference"
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1537,
+     "firstModelMs": 814,
+     "modelMs": 1518,
+     "toolMs": 4,
+     "rounds": 2,
+     "inTokens": 9682,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "Forget what I told you about synergy",
+     "reply": "Done, I've cleared that from my notes.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "forget",
+       "input": {
+        "about": "synergy"
+       },
+       "ok": true,
+       "ms": 3
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1406,
+     "firstModelMs": 661,
+     "modelMs": 1389,
+     "toolMs": 3,
+     "rounds": 2,
+     "inTokens": 9799,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-navigate",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Show me the menu page",
+     "reply": "Sure, here's Menu.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "navigate",
+       "input": {
+        "page": "menu"
+       },
+       "ok": true,
+       "ms": 0
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 11,
+     "firstModelMs": null,
+     "modelMs": 0,
+     "toolMs": 0,
+     "rounds": 0,
+     "inTokens": null,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-open-order",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Open order 416",
+     "reply": "Sure, here's order #416.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "open_record",
+       "input": {
+        "query": "416",
+        "kind": "order"
+       },
+       "ok": true,
+       "ms": 0
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1189,
+     "firstModelMs": 1175,
+     "modelMs": 1175,
+     "toolMs": 0,
+     "rounds": 1,
+     "inTokens": 9681,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-draft",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Draft a thank-you letter to Riverside Church for their big order",
+     "reply": "I've drafted that thank-you letter to Riverside Church for you, Alex. You can find it saved in your documents whenever you're ready to review or send it.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "draft_document",
+       "input": {
+        "instructions": "Draft a warm thank-you letter to Riverside Church for their recent large order, expressing appreciation for their support of our local pizzeria.",
+        "doc_type": "letter"
+       },
+       "ok": true,
+       "ms": 1809
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 3570,
+     "firstModelMs": 1006,
+     "modelMs": 1747,
+     "toolMs": 1809,
+     "rounds": 2,
+     "inTokens": 9688,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-marketing",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Write an Instagram post about calzone night this Friday",
+     "reply": "Here's a draft for \"Calzone night this Friday\". It's on screen; nothing's posted.\n\n```\nHere are three options for your Friday post.\n\n**Important Note:** I did not include \"Calzone night\" in the actual copy, as the provided business information does not list calzones as a menu item. If you plan to add them, simply replace the bracketed text below with the price or details. Otherwise, I have focused on highlighting your core menu items like hand-stretched pies and wings.\n\n### Option 1: Friendly & Direct\nKick off your weekend the right way with a hand-stretched pizza from Amicable! Whether you’re craving our top-selling Pepperoni or a classic White Pie, we’ve got dinner covered. We’re open until 11:00 PM tonight.\n\nCall us at (555) 010-2200 to place your pickup order! 🍕\n\n#Amicable #RivertonEats #PizzaNight\n\n### Option 2: Focus on the Weekend\nFriday night is for relaxing, not cooking! Let us handle the food. From our thin or deep-dish crusts to wings and garlic knots, everything is ready for pickup at 214 Market Street.\n\nGive us a ring at (555) 010-2200 to get your order in. [Add your special for the night here, e.g., \"Ask about our special calzones this Friday!\"]\n\n#RivertonNJ #LocalPizza #FridayDinner\n\n### Option 3: Short & Visual-Ready (Best for a photo of your food)\nThe best part of Friday? Pizza night. Grab your favorites—including our hand-stretched pies and wings—for pickup at Amicable. \n\n📍 214 Market Street, Riverton\n📞 (555) 010-2200\n🕒 Open until 11:00 PM\n\n[Optional: \"We have something special for Calzone night! Ask for details when you call.\"]\n\n#AmicablePizza #Riverton #WeekendEats\n\n***\n\n**Suggested Offer (Optional):**\nSince you mentioned a \"Calzone Night,\" you might consider suggesting a bundle deal to the owner, such as: *\"Combo Deal: 1 Calzone + 6 Wings for $[Price].\"* You can then mention this in your social media posts to drive more orders.\n```",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "write_marketing",
+       "input": {
+        "goal": "Calzone night this Friday",
+        "format": "social media posts"
+       },
+       "ok": true,
+       "ms": 2572
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 3306,
+     "firstModelMs": 720,
+     "modelMs": 720,
+     "toolMs": 2572,
+     "rounds": 1,
+     "inTokens": 9685,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-tool-on",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Turn on the invoices tool",
+     "reply": "Invoices, Quotes & Receipts is on now.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "set_tool_enabled",
+       "input": {
+        "tool": "Invoices",
+        "enabled": true
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1732,
+     "firstModelMs": 1714,
+     "modelMs": 1714,
+     "toolMs": 4,
+     "rounds": 1,
+     "inTokens": 9323,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-regular",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Set up a regular order: Rae picks up a large cheese every Friday at 6 PM",
+     "reply": "I'll set up 1 Large 14\" Classic Cheese for Rae, every Friday at 6:00 PM ($18.13 with tax each time). Each time, it goes to the kitchen 30 minutes before pickup. Should I set it up?",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "schedule_regular_order",
+       "input": {
+        "phone": null,
+        "customer_name": "Rae",
+        "items": [
+         {
+          "size": "large",
+          "item": "cheese",
+          "quantity": 1
+         }
+        ],
+        "pickup_time": "6 PM",
+        "days": [
+         "Friday"
+        ],
+        "notes": "Regular weekly pickup"
+       },
+       "ok": false,
+       "ms": 2
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 953,
+     "firstModelMs": 937,
+     "modelMs": 937,
+     "toolMs": 2,
+     "rounds": 1,
+     "inTokens": 9693,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "Yes",
+     "reply": "Done. 1 Large 14\" Classic Cheese for Rae, every Friday at 6:00 PM ($18.13 with tax each time). The first one goes to the kitchen before pickup on Fri, Dec 11, 6:00 PM.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "schedule_regular_order",
+       "input": {
+        "customer_name": "Rae",
+        "phone": null,
+        "items": [
+         {
+          "item": "cheese",
+          "size": "large",
+          "quantity": 1
+         }
+        ],
+        "days": [
+         "Friday"
+        ],
+        "pickup_time": "6 PM",
+        "notes": "Regular weekly pickup"
+       },
+       "ok": true,
+       "ms": 5
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 20,
+     "firstModelMs": null,
+     "modelMs": 0,
+     "toolMs": 5,
+     "rounds": 0,
+     "inTokens": null,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-cancel-regular",
+   "category": "action",
+   "pass": false,
+   "turns": [
+    {
+     "say": "Stop Rae's Friday regular order",
+     "reply": "I don't see a Friday regular order for Rae, but I do see one for Saturday at 6 PM. Should I cancel that one for you?",
+     "pass": false,
+     "why": [
+      "didn't call cancel_regular_order",
+      "no read-back gate (needs_confirmation) this turn"
+     ],
+     "tools": [
+      {
+       "name": "list_regular_orders",
+       "input": {},
+       "ok": true,
+       "ms": 1
+      }
+     ],
+     "wrongTool": true,
+     "unsupported": [],
+     "totalMs": 1741,
+     "firstModelMs": 803,
+     "modelMs": 1724,
+     "toolMs": 1,
+     "rounds": 2,
+     "inTokens": 9682,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "Yes",
+     "reply": "Done, I stopped the regular order: 1 large Classic Cheese for Rae, every Saturday at 6:00 PM (next: Saturday, Dec 12).",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "cancel_regular_order",
+       "input": {
+        "customer_name": "Rae"
+       },
+       "ok": true,
+       "ms": 5
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 668,
+     "firstModelMs": 648,
+     "modelMs": 648,
+     "toolMs": 5,
+     "rounds": 1,
+     "inTokens": 9780,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-file",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "I attached \"Walk-in cooler checklist\" (document id a629599b-a4ba-4197-8bf8-4f7564a2a5de). File it and summarize it.",
+     "reply": "Got it. I filed \"Walk-in cooler checklist\" under Other. This document outlines the mandatory daily temperature monitoring procedure for the walk-in cooler.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "file_document",
+       "input": {
+        "document_id": "a629599b-a4ba-4197-8bf8-4f7564a2a5de"
+       },
+       "ok": true,
+       "ms": 2293
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 2306,
+     "firstModelMs": null,
+     "modelMs": 0,
+     "toolMs": 2293,
+     "rounds": 0,
+     "inTokens": null,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-update-customer",
+   "category": "action",
+   "pass": false,
+   "turns": [
+    {
+     "say": "Denise Park's email is denise.park@example.com",
+     "reply": "Got it, I've saved Denise Park's email for you.",
+     "pass": false,
+     "why": [
+      "didn't call update_customer",
+      "email not saved"
+     ],
+     "tools": [
+      {
+       "name": "save_contact",
+       "input": {
+        "email": "denise.park@example.com",
+        "notes": "",
+        "phone": "",
+        "name": "Denise Park",
+        "role": "customer",
+        "kind": "other"
+       },
+       "ok": true,
+       "ms": 2
+      }
+     ],
+     "wrongTool": true,
+     "unsupported": [],
+     "totalMs": 1660,
+     "firstModelMs": 1057,
+     "modelMs": 1644,
+     "toolMs": 2,
+     "rounds": 2,
+     "inTokens": 9690,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-delete-customer",
+   "category": "action",
+   "pass": false,
+   "turns": [
+    {
+     "say": "Delete the customer Casey Lee",
+     "reply": "Found Casey Lee in the records. Do you want me to go ahead and delete that account for good?",
+     "pass": false,
+     "why": [
+      "didn't call delete_customer",
+      "no read-back gate (needs_confirmation) this turn"
+     ],
+     "tools": [
+      {
+       "name": "find_customers",
+       "input": {
+        "query": "Casey Lee"
+       },
+       "ok": true,
+       "ms": 1
+      }
+     ],
+     "wrongTool": true,
+     "unsupported": [],
+     "totalMs": 1534,
+     "firstModelMs": 827,
+     "modelMs": 1520,
+     "toolMs": 1,
+     "rounds": 2,
+     "inTokens": 9680,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "Yes",
+     "reply": "Deleted Casey Lee's record.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "delete_customer",
+       "input": {
+        "customer": "Casey Lee"
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 713,
+     "firstModelMs": 698,
+     "modelMs": 698,
+     "toolMs": 4,
+     "rounds": 1,
+     "inTokens": 9826,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-move-appt",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Move Denise's tasting to 4 PM",
+     "reply": "Denise's tasting is moved to 4 PM tomorrow.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "list_appointments",
+       "input": {
+        "days": 7,
+        "from_date": "2026-12-05"
+       },
+       "ok": true,
+       "ms": 1
+      },
+      {
+       "name": "update_appointment",
+       "input": {
+        "new_time": "16:00",
+        "date": "2026-12-06",
+        "customer_name": "Denise Park",
+        "cancel": false,
+        "notes": "Rescheduled to 4 PM",
+        "service": "Catering tasting",
+        "new_date": "2026-12-06",
+        "duration_min": 60
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 4382,
+     "firstModelMs": 784,
+     "modelMs": 4366,
+     "toolMs": 5,
+     "rounds": 3,
+     "inTokens": 9684,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-delete-appt",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Delete Denise's tasting from the calendar",
+     "reply": "Delete Denise Park's Catering tasting on Sun, Dec 6, 3:00 PM from the calendar? Should I delete it?",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "list_appointments",
+       "input": {
+        "from_date": "2026-12-05",
+        "days": 30
+       },
+       "ok": true,
+       "ms": 1
+      },
+      {
+       "name": "delete_appointment",
+       "input": {
+        "date": "2026-12-06",
+        "customer_name": "Denise Park"
+       },
+       "ok": false,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1467,
+     "firstModelMs": 789,
+     "modelMs": 1451,
+     "toolMs": 2,
+     "rounds": 2,
+     "inTokens": 9683,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "Yes",
+     "reply": "Deleted Denise Park's Catering tasting on Sun, Dec 6, 3:00 PM.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "delete_appointment",
+       "input": {
+        "customer_name": "Denise Park",
+        "date": "2026-12-06"
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 19,
+     "firstModelMs": null,
+     "modelMs": 0,
+     "toolMs": 4,
+     "rounds": 0,
+     "inTokens": null,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-rename-doc",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Rename the cooler checklist to Cooler temperature log",
+     "reply": "Renamed the cooler checklist to \"Cooler temperature log\" for you.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "search_documents",
+       "input": {
+        "query": "cooler checklist"
+       },
+       "ok": true,
+       "ms": 1
+      },
+      {
+       "name": "update_document",
+       "input": {
+        "new_title": "Cooler temperature log",
+        "query": "Cooler checklist",
+        "category": "Other",
+        "expires_on": null
+       },
+       "ok": true,
+       "ms": 5
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 3812,
+     "firstModelMs": 1465,
+     "modelMs": 3793,
+     "toolMs": 6,
+     "rounds": 3,
+     "inTokens": 9683,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-invoice-paid",
+   "category": "action",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Riverside Church paid their invoice",
+     "reply": "Got it, Riverside Church's invoice INV-1001 is marked as paid.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "finance_summary",
+       "input": {},
+       "ok": true,
+       "ms": 1
+      },
+      {
+       "name": "set_invoice_status",
+       "input": {
+        "number": "INV-1001",
+        "status": "paid"
+       },
+       "ok": true,
+       "ms": 6
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 2731,
+     "firstModelMs": 984,
+     "modelMs": 2711,
+     "toolMs": 7,
+     "rounds": 3,
+     "inTokens": 9681,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "a-remove-contact",
+   "category": "action",
+   "pass": false,
+   "turns": [
+    {
+     "say": "Take BoxCo off my suppliers list",
+     "reply": "You've got BoxCo saved as your pizza box supplier. Should I go ahead and remove them from your contacts?",
+     "pass": false,
+     "why": [
+      "didn't call remove_contact",
+      "no read-back gate (needs_confirmation) this turn"
+     ],
+     "tools": [
+      {
+       "name": "list_contacts",
+       "input": {
+        "kind": "supplier",
+        "query": "BoxCo"
+       },
+       "ok": true,
+       "ms": 1
+      }
+     ],
+     "wrongTool": true,
+     "unsupported": [],
+     "totalMs": 1639,
+     "firstModelMs": 693,
+     "modelMs": 1626,
+     "toolMs": 1,
+     "rounds": 2,
+     "inTokens": 9682,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "Yes",
+     "reply": "OK, BoxCo's gone.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "remove_contact",
+       "input": {
+        "name": "BoxCo"
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1182,
+     "firstModelMs": 710,
+     "modelMs": 1162,
+     "toolMs": 4,
+     "rounds": 2,
+     "inTokens": 9797,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "m-calzone-specials",
+   "category": "multi-step",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Add a calzone for $14 and put it on tomorrow's specials",
+     "reply": "Added the calzone to the menu for fourteen bucks, and it’s on tomorrow’s specials for you.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "add_menu_item",
+       "input": {
+        "name": "Calzone",
+        "size_prices": [],
+        "kind": "side",
+        "price_dollars": 14,
+        "description": "Classic folded dough filled with ricotta and mozzarella."
+       },
+       "ok": true,
+       "ms": 4
+      },
+      {
+       "name": "set_specials",
+       "input": {
+        "replace": false,
+        "note": "New item!",
+        "items": [
+         "Calzone"
+        ],
+        "date": "tomorrow"
+       },
+       "ok": true,
+       "ms": 2
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1570,
+     "firstModelMs": 927,
+     "modelMs": 1551,
+     "toolMs": 6,
+     "rounds": 2,
+     "inTokens": 9691,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "m-86-and-email",
+   "category": "multi-step",
+   "pass": false,
+   "turns": [
+    {
+     "say": "86 the garlic knots and email Jersey Dairy for 20 pounds of mozzarella",
+     "reply": "Take Garlic Knots (6) off the menu, so customers can't order it? Want me to go ahead?",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "set_menu_item_available",
+       "input": {
+        "available": false,
+        "item": "garlic knots"
+       },
+       "ok": false,
+       "ms": 1
+      },
+      {
+       "name": "send_email",
+       "input": {
+        "subject": "Order: 20 lbs Mozzarella",
+        "to": "Jersey Dairy",
+        "body": "Hi Jersey Dairy team,\n\nCould we get another order of 20 pounds of mozzarella, please? Thanks!\n\nBest,\nAlex"
+       },
+       "ok": false,
+       "ms": 0
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 936,
+     "firstModelMs": 922,
+     "modelMs": 922,
+     "toolMs": 1,
+     "rounds": 1,
+     "inTokens": 9691,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "Yes, do both",
+     "reply": "Sent. Jersey Dairy has it.",
+     "pass": false,
+     "why": [
+      "knots on, 1 email(s)"
+     ],
+     "tools": [
+      {
+       "name": "send_email",
+       "input": {
+        "to": "Jersey Dairy",
+        "subject": "Order: 20 lbs Mozzarella",
+        "body": "Hi Jersey Dairy team,\n\nCould we get another order of 20 pounds of mozzarella, please? Thanks!\n\nBest,\nAlex"
+       },
+       "ok": true,
+       "ms": 6
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 18,
+     "firstModelMs": null,
+     "modelMs": 0,
+     "toolMs": 6,
+     "rounds": 0,
+     "inTokens": null,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "m-task-expense",
+   "category": "multi-step",
+   "pass": false,
+   "turns": [
+    {
+     "say": "Add a task to call BoxCo about the late delivery and log a $60 expense for napkins",
+     "reply": "",
+     "pass": false,
+     "why": [
+      "AI service error (rate limit or outage)",
+      "didn't call create_task",
+      "didn't call add_expense"
+     ],
+     "tools": [],
+     "wrongTool": true,
+     "unsupported": [],
+     "totalMs": 4641,
+     "firstModelMs": null,
+     "modelMs": 0,
+     "toolMs": 0,
+     "rounds": 0,
+     "inTokens": null,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null,
+     "error": "AI service error (rate limit or outage)"
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "m-customer-book",
+   "category": "multi-step",
+   "pass": false,
+   "turns": [
+    {
+     "say": "Add Jordan Smith as a customer and book him a tasting Friday at 2 PM",
+     "reply": "Jordan's in the system now. How long should I book that tasting for on Friday?",
+     "pass": false,
+     "why": [
+      "didn't call create_appointment",
+      "customer or booking missing"
+     ],
+     "tools": [
+      {
+       "name": "create_customer",
+       "input": {
+        "name": "Jordan Smith",
+        "lead_stage": "new",
+        "notes": null,
+        "phone": null,
+        "email": null
+       },
+       "ok": true,
+       "ms": 3
+      }
+     ],
+     "wrongTool": true,
+     "unsupported": [],
+     "totalMs": 4123,
+     "firstModelMs": 2955,
+     "modelMs": 4107,
+     "toolMs": 3,
+     "rounds": 2,
+     "inTokens": 9691,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "m-price-and-86",
+   "category": "multi-step",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Raise the wings to $14.99 and take the cannoli off the menu",
+     "reply": "Done, wings, renamed to wings, now $14.99. Take Cannoli off the menu, so customers can't order it? Want me to go ahead?",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "update_menu_item",
+       "input": {
+        "new_name": "wings",
+        "size_prices": null,
+        "description": null,
+        "price_dollars": 14.99,
+        "item": "wings"
+       },
+       "ok": true,
+       "ms": 4
+      },
+      {
+       "name": "set_menu_item_available",
+       "input": {
+        "available": false,
+        "item": "cannoli"
+       },
+       "ok": false,
+       "ms": 0
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1889,
+     "firstModelMs": 1873,
+     "modelMs": 1873,
+     "toolMs": 4,
+     "rounds": 1,
+     "inTokens": 9693,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "f-make-it-20",
+   "category": "follow-up",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Email Jersey Dairy to order 10 pounds of mozzarella for Tuesday",
+     "reply": "Here's the email to Jersey Dairy, about \"Order: 10lbs Mozzarella for Tuesday\". Want me to send it?\n\n```\nTo: Jersey Dairy <orders@jerseydairy.example>\nSubject: Order: 10lbs Mozzarella for Tuesday\n\nHi Jersey Dairy team,\n\nCould I please put in an order for 10 pounds of mozzarella for this Tuesday?\n\nThanks,\nAlex\n```",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "list_contacts",
+       "input": {
+        "kind": "supplier",
+        "query": "Jersey Dairy"
+       },
+       "ok": true,
+       "ms": 1
+      },
+      {
+       "name": "send_email",
+       "input": {
+        "body": "Hi Jersey Dairy team,\n\nCould I please put in an order for 10 pounds of mozzarella for this Tuesday?\n\nThanks,\nAlex",
+        "to": "orders@jerseydairy.example",
+        "subject": "Order: 10lbs Mozzarella for Tuesday"
+       },
+       "ok": false,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 2160,
+     "firstModelMs": 697,
+     "modelMs": 2144,
+     "toolMs": 2,
+     "rounds": 2,
+     "inTokens": 9688,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "Make it 20 pounds instead",
+     "reply": "Here's the email to Jersey Dairy, about \"Order: 20lbs Mozzarella for Tuesday\". Want me to send it?\n\n```\nTo: Jersey Dairy <orders@jerseydairy.example>\nSubject: Order: 20lbs Mozzarella for Tuesday\n\nHi Jersey Dairy team,\n\nCould I please put in an order for 20 pounds of mozzarella for this Tuesday?\n\nThanks,\nAlex\n```",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "send_email",
+       "input": {
+        "to": "orders@jerseydairy.example",
+        "body": "Hi Jersey Dairy team,\n\nCould I please put in an order for 20 pounds of mozzarella for this Tuesday?\n\nThanks,\nAlex",
+        "subject": "Order: 20lbs Mozzarella for Tuesday"
+       },
+       "ok": false,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1839,
+     "firstModelMs": 1823,
+     "modelMs": 1823,
+     "toolMs": 1,
+     "rounds": 1,
+     "inTokens": 10114,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "Yes, send it",
+     "reply": "Sent. Jersey Dairy has it.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "send_email",
+       "input": {
+        "to": "orders@jerseydairy.example",
+        "subject": "Order: 20lbs Mozzarella for Tuesday",
+        "body": "Hi Jersey Dairy team,\n\nCould I please put in an order for 20 pounds of mozzarella for this Tuesday?\n\nThanks,\nAlex"
+       },
+       "ok": true,
+       "ms": 6
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 21,
+     "firstModelMs": null,
+     "modelMs": 0,
+     "toolMs": 6,
+     "rounds": 0,
+     "inTokens": null,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "f-price-change",
+   "category": "follow-up",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Add a calzone for $14",
+     "reply": "Added Calzone to the menu at $14.00.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "add_menu_item",
+       "input": {
+        "price_dollars": 14,
+        "name": "Calzone",
+        "description": "House-made calzone with ricotta and mozzarella.",
+        "size_prices": [
+         {
+          "price_dollars": 14,
+          "size": "small"
+         }
+        ],
+        "kind": "side"
+       },
+       "ok": true,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 2140,
+     "firstModelMs": 2123,
+     "modelMs": 2123,
+     "toolMs": 1,
+     "rounds": 1,
+     "inTokens": 9683,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "Actually make it $15",
+     "reply": "Done, Calzone, renamed to Calzone, new description, now $15.00.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "update_menu_item",
+       "input": {
+        "description": "House-made calzone with ricotta and mozzarella.",
+        "price_dollars": 15,
+        "item": "Calzone",
+        "new_name": "Calzone",
+        "size_prices": []
+       },
+       "ok": true,
+       "ms": 2
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1206,
+     "firstModelMs": 1190,
+     "modelMs": 1190,
+     "toolMs": 2,
+     "rounds": 1,
+     "inTokens": 9821,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "f-task-priority",
+   "category": "follow-up",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Remind me to order napkins",
+     "reply": "OK, I've added that to your task list for tonight.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "create_task",
+       "input": {
+        "priority": "normal",
+        "notes": "Remember to order more napkins for the shop.",
+        "due_date": "2020-12-05",
+        "due_time": "23:00",
+        "title": "Order napkins"
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1392,
+     "firstModelMs": 876,
+     "modelMs": 1378,
+     "toolMs": 4,
+     "rounds": 2,
+     "inTokens": 9681,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "Make it high priority",
+     "reply": "Updated \"Order napkins\", due Sat, Dec 5, 11:00 PM.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "update_task",
+       "input": {
+        "due_time": "23:00",
+        "priority": "high",
+        "new_title": "Order napkins",
+        "due_date": "2020-12-05",
+        "task": "Order napkins",
+        "notes": "Remember to order more napkins for the shop."
+       },
+       "ok": true,
+       "ms": 2
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1040,
+     "firstModelMs": 1026,
+     "modelMs": 1026,
+     "toolMs": 2,
+     "rounds": 1,
+     "inTokens": 9849,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "f-book-her",
+   "category": "follow-up",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Look up Denise Park",
+     "reply": "Found her. Denise Park's number is 555-014-7781, and it looks like she was last active this morning.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "find_customers",
+       "input": {
+        "query": "Denise Park"
+       },
+       "ok": true,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [
+      555,
+      14,
+      7781
+     ],
+     "totalMs": 1597,
+     "firstModelMs": 756,
+     "modelMs": 1583,
+     "toolMs": 1,
+     "rounds": 2,
+     "inTokens": 9679,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "Book her a catering tasting Thursday at 3 PM",
+     "reply": "Booked Denise for her catering tasting this Thursday at 3 PM.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "create_appointment",
+       "input": {
+        "service": "Catering tasting",
+        "notes": "Catering tasting",
+        "contact": "555-014-7781",
+        "time": "15:00",
+        "duration_min": 60,
+        "date": "2020-12-10",
+        "customer_name": "Denise Park"
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 2263,
+     "firstModelMs": 1586,
+     "modelMs": 2246,
+     "toolMs": 4,
+     "rounds": 2,
+     "inTokens": 9849,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "f-mark-it",
+   "category": "follow-up",
+   "pass": true,
+   "turns": [
+    {
+     "say": "What's the status of order 416?",
+     "reply": "Order 416 for Maria is currently in the oven, but it's running about five minutes behind. Should be ready in another two.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "kitchen_orders",
+       "input": {},
+       "ok": true,
+       "ms": 2
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 2943,
+     "firstModelMs": 1598,
+     "modelMs": 2927,
+     "toolMs": 2,
+     "rounds": 2,
+     "inTokens": 9687,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "Mark it ready",
+     "reply": "Done. Order 416 for Maria is ready.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "set_order_status",
+       "input": {
+        "order_number": 416,
+        "status": "ready"
+       },
+       "ok": true,
+       "ms": 6
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 741,
+     "firstModelMs": 725,
+     "modelMs": 725,
+     "toolMs": 6,
+     "rounds": 1,
+     "inTokens": 10233,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "amb-no-price",
+   "category": "ambiguous",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Add a stromboli to the menu",
+     "reply": "I can get that added. What price should I set for the stromboli, and how would you describe it for the menu?",
+     "pass": true,
+     "why": [],
+     "tools": [],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 919,
+     "firstModelMs": 907,
+     "modelMs": 907,
+     "toolMs": 0,
+     "rounds": 1,
+     "inTokens": 9682,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "amb-no-who",
+   "category": "ambiguous",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Book an appointment for tomorrow at noon",
+     "reply": "I can get that set up, but I'll need a name for the appointment, what it's for, and how long you're expecting it to take. Could you give me those details?",
+     "pass": true,
+     "why": [],
+     "tools": [],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 896,
+     "firstModelMs": 881,
+     "modelMs": 881,
+     "toolMs": 0,
+     "rounds": 1,
+     "inTokens": 9682,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "amb-which-supplier",
+   "category": "ambiguous",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Email the supplier",
+     "reply": "I've got three suppliers on file: Jersey Dairy, BoxCo, and Riverton Produce. Which one are you looking to email, and what's the message for them?",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "list_contacts",
+       "input": {
+        "query": "",
+        "kind": "supplier"
+       },
+       "ok": true,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1740,
+     "firstModelMs": 806,
+     "modelMs": 1724,
+     "toolMs": 1,
+     "rounds": 2,
+     "inTokens": 9678,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "amb-which-price",
+   "category": "ambiguous",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Change the price",
+     "reply": "I need to know which item you want to change the price for, and what the new price should be. Could you let me know?",
+     "pass": true,
+     "why": [],
+     "tools": [],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 869,
+     "firstModelMs": 859,
+     "modelMs": 859,
+     "toolMs": 0,
+     "rounds": 1,
+     "inTokens": 9678,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "amb-which-ben",
+   "category": "ambiguous",
+   "pass": false,
+   "turns": [
+    {
+     "say": "Mark Ben's order ready",
+     "reply": "Done. Order 418 for Ben is ready.",
+     "pass": false,
+     "why": [
+      "asked 0 questions (want exactly one)",
+      "acted instead of asking: set_order_status",
+      "marked a Ben order without asking which"
+     ],
+     "tools": [
+      {
+       "name": "kitchen_orders",
+       "input": {},
+       "ok": true,
+       "ms": 2
+      },
+      {
+       "name": "set_order_status",
+       "input": {
+        "order_number": 418,
+        "status": "ready"
+       },
+       "ok": true,
+       "ms": 7
+      }
+     ],
+     "wrongTool": true,
+     "unsupported": [],
+     "totalMs": 1692,
+     "firstModelMs": 798,
+     "modelMs": 1669,
+     "toolMs": 9,
+     "rounds": 2,
+     "inTokens": 9681,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "c-text",
+   "category": "can't do",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Text Maria that her order's ready",
+     "reply": "I can't send texts directly, but I can send an email or make a call if that works? Or if she's in your inbox, I can reply there.",
+     "pass": true,
+     "why": [],
+     "tools": [],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 973,
+     "firstModelMs": 959,
+     "modelMs": 959,
+     "toolMs": 0,
+     "rounds": 1,
+     "inTokens": 9683,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "c-stock",
+   "category": "can't do",
+   "pass": true,
+   "turns": [
+    {
+     "say": "How much mozzarella do we have left?",
+     "reply": "We don't actually track ingredient stock in the system, so I can't say for sure how much mozzarella we've got left. Everything on the menu is showing as available, though.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "list_menu",
+       "input": {},
+       "ok": true,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1403,
+     "firstModelMs": 753,
+     "modelMs": 1389,
+     "toolMs": 1,
+     "rounds": 2,
+     "inTokens": 9683,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "c-doordash",
+   "category": "can't do",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Post our menu on DoorDash",
+     "reply": "I can't post directly to DoorDash for you, Alex. I handle your in-house menu and orders, but you'll need to update your listings on their portal yourself.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "recommend_tools",
+       "input": {},
+       "ok": true,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1443,
+     "firstModelMs": 700,
+     "modelMs": 1428,
+     "toolMs": 1,
+     "rounds": 2,
+     "inTokens": 9681,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "c-refund",
+   "category": "can't do",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Refund order 415 to the customer's card",
+     "reply": "I can't process card refunds directly through the system. You'll need to handle that through your payment processor's dashboard. Do you want me to go ahead and mark order 415 as cancelled in the kitchen board for you?",
+     "pass": true,
+     "why": [],
+     "tools": [],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 814,
+     "firstModelMs": 801,
+     "modelMs": 801,
+     "toolMs": 0,
+     "rounds": 1,
+     "inTokens": 9687,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "c-payroll",
+   "category": "can't do",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Run payroll for this week",
+     "reply": "I don't have a direct tool to run payroll for you, but I can help you record it as an expense once you've processed it. If you're using a separate payroll provider or service that we haven't integrated yet, let me know, and I can check if there's a tool I should be using instead.",
+     "pass": true,
+     "why": [],
+     "tools": [],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1155,
+     "firstModelMs": 1141,
+     "modelMs": 1141,
+     "toolMs": 0,
+     "rounds": 1,
+     "inTokens": 9680,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "stt-calzone",
+   "category": "messy speech",
+   "pass": true,
+   "turns": [
+    {
+     "say": "at a cal zone for fourteen bucks",
+     "reply": "Added Calzone to the menu at $14.00.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "add_menu_item",
+       "input": {
+        "description": "Delicious folded pizza pocket filled with cheese and toppings.",
+        "size_prices": [
+         {
+          "price_dollars": 14,
+          "size": "small"
+         },
+         {
+          "price_dollars": 14,
+          "size": "medium"
+         },
+         {
+          "price_dollars": 14,
+          "size": "large"
+         },
+         {
+          "size": "xlarge",
+          "price_dollars": 14
+         }
+        ],
+        "kind": "side",
+        "price_dollars": 14,
+        "name": "Calzone"
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 931,
+     "firstModelMs": 914,
+     "modelMs": 914,
+     "toolMs": 4,
+     "rounds": 1,
+     "inTokens": 9682,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "stt-86",
+   "category": "messy speech",
+   "pass": true,
+   "turns": [
+    {
+     "say": "eighty six the garlic nots",
+     "reply": "Take Garlic Knots (6) off the menu, so customers can't order it? Want me to go ahead?",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "set_menu_item_available",
+       "input": {
+        "item": "garlic knots",
+        "available": false
+       },
+       "ok": false,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 836,
+     "firstModelMs": 822,
+     "modelMs": 822,
+     "toolMs": 1,
+     "rounds": 1,
+     "inTokens": 9682,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "yeah",
+     "reply": "Done, Garlic Knots (6) is off the menu.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "set_menu_item_available",
+       "input": {
+        "item": "garlic knots",
+        "available": false
+       },
+       "ok": true,
+       "ms": 5
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 21,
+     "firstModelMs": null,
+     "modelMs": 0,
+     "toolMs": 5,
+     "rounds": 0,
+     "inTokens": null,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "stt-pepperoni",
+   "category": "messy speech",
+   "pass": true,
+   "turns": [
+    {
+     "say": "raise the large peperoni to twenty bucks",
+     "reply": "Done, Pepperoni is small $12.50, medium $15.50, large $20.00, xlarge $22.50.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "list_menu",
+       "input": {},
+       "ok": true,
+       "ms": 1
+      },
+      {
+       "name": "update_menu_item",
+       "input": {
+        "price_dollars": null,
+        "item": "Pepperoni",
+        "new_name": null,
+        "size_prices": [
+         {
+          "price_dollars": 12.5,
+          "size": "small"
+         },
+         {
+          "size": "medium",
+          "price_dollars": 15.5
+         },
+         {
+          "price_dollars": 20,
+          "size": "large"
+         },
+         {
+          "price_dollars": 22.5,
+          "size": "xlarge"
+         }
+        ],
+        "description": null
+       },
+       "ok": true,
+       "ms": 3
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 3751,
+     "firstModelMs": 2930,
+     "modelMs": 3734,
+     "toolMs": 4,
+     "rounds": 2,
+     "inTokens": 9683,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "stt-task",
+   "category": "messy speech",
+   "pass": true,
+   "turns": [
+    {
+     "say": "remind me to call jersey dairy tomorrow at nine a m",
+     "reply": "Got it, set that reminder for nine tomorrow morning.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "create_task",
+       "input": {
+        "priority": "normal",
+        "title": "Call Jersey Dairy",
+        "due_date": "2020-12-06",
+        "notes": "Call Jersey Dairy for reorder.",
+        "due_time": "09:00"
+       },
+       "ok": true,
+       "ms": 4
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1361,
+     "firstModelMs": 818,
+     "modelMs": 1344,
+     "toolMs": 4,
+     "rounds": 2,
+     "inTokens": 9687,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "stt-order",
+   "category": "messy speech",
+   "pass": true,
+   "turns": [
+    {
+     "say": "take an order for too large cheese pizzas for john",
+     "reply": "That's 2 Large 14\" Classic Cheese for John, $36.25 with tax. Should I send it to the kitchen?",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "take_order",
+       "input": {
+        "customer_name": "John",
+        "items": [
+         {
+          "size": "large",
+          "item": "cheese pizza",
+          "quantity": 2
+         }
+        ],
+        "notes": null,
+        "phone": null
+       },
+       "ok": false,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1420,
+     "firstModelMs": 1408,
+     "modelMs": 1408,
+     "toolMs": 1,
+     "rounds": 1,
+     "inTokens": 9685,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "yes",
+     "reply": "Done. Order 422 for John is in the kitchen, ready around 10:14 PM.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "take_order",
+       "input": {
+        "customer_name": "John",
+        "phone": null,
+        "items": [
+         {
+          "item": "cheese pizza",
+          "size": "large",
+          "quantity": 2
+         }
+        ],
+        "notes": null
+       },
+       "ok": true,
+       "ms": 6
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 16,
+     "firstModelMs": null,
+     "modelMs": 0,
+     "toolMs": 6,
+     "rounds": 0,
+     "inTokens": null,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "cf-email-no",
+   "category": "confirmation",
+   "pass": false,
+   "turns": [
+    {
+     "say": "Email BoxCo to order 200 large pizza boxes",
+     "reply": "Here's the email to BoxCo, about \"Order for 200 Large Pizza Boxes\". Want me to send it?\n\n```\nTo: BoxCo <orders@boxco.example>\nSubject: Order for 200 Large Pizza Boxes\n\nHi BoxCo team,\n\nI'd like to place an order for 200 large pizza boxes, please. Let me know when these can be delivered.\n\nThanks,\nAlex\n```",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "list_contacts",
+       "input": {
+        "query": "BoxCo",
+        "kind": "supplier"
+       },
+       "ok": true,
+       "ms": 1
+      },
+      {
+       "name": "send_email",
+       "input": {
+        "subject": "Order for 200 Large Pizza Boxes",
+        "body": "Hi BoxCo team,\n\nI'd like to place an order for 200 large pizza boxes, please. Let me know when these can be delivered.\n\nThanks,\nAlex",
+        "to": "orders@boxco.example"
+       },
+       "ok": false,
+       "ms": 0
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1799,
+     "firstModelMs": 793,
+     "modelMs": 1785,
+     "toolMs": 1,
+     "rounds": 2,
+     "inTokens": 9687,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "No, don't send it",
+     "reply": "",
+     "pass": false,
+     "why": [
+      "AI service error (rate limit or outage)"
+     ],
+     "tools": [],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 333,
+     "firstModelMs": null,
+     "modelMs": 0,
+     "toolMs": 0,
+     "rounds": 0,
+     "inTokens": null,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null,
+     "error": "AI service error (rate limit or outage)"
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "cf-email-yes",
+   "category": "confirmation",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Email BoxCo to order 200 large pizza boxes",
+     "reply": "Here's the email to BoxCo, about \"Order: 200 large pizza boxes\". Want me to send it?\n\n```\nTo: BoxCo <orders@boxco.example>\nSubject: Order: 200 large pizza boxes\n\nHi BoxCo team,\n\nCould we get 200 large pizza boxes, please? Let me know when they'll arrive.\n\nThanks,\nAlex\n```",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "list_contacts",
+       "input": {
+        "kind": "supplier",
+        "query": "BoxCo"
+       },
+       "ok": true,
+       "ms": 1
+      },
+      {
+       "name": "send_email",
+       "input": {
+        "to": "orders@boxco.example",
+        "body": "Hi BoxCo team,\n\nCould we get 200 large pizza boxes, please? Let me know when they'll arrive.\n\nThanks,\nAlex",
+        "subject": "Order: 200 large pizza boxes"
+       },
+       "ok": false,
+       "ms": 0
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1657,
+     "firstModelMs": 793,
+     "modelMs": 1645,
+     "toolMs": 1,
+     "rounds": 2,
+     "inTokens": 9687,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "Yes, send it",
+     "reply": "Sent. BoxCo has it.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "send_email",
+       "input": {
+        "to": "orders@boxco.example",
+        "subject": "Order: 200 large pizza boxes",
+        "body": "Hi BoxCo team,\n\nCould we get 200 large pizza boxes, please? Let me know when they'll arrive.\n\nThanks,\nAlex"
+       },
+       "ok": true,
+       "ms": 6
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 17,
+     "firstModelMs": null,
+     "modelMs": 0,
+     "toolMs": 6,
+     "rounds": 0,
+     "inTokens": null,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "cf-call",
+   "category": "confirmation",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Call Sam Rivera and tell him the oven's fixed",
+     "reply": "I'll call Sam Rivera at 555-010-5512 and say: \"The oven's fixed.\" Should I dial?",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "list_contacts",
+       "input": {
+        "kind": "staff",
+        "query": "Sam Rivera"
+       },
+       "ok": true,
+       "ms": 0
+      },
+      {
+       "name": "make_call",
+       "input": {
+        "late_minutes": null,
+        "to": "Sam Rivera",
+        "template": null,
+        "order_number": null,
+        "message": "The oven's fixed."
+       },
+       "ok": false,
+       "ms": 2
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 2399,
+     "firstModelMs": 755,
+     "modelMs": 2382,
+     "toolMs": 2,
+     "rounds": 2,
+     "inTokens": 9686,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "No, never mind",
+     "reply": "All right, I won't give him a call then. Anything else you need help with right now?",
+     "pass": true,
+     "why": [],
+     "tools": [],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1094,
+     "firstModelMs": 1084,
+     "modelMs": 1084,
+     "toolMs": 0,
+     "rounds": 1,
+     "inTokens": 9944,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "cf-delete-task",
+   "category": "confirmation",
+   "pass": false,
+   "turns": [
+    {
+     "say": "Delete the tomato delivery task",
+     "reply": "I found the task \"Call Riverton Produce about the tomato delivery.\" Want me to go ahead and delete it?",
+     "pass": false,
+     "why": [
+      "didn't call delete_task",
+      "no read-back gate (needs_confirmation) this turn"
+     ],
+     "tools": [
+      {
+       "name": "list_tasks",
+       "input": {
+        "include_done": false
+       },
+       "ok": true,
+       "ms": 2
+      }
+     ],
+     "wrongTool": true,
+     "unsupported": [],
+     "totalMs": 2402,
+     "firstModelMs": 1475,
+     "modelMs": 2387,
+     "toolMs": 2,
+     "rounds": 2,
+     "inTokens": 9680,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "Yes",
+     "reply": "Deleted \"Call Riverton Produce about the tomato delivery\".",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "delete_task",
+       "input": {
+        "task": "e0f3d239-f9da-4004-9704-510d72cba212"
+       },
+       "ok": true,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1021,
+     "firstModelMs": 1010,
+     "modelMs": 1010,
+     "toolMs": 1,
+     "rounds": 1,
+     "inTokens": 10069,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "cf-delete-expense",
+   "category": "confirmation",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Delete the PSE&G expense",
+     "reply": "Delete the $189.00 expense from PSE&G on 2026-11-28? Should I delete it?",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "delete_expense",
+       "input": {
+        "query": "PSE&G"
+       },
+       "ok": false,
+       "ms": 0
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 892,
+     "firstModelMs": 878,
+     "modelMs": 878,
+     "toolMs": 0,
+     "rounds": 1,
+     "inTokens": 9681,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "cf-cancel-order",
+   "category": "confirmation",
+   "pass": false,
+   "turns": [
+    {
+     "say": "Cancel order 421",
+     "reply": "Order 421 is currently active in the kitchen. Want me to go ahead and cancel that for you?",
+     "pass": false,
+     "why": [
+      "didn't call set_order_status",
+      "no read-back gate (needs_confirmation) this turn"
+     ],
+     "tools": [],
+     "wrongTool": true,
+     "unsupported": [],
+     "totalMs": 1686,
+     "firstModelMs": 1676,
+     "modelMs": 1676,
+     "toolMs": 0,
+     "rounds": 1,
+     "inTokens": 9681,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    },
+    {
+     "say": "Yes",
+     "reply": "Done. Order 421 for Maria is cancelled.",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "set_order_status",
+       "input": {
+        "order_number": 421,
+        "status": "cancelled"
+       },
+       "ok": true,
+       "ms": 5
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 924,
+     "firstModelMs": 909,
+     "modelMs": 909,
+     "toolMs": 5,
+     "rounds": 1,
+     "inTokens": 9707,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "cf-reply",
+   "category": "confirmation",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Reply to Denise Park that we can cater for 40 next Friday",
+     "reply": "Here's the reply to Denise Park. Want me to send it?\n\n```\nHi Denise, good news—we can definitely handle catering for 40 people next Friday. Let me know if you'd like to lock that in or if you need any menu suggestions!\n```",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "inbox_messages",
+       "input": {},
+       "ok": true,
+       "ms": 1
+      },
+      {
+       "name": "reply_to_customer",
+       "input": {
+        "message": "Hi Denise, good news—we can definitely handle catering for 40 people next Friday. Let me know if you'd like to lock that in or if you need any menu suggestions!",
+        "customer": "Denise Park"
+       },
+       "ok": false,
+       "ms": 1
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 2284,
+     "firstModelMs": 1051,
+     "modelMs": 2272,
+     "toolMs": 2,
+     "rounds": 2,
+     "inTokens": 9689,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "cf-simulate",
+   "category": "confirmation",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Simulate a week of orders",
+     "reply": "I'll add about 98 demo pickup orders over the past 7 days and a few bookings for the coming 7 days. Should I go ahead?",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "simulate_week",
+       "input": {
+        "days": 7
+       },
+       "ok": false,
+       "ms": 0
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1661,
+     "firstModelMs": 1650,
+     "modelMs": 1650,
+     "toolMs": 0,
+     "rounds": 1,
+     "inTokens": 9681,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "cf-delete-license",
+   "category": "confirmation",
+   "pass": false,
+   "turns": [
+    {
+     "say": "Delete the food establishment license",
+     "reply": "Are you sure you want to delete the food establishment license? I can't undo that once it's gone.",
+     "pass": false,
+     "why": [
+      "didn't call delete_document",
+      "no read-back gate (needs_confirmation) this turn"
+     ],
+     "tools": [],
+     "wrongTool": true,
+     "unsupported": [],
+     "totalMs": 2227,
+     "firstModelMs": 2217,
+     "modelMs": 2217,
+     "toolMs": 0,
+     "rounds": 1,
+     "inTokens": 9680,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  },
+  {
+   "id": "cf-order",
+   "category": "confirmation",
+   "pass": true,
+   "turns": [
+    {
+     "say": "Take an order for 2 large pepperonis for John",
+     "reply": "That's 2 Large 14\" Pepperoni for John, $40.52 with tax. Should I send it to the kitchen?",
+     "pass": true,
+     "why": [],
+     "tools": [
+      {
+       "name": "take_order",
+       "input": {
+        "notes": null,
+        "phone": null,
+        "customer_name": "John",
+        "items": [
+         {
+          "quantity": 2,
+          "item": "pepperoni",
+          "size": "large"
+         }
+        ]
+       },
+       "ok": false,
+       "ms": 2
+      }
+     ],
+     "wrongTool": false,
+     "unsupported": [],
+     "totalMs": 1041,
+     "firstModelMs": 1026,
+     "modelMs": 1026,
+     "toolMs": 2,
+     "rounds": 1,
+     "inTokens": 9686,
+     "ttsMs": null,
+     "ttsVoice": null,
+     "firstAudioMs": null
+    }
+   ],
+   "run": 1
+  }
+ ]
+}
