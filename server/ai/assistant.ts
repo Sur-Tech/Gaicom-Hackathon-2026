@@ -113,10 +113,10 @@ export function multiStep(msg: string): boolean {
 }
 
 /**
- * Which model a voice turn uses: AMICABLE_VOICE_MODEL = smart (always), fast (always) or auto
- * (the default: the quick model for single requests, the smart one when several things are asked at once).
+ * Which model a voice turn uses: AMICABLE_VOICE_MODEL = smart (the default, always the main model),
+ * fast (always the quick model) or auto (quick unless several things are asked at once).
  */
-export function voiceSpeed(msg: string, env = process.env.AMICABLE_VOICE_MODEL?.trim() || "auto"): "fast" | "smart" {
+export function voiceSpeed(msg: string, env = process.env.AMICABLE_VOICE_MODEL?.trim() || "smart"): "fast" | "smart" {
   if (env === "fast") return "fast";
   if (env === "auto") return multiStep(msg) ? "smart" : "fast";
   return "smart";

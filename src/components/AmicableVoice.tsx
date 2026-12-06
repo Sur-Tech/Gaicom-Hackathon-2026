@@ -187,10 +187,10 @@ export function AmicableVoice({ onChanged }: { onChanged: () => void }) {
       try {
         await once();
       } catch (e) {
-        // A hiccup (timeout, dropped connection, the AI briefly failing) before anything was said:
-        // try once more, quietly, instead of apologizing.
+        // A dropped connection or a timeout before anything was said: try once more, quietly.
+        // (Not after an AI error: the server already tried every model, and a retry only uses up more quota.)
         const status = e instanceof ApiError ? e.status : -1;
-        if (signal?.aborted || spoke || ![0, 500, 502, 503, 504].includes(status) || Date.now() - started > 12_000) throw e;
+        if (signal?.aborted || spoke || ![0, 504].includes(status) || Date.now() - started > 12_000) throw e;
         await once();
       }
       r = r as unknown as Reply;
@@ -559,7 +559,7 @@ export function VoiceSettings() {
         </label>
       )}
       {wake && <p className="amv-set-note">While it's on, the browser listens only for “Hey Amicable” (its speech service hears the audio) and ignores everything else. Turn it off when you don't need it.</p>}
-      <p className="amv-set-note"><b>Microphone:</b> Amicable asks the browser for echo cancellation, noise suppression and automatic volume. It doesn't listen while it talks (or for half a second after), except for “stop”, and it only answers close-up speech: quieter voices across the room or on another call, coughs and very short or unclear snippets are ignored. In a very loud room, speak toward the mic.</p>
+      <p className="amv-set-note"><b>Microphone:</b> Amicable asks the browser for echo cancellation, noise suppression and automatic volume. It doesn't listen while it talks (or for half a second after), except for “stop”, and it ignores very short or unclear snippets. It can't pick out one person's voice in a loud room, so speak toward the mic when it's busy.</p>
 
       {status?.provider === "browser" && ttsAvailable && (
         <label>

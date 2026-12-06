@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeEnv, register, scriptedClient, text, toolUse, lastToolResults, type Msg } from "./helpers";
 import { Assistant, VOICE_BUDGET_MS, VOICE_CALL_MS, outsideHours, voiceSpeed } from "../server/ai/assistant";
-import { AI, AIAbortedError, AIRateLimitError, AITimeoutError, GroqClient, callBudget, outOfTime, type ModelClient, type ModelRequest } from "../server/ai/client";
+import { AI, AIAbortedError, AIRateLimitError, AITimeoutError, GeminiClient, GroqClient, callBudget, outOfTime, type ModelClient, type ModelRequest } from "../server/ai/client";
 import { DEFAULT_HOURS } from "../shared/platform";
 import { zonedToEpoch } from "../shared/time";
 
@@ -114,9 +114,31 @@ describe("spoken turns are quick or fail fast", () => {
     expect(outOfTime({ signal: gone.signal })).toBe(true);
   });
 
-  it("voice uses the quick model for single requests and the smart one for several at once", () => {
-    expect(voiceSpeed("What's in the kitchen?")).toBe("fast");
-    expect(voiceSpeed("Book Casey on Sunday at 3 and email her the details")).toBe("smart");
+  it("voice uses the main model unless AMICABLE_VOICE_MODEL says otherwise", () => {
+    expect(voiceSpeed("What's in the kitchen?")).toBe("smart");
+    expect(voiceSpeed("What's in the kitchen?", "auto")).toBe("fast");
+    expect(voiceSpeed("Book Casey on Sunday at 3 and email her the details", "auto")).toBe("smart");
+  });
+
+  it("if the quick model fails in any way (a name or setting the provider rejects), the main model answers", async () => {
+    const tried: string[] = [];
+    const ok = (text: string) => ({ choices: [{ finish_reason: "stop", message: { content: text } }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { model: string; stream?: boolean };
+      tried.push(body.model);
+      if (body.model === "quick-model") return new Response(JSON.stringify([{ error: { code: 400, message: "Unsupported reasoning_effort" } }]), { status: 400 });
+      if (body.stream) return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: "Four listings." }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`, { status: 200 });
+      return new Response(JSON.stringify(ok("Four listings.")), { status: 200 });
+    });
+    const gemini = new GeminiClient("key", "main-model", "backup-model", 25_000, [], "quick-model");
+    const req = { system: "s", messages: [{ role: "user" as const, content: "How many listings?" }], max_tokens: 100, speed: "fast" as const };
+    expect((await gemini.create(req)).content).toEqual([{ type: "text", text: "Four listings." }]);
+    expect(tried).toEqual(["quick-model", "main-model"]);
+    tried.length = 0;
+    let streamed = "";
+    await gemini.stream(req, (d) => { streamed += d; });
+    expect(streamed).toBe("Four listings.");
+    expect(tried).toEqual(["quick-model", "main-model"]);
   });
 
   it("says whether the AI was rate-limited or too slow, instead of one catch-all error", async () => {
