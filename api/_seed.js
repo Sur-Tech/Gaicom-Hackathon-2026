@@ -838,7 +838,7 @@ var GeminiClient = class extends GroqClient {
         return await streamCall(this.streamConfig(), m, req, tell);
       } catch (err) {
         last = err;
-        if (!this.failed(m, err) || said || outOfTime(req)) throw err;
+        if (!this.nextAfter(m, err, req) || said || outOfTime(req)) throw err;
         console.warn(`[ai] ${m} stream failed (${err instanceof Error ? err.message.slice(0, 120) : String(err)}); trying the next Gemini model`);
       }
     }
@@ -850,6 +850,15 @@ var GeminiClient = class extends GroqClient {
     const models = [.../* @__PURE__ */ new Set([...req.speed === "fast" ? [this.fast] : [], this.model, this.visionModel, ...this.extraModels])];
     const ready = models.filter((m) => (this.coolUntil.get(m) ?? 0) <= now);
     return (ready.length ? ready : models).slice(0, 3);
+  }
+  /**
+   * After a failure, try the next model? Yes for rate limits, outages and bad tool calls; and for
+   * anything at all when the quick model failed (a model name or setting it rejects must never
+   * take voice down: the main model answers instead).
+   */
+  nextAfter(m, err, req) {
+    const retry = this.failed(m, err);
+    return retry || req.speed === "fast" && m === this.fast && !req.signal?.aborted;
   }
   /** Note a failure (rate limits cool the model down); true if the next model should be tried. */
   failed(m, err) {
@@ -877,7 +886,8 @@ var GeminiClient = class extends GroqClient {
           const wait = Number(/retry in ([\d.]+)s/i.exec(err instanceof Error ? err.message : "")?.[1]) || 3600;
           this.coolUntil.set(m, Date.now() + wait * 1e3);
         }
-        if (!retryable || outOfTime(req)) throw err;
+        const quickFailed = req.speed === "fast" && m === this.fast && !req.signal?.aborted;
+        if (!retryable && !quickFailed || outOfTime(req)) throw err;
         console.warn(`[ai] ${m} failed (${err instanceof Error ? err.message.slice(0, 120) : String(err)}); trying the next Gemini model`);
       }
     }
